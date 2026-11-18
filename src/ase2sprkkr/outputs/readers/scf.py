@@ -67,12 +67,37 @@ class ScfResult(TaskResult):
     produces_potential = True
 
     @cached_property
+    def potential(self):
+        """Use the final SCF iteration to interpret an embedded result potential.
+
+        Native CLUPOT can retain SCFSTATUS=ITERATING even when its corresponding
+        OUT reports convergence. For a *parsed* converged SCF result, promote
+        only that in-memory cluster potential to CONVERGED. Never rewrite the
+        historical output file, infer convergence from radial data, or change
+        the separate periodic host.
+        """
+        potential = super().potential
+        if (
+            self.is_embedded
+            and getattr(self, "return_code", 0) == 0
+            and getattr(self, "iterations", None)
+            and self.converged
+            and str(potential.SCF_INFO.SCFSTATUS()).strip().upper() == "ITERATING"
+        ):
+            potential.SCF_INFO.SCFSTATUS = "CONVERGED"
+            atoms = getattr(potential, "_atoms", None)
+            if atoms is not None:
+                atoms.info["sprkkr_embedding_scf_status"] = "CONVERGED"
+        return potential
+
+    @cached_property
     def calculator(self):
         """The calculator that has the new (output) potential assigned - i.e. that
         can be used for further calculations with the (hopefully) converged wavefunctions etc."""
+        potential = self.potential if self.is_embedded else self.potential_filename
         if self._calculator:
-            return self._calculator.copy_with_potential(self.potential_filename)
-        return SPRKKR(potential=self.potential_filename)
+            return self._calculator.copy_with_potential(potential)
+        return SPRKKR(potential=potential)
 
     @cached_property
     def sfn_filename(self):
@@ -103,7 +128,7 @@ class ScfResult(TaskResult):
         """Potential used as input for the SCF calculation."""
 
         self.require_current_file(self.start_potential_filename)
-        return Potential.from_file(self.start_potential_filename)
+        return self._read_potential(self.start_potential_filename)
 
     @property
     def any_potential(self):
@@ -355,8 +380,9 @@ class ScfOutputParser(SprKkrOutputParser):
 
     async def read_output(self, stdout, result):
         await self.read_commons(stdout, result)
-        potential_file = result.files["potential"]()
-        result.files.add_file("converged", os.fspath(potential_file) + "_new")
+        # For embedded calculations the converged file belongs to
+        # POTFIL_CLU, not the host POTFIL reported in the FILES header.
+        result.files.add_file("converged", result.potential_filename)
         iterations = scf_section.create_object()
         try:
             first = True

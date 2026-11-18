@@ -4,7 +4,7 @@ import pytest
 
 from ase2sprkkr.sprkkr.executables import executables as public_executables
 from ...common.module_registry import RegistryDefinitionError, RegistryEntryNotFound
-from ..executables import ExecutableDefinition, _ExecutableRegistry, executables
+from ..executables import ExecutableDefinition, _ExecutableRegistry, executables, resolve_task_executable
 
 
 def test_executable_definition_normalizes_reader_name_only():
@@ -81,3 +81,86 @@ def test_executables_is_public_read_only_metadata():
 
     with pytest.raises(FrozenInstanceError):
         public_executables["kkrscf"].description = "Changed"
+
+
+def test_resolve_native_executable_from_input_parameters():
+    from types import SimpleNamespace
+
+    def params(mode):
+        return SimpleNamespace(CONTROL=SimpleNamespace(CLUTYPE=lambda: mode))
+
+    for name, cluster_name in (("kkrscf", "embscf"), ("kkrgen", "embgen")):
+        definition = executables[name]
+        assert definition.resolve(params(None)) == name
+        assert definition.resolve(params("embedded")) == cluster_name
+
+    assert executables["kkrspec"].resolve(params(None)) == "kkrspec"
+    with pytest.raises(ValueError, match="does not support embedded"):
+        executables["kkrspec"].resolve(params("embedded"))
+    with pytest.raises(ValueError, match="Unsupported SPR-KKR CLUTYPE"):
+        executables["kkrscf"].resolve(params("other"))
+
+    legacy = SimpleNamespace(CONTROL=SimpleNamespace())
+    assert executables["kkrscf"].resolve(legacy) == "kkrscf"
+
+
+@pytest.mark.parametrize("variant, error", [(False, TypeError), (" ", ValueError)])
+def test_invalid_cluster_variant_metadata(variant, error):
+    with pytest.raises(error):
+        ExecutableDefinition("custom", cluster_variant=variant)
+
+
+def test_unknown_custom_executable_still_works_outside_embedding():
+    from types import SimpleNamespace
+
+    normal = SimpleNamespace(CONTROL=SimpleNamespace(CLUTYPE=lambda: None))
+    embedded = SimpleNamespace(CONTROL=SimpleNamespace(CLUTYPE=lambda: "embedded"))
+    assert executables.resolve("my-custom-binary", normal) == "my-custom-binary"
+    with pytest.raises(ValueError, match="does not support embedded"):
+        executables.resolve("my-custom-binary", embedded)
+
+
+@pytest.mark.parametrize(
+    ("task_name", "native_name"),
+    (
+        ("SCF", "embscf"),
+        ("DOS", "embgen"),
+        ("JXC", "embgen"),
+        ("DMI", "embgen"),
+    ),
+)
+def test_only_explicitly_enabled_tasks_resolve_embedded_executable(task_name, native_name):
+    from ase2sprkkr.input_parameters.input_parameters import InputParameters
+
+    parameters = InputParameters.create(task_name)
+    parameters.CONTROL.CLUTYPE = "embedded"
+    assert parameters.task_definition.supports_embedded_cluster
+    assert resolve_task_executable(parameters.task_definition, parameters) == native_name
+
+
+@pytest.mark.parametrize(
+    "task_name",
+    (
+        "PHAGEN", "XAS", "GILBERT", "ARPES", "TORQUE",
+        # These tasks must not inherit embedding from their executable:
+        # POSANITAU has only conditional native support, while STONER is
+        # confirmed broken (SUSC_GAMMA processes host atom types).
+        "APS", "COMPTON", "POSANI", "POSANIPREP", "POSANITAU", "STONER", "VBPES",
+    ),
+)
+def test_non_enabled_tasks_do_not_inherit_embedding_from_executable(task_name):
+    from ase2sprkkr.input_parameters.input_parameters import InputParameters
+
+    parameters = InputParameters.create(task_name)
+    parameters.CONTROL.CLUTYPE = "embedded"
+    assert not parameters.task_definition.supports_embedded_cluster
+    with pytest.raises(ValueError, match="not enabled for embedded-cluster"):
+        resolve_task_executable(parameters.task_definition, parameters)
+
+
+def test_normal_task_resolution_does_not_use_embedding_gate():
+    from ase2sprkkr.input_parameters.input_parameters import InputParameters
+
+    parameters = InputParameters.create("TORQUE")
+    assert not parameters.task_definition.supports_embedded_cluster
+    assert resolve_task_executable(parameters.task_definition, parameters) == "kkrgen"
