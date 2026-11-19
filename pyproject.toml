@@ -94,7 +94,7 @@ sdist.include = [
 	"src/ase2sprkkr/input_parameters/examples/*.in",
 	"src/ase2sprkkr/input_parameters/examples/*.inp",
 	"src/ase2sprkkr/potentials/examples/*.pot",
-	"src/ase2sprkkr/potentials/test/data/*.pot",
+	"src/ase2sprkkr/potentials/examples/*.md",
 	"src/ase2sprkkr/result_files/examples/*.bsf",
 	"src/ase2sprkkr/result_files/examples/*.rat",
 	"src/ase2sprkkr/result_files/examples/*.dat",
@@ -105,6 +105,8 @@ sdist.include = [
 	"src/ase2sprkkr/result_files/test/data/*.spc",
 	"src/ase2sprkkr/result_files/test/data/*.md",
 	"src/ase2sprkkr/outputs/examples/*.out",
+	"src/ase2sprkkr/outputs/test/data/*.txt",
+	"src/ase2sprkkr/outputs/test/data/*.md",
 	"src/ase2sprkkr/outputs/examples/*.sfn",
 	"src/ase2sprkkr/examples/README",
 
