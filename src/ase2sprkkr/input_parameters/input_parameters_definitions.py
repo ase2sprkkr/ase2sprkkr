@@ -1,10 +1,11 @@
 """Definitions of SPR-KKR input-parameter file formats."""
 
 import os
+import pkgutil
+import re
 from io import StringIO
 
 import pyparsing as pp
-from ..common.grammar_types import Keyword
 from ..common.warnings import DataValidityError
 from ..common.native_preset_io import reading_preset
 from ..common.container_definitions import dict_from_parsed
@@ -62,11 +63,117 @@ def _snapshot_stream(text, filename):
     return stream
 
 
+def _normalized_task_selectors(declared, name):
+    """Validate metadata on a class or a materialized IPD."""
+    names = (name,) if declared is None else (declared,) if isinstance(declared, str) else tuple(declared)
+    if not names:
+        raise ValueError(f"IPD {name}: task_selectors may not be empty")
+    normalized = []
+    for token in names:
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError(f"IPD {name}: TASK selectors must be nonempty strings")
+        normalized.append(token.strip().upper())
+    if len(normalized) != len(set(normalized)):
+        raise ValueError(f"IPD {name}: duplicate TASK selectors")
+    return tuple(normalized)
+
+
+# A native TASK value normally matches the basename of its built-in IPD
+# module. DMI is a second native selector belonging to the shared JXC IPD.
+# BSFEK and BSFKK are task identities, not native TASK selectors: both use BSF.
+_BUILTIN_TASK_SELECTOR_ALIASES = {"DMI": "JXC"}
+
+
+def _builtin_ipd_names():
+    """Discover built-in IPD names without importing their modules."""
+    package = InputParameters.input_parameters_registry.package
+    return tuple(sorted(
+        entry.name.upper()
+        for entry in pkgutil.iter_modules(tuple(package.__path__)[:1])
+        if not entry.name.startswith("_") and entry.name != "sections"
+    ))
+
+
+@cache
+def _user_task_selectors():
+    """Discover only user IPD modules, importing classes but not building IPDs.
+
+    Legacy user factories without a definition class are materialized once
+    through the existing InputParametersRegistry cache. An unrelated invalid
+    user module is reported and skipped, just as with registry enumeration.
+    """
+    import warnings
+
+    from ..common.module_registry import RegistryLoadWarning
+
+    registry = InputParameters.input_parameters_registry
+    package_paths = tuple(registry.package.__path__)
+    builtin_names = set(_builtin_ipd_names())
+    available = set(registry.names(include_aliases=False))
+    selectors = {}
+    for entry in pkgutil.iter_modules(package_paths[1:]):
+        name = entry.name.upper()
+        if (entry.name.startswith("_") or entry.name == "sections"
+                or name in builtin_names or name not in available):
+            continue
+        try:
+            cls = registry.definition_class(name)
+            if cls is None:
+                # Backward-compatible user factory. Do not offer presets as
+                # alternative definitions, even if their selectors collide.
+                definition = registry[name]
+                if definition.is_derived_definition():
+                    continue
+                tokens = definition.accepted_task_selectors()
+            else:
+                tokens = _normalized_task_selectors(cls.task_selectors, name)
+            for selector in tokens:
+                selectors.setdefault(selector, []).append(name)
+        except Exception as exc:
+            warnings.warn(
+                f"Skipping invalid user IPD {name}: "
+                f"{type(exc).__name__}: {exc}",
+                RegistryLoadWarning,
+                stacklevel=2,
+            )
+    return {selector: tuple(names) for selector, names in selectors.items()}
+
+
 class _TaskSelectorMap(dict):
-    """Map TASK selectors to IPDs, allowing filtering by their origin."""
+    """Select user IPDs first, falling back to a built-in when none qualifies.
+
+    Materialize only selected candidates. A user preset copied from another
+    schema is not an override; two canonical user IPDs for one native TASK
+    are an error, regardless of whether their parsers could both succeed.
+    """
+
+    def __init__(self, values, registry=None, *, user=None):
+        super().__init__(values)
+        self._registry = registry
+        self._user = user or {}
+
+    def __getitem__(self, selector):
+        builtins = super().__getitem__(selector)
+        if self._registry is None:
+            return builtins
+
+        users = []
+        for name in self._user.get(selector, ()):
+            definition = self._registry[name]
+            if not definition.is_derived_definition():
+                users.append(definition)
+        if len(users) > 1:
+            names = ", ".join(definition.name for definition in users)
+            raise ValueError(
+                f"Multiple user-defined IPDs claim TASK {selector}: {names}"
+            )
+        if users:
+            # A user's schema overrides the built-in. Never retry the built-in
+            # if this chosen definition subsequently fails to parse.
+            return (users[0],)
+        return tuple(self._registry[name] for name in builtins)
 
     def definitions(self, selector, *, user_defined=None):
-        """Return all, built-in, or user-defined candidates for a selector."""
         candidates = self[selector]
         if user_defined is None:
             return candidates
@@ -80,58 +187,67 @@ class _TaskSelectorMap(dict):
 
 @cache
 def _task_selector_map():
-    """A single map for the singleton input-definition registry."""
-    selectors = {}
-    for definition in InputParameters.input_parameters_registry.iter_canonical_values():
-        for token in definition.accepted_task_selectors():
-            if not token:
-                raise ValueError(f"Empty TASK selector in IPD {definition.name}")
-            selectors.setdefault(token, [])
-            if all(definition is not other for other in selectors[token]):
-                selectors[token].append(definition)
-    return _TaskSelectorMap({key: tuple(value) for key, value in selectors.items()})
+    """Map native TASK selectors without importing any unrelated built-in IPD."""
+    registry = InputParameters.input_parameters_registry
+    builtin = {name: (name,) for name in _builtin_ipd_names()}
+    for selector, schema in _BUILTIN_TASK_SELECTOR_ALIASES.items():
+        builtin[selector] = (schema,)
+    user = _user_task_selectors()
+    # Include custom-only native selectors without constructing their IPDs.
+    for selector in user:
+        builtin.setdefault(selector, ())
+    return _TaskSelectorMap(builtin, registry, user=user)
 
 
-@cache
-def _task_preparse_definition():
-    """Build the minimal IPD and its complete grammar exactly once."""
-    from .definitions._identifiers import _FilenameString
+_TASK_SECTION_START = re.compile(r"^TASK(?=[ \t=]|$)", re.IGNORECASE)
+_TASK_ASSIGNMENT = re.compile(
+    r"(?<!\S)[A-Z_][A-Z0-9_-]*\s*=\s*"
+    r"(?:\{(?:[^{}]|\{[^{}]*\})*\}"
+    r"|\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
+    r"|\([^()]*\)|[^\s,;]+)",
+    re.IGNORECASE,
+)
+_TASK_FLAG = re.compile(r"(?<!\S)[A-Z_][A-Z0-9_]*(?!\S)", re.IGNORECASE)
 
-    values = tuple(sorted(_task_selector_map()))
-    if not values:
-        raise ValueError("No registered input-parameter TASK selectors")
-    # The preview only selects TASK. Unknown sections must still accept native
-    # UTF-8 filenames before the selected schema validates their actual types.
-    preview_value = mixed.copy()
-    preview_value.types = (*mixed.types, _FilenameString())
 
-    class _PreparseSection(InputSectionDefinition):
-        custom_class = staticmethod(
-            CustomConfigurationValue.factory(InputValueDefinition, preview_value)
-        )
+def _scan_task_selectors(text, known_selectors):
+    """Preview native TASK switches without constructing a parsing grammar.
 
-    class _PreparseIPD(_CachedPreparseIPD):
-        child_class = _PreparseSection
-        custom_class = staticmethod(CustomConfigurationSection.factory(_PreparseSection))
+    SPR-KKR's INPUT_FIND_SECTION reads 80 columns, starts sections in column
+    one, and appends indented continuation lines. Comments start at '#'.
+    SECTION_FIND_KEYWORD searches for whitespace-delimited flags; here,
+    assignment values are additionally excluded to avoid false task matches.
+    The selected IPD still performs the full, authoritative parse.
+    """
+    parts = []
+    in_task = False
+    for raw_line in text.splitlines():
+        line = raw_line.replace("\t", " ")[:80]
+        if not in_task:
+            match = _TASK_SECTION_START.match(line)
+            if match is None:
+                continue
+            in_task = True
+            part = line[match.end():]
+            # INPUT_FIND_SECTION accepts TASK=JXC (the '=' becomes a space).
+            if part.lstrip().startswith("="):
+                part = part.replace("=", " ", 1)
+        else:
+            if line and not line[0].isspace() and line[0] != "#":
+                break
+            part = line
+        parts.append(part.split("#", 1)[0])
 
-    ipd = _PreparseIPD(
-        "_TASK_PREPARSE",
-        [InputSectionDefinition(
-            "TASK",
-            [InputValueDefinition(
-                "TASK",
-                Keyword(*values),
-                name_in_grammar=False,
-                is_optional=True,
-                is_required=False,
-                is_repeated=True,
-                repeated_delimiter=pp.Empty(),
-            )],
-            is_optional=True,
-        )],
+    if not in_task:
+        return ()
+
+    section = " ".join(parts)
+    section = _TASK_ASSIGNMENT.sub(" ", section)
+    return tuple(
+        match.group().upper()
+        for match in _TASK_FLAG.finditer(section)
+        if match.group().upper() in known_selectors
     )
-    ipd.grammar()  # Compile and cache the completed minimal grammar now.
-    return ipd
 
 
 def _read_selected_definitions(text, selectors, *, filename=None,
@@ -224,13 +340,12 @@ class InputParametersDefinition(ConfigurationFileDefinition):
     """Syntax and parameter semantics of one SPR-KKR input-file schema."""
 
     _task_definition = None
-    """Canonical 1:1 task declared together with this schema.
+    """Canonical 1:1 task declared as an IPD *class* attribute.
 
-    This is declaration-time metadata for the simple case where one input
-    schema represents exactly one task. Schemas shared by multiple tasks leave
-    it as ``None`` and override :meth:`task_definition_name` using their values.
-
-    The association is internal and must not be changed after registration.
+    Discovery and task listing can inspect this without constructing the IPD.
+    Schemas shared by multiple tasks leave it as ``None`` and override
+    :meth:`task_definition_name` using their values. The association is
+    internal and must not be changed after registration.
     """
 
     is_user_defined = True
@@ -262,24 +377,7 @@ class InputParametersDefinition(ConfigurationFileDefinition):
     """
 
     def accepted_task_selectors(self):
-        names = self.task_selectors
-        if names is None:
-            names = (self.name,)
-        elif isinstance(names, str):
-            names = (names,)
-        names = tuple(names)
-        if not names:
-            raise ValueError(f"IPD {self.name}: task_selectors may not be empty")
-        normalized = []
-        for name in names:
-            if not isinstance(name, str) or not name.strip():
-                raise ValueError(
-                    f"IPD {self.name}: TASK selectors must be nonempty strings"
-                )
-            normalized.append(name.strip().upper())
-        if len(set(normalized)) != len(normalized):
-            raise ValueError(f"IPD {self.name}: duplicate TASK selectors")
-        return tuple(normalized)
+        return _normalized_task_selectors(self.task_selectors, self.name)
 
     @maybeclassmethod
     def from_file(self, cls, file, allow_dangerous=False, *,
@@ -300,11 +398,7 @@ class InputParametersDefinition(ConfigurationFileDefinition):
                 report_invalid=report_invalid,
             )
 
-        preview = _task_preparse_definition().read_from_string(
-            text, allow_dangerous=False
-        )
-        selected = preview.TASK.TASK()
-        selectors = tuple(selected) if selected is not None else ()
+        selectors = _scan_task_selectors(text, _task_selector_map())
         if not selectors:
             if allow_incomplete:
                 raise ValueError("Cannot autodetect incomplete input without TASK selector; supply an explicit definition or task")
@@ -424,12 +518,3 @@ class InputParametersDefinition(ConfigurationFileDefinition):
             f"{self.display_name} - {description}"
             if description else self.display_name
         )
-
-
-
-class _CachedPreparseIPD(InputParametersDefinition):
-    """Preparser only: no mutations after grammar compilation."""
-
-    @cache
-    def grammar(self, allow_dangerous=False, *, allow_incomplete=False):
-        return super().grammar(allow_dangerous, allow_incomplete=allow_incomplete)

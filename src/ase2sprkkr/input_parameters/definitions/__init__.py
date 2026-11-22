@@ -1,8 +1,15 @@
 """Input-parameter schema definitions.
 
-Each public module exposes ``input_parameters_definition``. Standard schemas
-attach their 1:1 task as ``_task_definition``; schemas shared by several tasks
-leave it unset and resolve task names from concrete parameter values.
+Each public module exposes ``definition``: an InputParametersDefinition
+subclass with a ``create_definition()`` classmethod. The registry reads its
+``task_selectors`` metadata without building the schema and caches the
+result of ``create_definition()`` when first requested. Legacy user modules
+with an ``input_parameters_definition`` factory remain supported.
+
+Standard IPD classes declare their 1:1 task as a class attribute
+``_task_definition``. ``TaskRegistry.names()`` reads this declaration without
+constructing the IPD; schemas shared by multiple tasks leave it unset and
+resolve task names from parameter values.
 """
 
 import os
