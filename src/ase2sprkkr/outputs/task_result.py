@@ -2,9 +2,7 @@
 
 import asyncio
 import os
-from copy import deepcopy
-import pyparsing as pp
-from ..common.warnings import DataValidityError
+from enum import Enum
 from ..common.decorators import cached_property, maybeclassmethod
 from ..common.file_utils import FilePath, filename_from_file
 from ..potentials.potentials import Potential
@@ -12,60 +10,16 @@ from ..input_parameters import input_parameters as input_parameters
 from .result_options import create_files_section
 
 
-class InputFileCache:
-    """Short-lived cache for native inputs shared by one output-import batch.
+class OutputMatch(Enum):
+    """Strength of a reader's legacy fingerprint (when TASK is not explicit).
 
-    A directory listing is reused while the directory is unchanged. Parsed
-    input data is keyed by file identity, and each caller receives a copy:
-    modifying one result's parameters must not change another result.
+    Readers may also return bool for backward compatibility: True means YES,
+    False means NO. MAYBE is a weaker hint used only when no YES is found.
     """
 
-    def __init__(self):
-        self._directories = {}
-        self._parameters = {}
-
-    @staticmethod
-    def _identity(path):
-        stat = os.stat(path)
-        return (stat.st_dev, stat.st_ino, stat.st_size,
-                stat.st_mtime_ns, stat.st_ctime_ns)
-
-    def candidates(self, directory):
-        import glob
-
-        directory = os.path.realpath(os.fspath(directory))
-        identity = self._identity(directory)
-        entry = self._directories.get(directory)
-        if entry is not None and entry[0] == identity:
-            return entry[1]
-        files = tuple(sorted({
-            path for suffix in (".inp", ".in")
-            for path in glob.glob(os.path.join(directory, "*" + suffix))
-        }))
-        self._directories[directory] = (identity, files)
-        return files
-
-    def parse(self, filename):
-        path = os.path.realpath(os.fspath(filename))
-        identity = self._identity(path)
-        entry = self._parameters.get(path)
-        if entry is None or entry[0] != identity:
-            try:
-                parameters = input_parameters.InputParameters.from_file(path)
-            except Exception as exc:
-                self._parameters[path] = (identity, exc)
-                raise
-            self._parameters[path] = (identity, parameters)
-        else:
-            parameters = entry[1]
-            if isinstance(parameters, Exception):
-                raise parameters
-
-        # InputParameters is mutable; a parsed template may be reused but not
-        # exposed directly to a result that can edit it.
-        if isinstance(parameters, input_parameters.InputParameters):
-            return parameters.copy(copy_values=True)
-        return deepcopy(parameters)
+    NO = "no"
+    MAYBE = "maybe"
+    YES = "yes"
 
 
 class TaskResult:
@@ -87,8 +41,6 @@ class TaskResult:
         task_name=None,
     ):
         self._input_parameters = input_parameters
-        self._detected_input_parameters = None
-        self._input_cache = None
         self._calculator = calculator
         self._task_name = (
             str(task_name).strip().lower() if task_name is not None else None
@@ -142,59 +94,17 @@ class TaskResult:
         source = self.input_parameters_file
         if source is None:
             return None
-        if self._detected_input_parameters is not None:
-            return self._detected_input_parameters
-        # An explicitly registered input is authoritative: parsing errors
-        # here must remain visible to the caller.
-        return (self._input_cache.parse(source) if self._input_cache is not None
-                else input_parameters.InputParameters.from_file(source))
+        # Parsing a registered input is independent of import caches.
+        # Explicit input errors stay observable to the caller.
+        return input_parameters.InputParameters.from_file(source)
 
-    def _candidate_input_files(self):
-        """Use an unambiguous native input file; never guess between runs."""
-        import glob
-
-        directory = self.directory
-        if not os.path.isdir(directory):
-            return ()
-        candidates = (
-            self._input_cache.candidates(directory)
-            if self._input_cache is not None else sorted(
-                {path for suffix in (".inp", ".in")
-                 for path in glob.glob(os.path.join(directory, "*" + suffix))}
-            )
-        )
-        # A paired input name is authoritative even if the directory contains
-        # unrelated calculations.
-        if self.output_file is not None:
-            stem = os.path.splitext(os.path.basename(os.fspath(self.output_file)))[0]
-            for suffix in (".inp", ".in"):
-                paired = os.path.join(directory, stem + suffix)
-                if paired in candidates:
-                    return (paired,)
-        return tuple(candidates) if len(candidates) == 1 else ()
-
-    @cached_property
+    @property
     def input_parameters_file(self):
-        if "input" in self.files:
-            filename = self.path_to("input")
-            if self.file_is_current(filename):
-                return filename
+        """Registered input path. Native-input discovery belongs to ResultLoader."""
+        if "input" not in self.files:
             return None
-        for filename in self._candidate_input_files():
-            if not self.file_is_current(filename):
-                continue
-            try:
-                parameters = (self._input_cache.parse(filename)
-                              if self._input_cache is not None else
-                              input_parameters.InputParameters.from_file(filename))
-            except (OSError, UnicodeError, ValueError, pp.ParseBaseException, DataValidityError):
-                continue
-            if self._task_name is not None and parameters.task_name != self._task_name.upper():
-                continue
-            self._detected_input_parameters = parameters
-            self.files.add_file("input", filename)
-            return filename
-        return None
+        filename = self.path_to("input")
+        return filename if self.file_is_current(filename) else None
 
     @property
     def is_embedded(self):
@@ -229,9 +139,8 @@ class TaskResult:
 
         return ClusterPotential.from_file(filename, host=self.host_potential)
 
-    @cached_property
-    def potential_filename(self):
-        """Input (or newly produced) periodic/cluster potential file name"""
+    def _input_potential_filename(self):
+        """Native POTFIL used as input, independent of any produced file."""
         parameters = self.input_parameters
         potfil = parameters.CONTROL.POTFIL() if parameters is not None else None
         if self.is_embedded:
@@ -247,10 +156,57 @@ class TaskResult:
         return potfil
 
     @cached_property
+    def potential_filename(self):
+        """Potential representing this result, not necessarily its input."""
+        if self.produces_potential and "converged" in self.files:
+            return self.path_to("converged")
+        return self._input_potential_filename()
+
+    @property
+    def potential_dependencies(self):
+        """Other source potentials required to reconstruct this result.
+
+        The primary potential is :attr:`potential_filename`. An embedded
+        calculation also depends on its separate periodic host.
+        """
+        return (self.host_potential_filename,) if self.is_embedded else ()
+
+    def _load_result_potential(self, loader=None):
+        """Read the potential belonging to this result, optionally using a cache.
+
+        The result is responsible for choosing its own native files and
+        verifying their provenance. A ResultLoader merely shares unmodified
+        parsed file data; it does not interpret the calculation.
+        """
+        filename = self.potential_filename
+        self.require_current_file(filename)
+        if loader is None:
+            return self._read_potential(filename)
+
+        if self.is_embedded:
+            host = self.host_potential_filename
+            self.require_current_file(host)
+            potential = loader.potential(filename, host=host)
+            self.require_current_file(host)
+        else:
+            potential = loader.potential(filename)
+        self.require_current_file(filename)
+        return potential
+
+    @cached_property
     def potential(self):
-        """The new (output) potential - that contains the converged charge density etc."""
-        self.require_current_file(self.potential_filename)
-        return self._read_potential(self.potential_filename)
+        """Scientifically interpreted potential belonging to this result."""
+        return self._load_result_potential()
+
+    def get_atoms(self, *, loader=None):
+        """Return this result's atoms, optionally sharing raw parses via loader.
+
+        Passing a loader changes performance, never scientific interpretation.
+        The loader is not retained on the result.
+        """
+        if loader is None:
+            return self.potential.atoms
+        return self._load_result_potential(loader).atoms
 
     @property
     def any_potential(self):
@@ -263,6 +219,30 @@ class TaskResult:
     def file_is_current(self, path):
         """Whether a path still belongs to this result's captured file version."""
         from .file_provenance import result_file_manifest, result_file_version
+        from .result_options import FileAssociation
+        # A loader can identify this pathname as a newer SCF's output.
+        # Do not let the mere presence of the file bypass that evidence.
+        for option in self.files.items().values():
+            if option.path() != os.fspath(path):
+                continue
+            if option.association is FileAssociation.NOT_THIS_RESULT:
+                return False
+            if (option.association is FileAssociation.UNKNOWN
+                    and option.association_evidence == "scf_mtime_tie_or_unreadable"):
+                # A tie between competing SCFs cannot justify using today's
+                # POTFIL as the historical result of either calculation.
+                return False
+            # An observed import version is a fence against later rewrites,
+            # even when there was no authoritative run manifest. Historical
+            # digest evidence takes priority if it still matches.
+            recorded = option.recorded_version
+            if recorded is not None and recorded.available:
+                if not recorded.is_current():
+                    return False
+            else:
+                observed = option.observed_version
+                if observed is not None and not observed.is_current():
+                    return False
         if result_file_manifest(self) is None and getattr(self, "run_record", None) is None:
             return os.path.isfile(path)
         version = result_file_version(self, path)
@@ -274,7 +254,18 @@ class TaskResult:
         has_provenance = (
             result_file_manifest(self) is not None or getattr(self, "run_record", None) is not None
         )
-        if has_provenance and not self.file_is_current(path):
+        if not self.file_is_current(path) and (
+            has_provenance or any(
+                item.path() == os.fspath(path)
+                and (
+                    item.recorded_version is not None
+                    or item.observed_version is not None
+                    or item.association.name == "NOT_THIS_RESULT"
+                    or item.association_evidence == "scf_mtime_tie_or_unreadable"
+                )
+                for item in self.files.items().values()
+            )
+        ):
             from kkrunner.runs import HistoricalFileMismatchError
             raise HistoricalFileMismatchError(f"Result file is unavailable or changed: {path}")
 
@@ -329,7 +320,7 @@ class TaskResult:
 
     @property
     def atoms(self):
-        return self.potential.atoms
+        return self.get_atoms()
 
     @property
     def output_values(self):
@@ -415,8 +406,15 @@ class TaskResult:
         )
 
     @classmethod
-    def from_file(cls, file, *, input_cache=None):
-        """Read a standalone SPR-KKR output using registry-owned detection."""
+    def from_file(cls, file):
+        """Load a standalone output through a fresh import context."""
+        from .result_loader import ResultLoader
+
+        return ResultLoader().load_file(file)
+
+    @classmethod
+    def _parse_file(cls, file, *, on_files_parsed=None):
+        """Parse stdout, optionally resolving inputs before finalization."""
         from .reader_registry import reader_registry
 
         filename = os.fspath(file)
@@ -428,7 +426,7 @@ class TaskResult:
             os.path.dirname(filename),
             task_name=task,
         )
-        return reader.read_from_file(filename, input_cache=input_cache)
+        return reader.read_from_file(filename, on_files_parsed=on_files_parsed)
 
     @classmethod
     def from_run(cls, run, manager=None, *, allow_unparsed=False):
@@ -474,7 +472,8 @@ class TaskResult:
             run_record=record,
         )
         result.run_record = record
-        return result
+        from .result_loader import ResultLoader
+        return ResultLoader().associate_result(result)
 
 
 class KkrOutputReader:
@@ -508,7 +507,7 @@ class KkrOutputReader:
 
     @classmethod
     def matches_output(cls, output):
-        """Return whether legacy output without a task marker belongs to this reader."""
+        """Return True/False or OutputMatch.MAYBE for a legacy stdout fingerprint."""
         return False
 
     def create_result(self, output_file, input_file=None):
@@ -562,18 +561,33 @@ class KkrOutputReader:
         return result
 
     @maybeclassmethod
-    def read_from_file(self, cls, output, error=None, return_code=0, input_file=None, directory=None, *, run_record=None, input_cache=None):
+    def read_from_file(self, cls, output, error=None, return_code=0, input_file=None, directory=None, *, run_record=None, on_files_parsed=None):
         """Parse output of an already finished SPR-KKR calculation."""
         if self is None:
             self = cls(None, None, directory)
+        standalone_loader = None
+        if (on_files_parsed is None and run_record is None
+                and self.input_parameters is None
+                and isinstance(output, (str, os.PathLike))):
+            from .result_loader import ResultLoader
+
+            standalone_loader = ResultLoader()
+            on_files_parsed = standalone_loader._prepare_input
         result = self.create_result(output, input_file)
-        result._input_cache = input_cache
         if run_record is not None:
             result.run_record = run_record
         output_source = output if hasattr(output, "read") else result.path_to("output")
 
-        _parsed_output, parsed_error, parsed_return_code = self.parser.read_from_file(
-            output_source, error, [result], return_code
-        )
+        if on_files_parsed is not None:
+            self.parser._on_files_parsed = on_files_parsed
+        try:
+            _parsed_output, parsed_error, parsed_return_code = self.parser.read_from_file(
+                output_source, error, [result], return_code
+            )
+        finally:
+            if on_files_parsed is not None:
+                del self.parser._on_files_parsed
         result.complete(parsed_error, parsed_return_code)
+        if standalone_loader is not None:
+            return standalone_loader.associate_result(result)
         return result
