@@ -30,8 +30,10 @@ def test_jalf_and_jorb_native_names(tmp_path):
     assert f"{DATASET}0_JORB.dat" not in jorb
 
 
-def test_jxc_frel_outputs(tmp_path):
-    _, names = _names("JXC", tmp_path)
+def test_jxc_outputs_without_adsi_follow_relativistic_mode(tmp_path):
+    # An explicitly empty ADSI produces different paths from the default
+    # JXC names. Keep this independent contract while reusing the setup.
+    parameters, names = _names("JXC", tmp_path)
     assert {
         f"{DATASET}_XCPLTEN_Jij.dat",
         f"{DATASET}_XCPLTEN_Jij_*.agr",
@@ -39,9 +41,6 @@ def test_jxc_frel_outputs(tmp_path):
         f"{DATASET}_XCPLTEN_Dij_[xyz]_*.agr",
     } <= names
 
-
-def test_jxc_sp_srel_outputs(tmp_path):
-    parameters, _ = _names("JXC", tmp_path)
     parameters.MODE.MODE = "SP-SREL"
     names = {
         os.path.basename(os.fspath(path))
