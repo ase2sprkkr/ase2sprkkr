@@ -1,36 +1,46 @@
 """Batch discovery and association of SPR-KKR output files.
 
-The loader owns directory traversal, input/potential caches and SCF matching.
-Results own the resulting per-file association metadata.
+The loader owns scientific discovery, parsed-input/potential caches and SCF matching.
+KKRunner FileOperations owns short-lived filesystem observations; results
+retain the resulting per-file attribution evidence.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import wraps
 import os
+import stat as stat_module
 from pathlib import Path
 from typing import Iterable
 
 import pyparsing as pp
 
-from kkrunner.files import FileState, FileVersion
+from kkrunner.files import FileFingerprint, FileOperations
 
 from ..common.warnings import DataValidityError
 from ..input_parameters import input_parameters as input_parameters
 from .file_provenance import result_file_manifest, result_file_version
 from .output_detection import looks_like_scf_output
-from .result_options import FileAssociation
+from .result_options import FileAttribution
 from .task_result import TaskResult
 
 
-def _identity(path):
-    st = Path(path).stat()
-    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+def _file_batch(method):
+    """Reuse one coherent observation cache across nested loader calls."""
+
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._filesystem_batch():
+            return method(self, *args, **kwargs)
+
+    return wrapped
 
 
 @dataclass(frozen=True)
 class _DirectoryIndex:
-    version: tuple
+    version: FileFingerprint
     outputs: tuple[Path, ...]
     inputs: tuple[str, ...]
 
@@ -54,16 +64,22 @@ class ResultBatch:
 class _NativeInputCache:
     """Parsed native inputs scoped to one ResultLoader (never to TaskResult)."""
 
-    def __init__(self):
+    def __init__(self, file_operations: FileOperations):
+        self._file_operations = file_operations
         self._parameters = {}
 
     def parse(self, filename):
         path = os.path.realpath(os.fspath(filename))
-        identity = _identity(path)
+        identity = self._file_operations.fingerprint(path)
         entry = self._parameters.get(path)
         if entry is None or entry[0] != identity:
             try:
                 parameters = input_parameters.InputParameters.from_file(path)
+                # A native input is shared between results.  Do not cache a
+                # partial or mixed parse if its contents changed in the middle
+                # of reading, even if a later output load is otherwise valid.
+                if self._file_operations.fingerprint(path, refresh=True) != identity:
+                    raise RuntimeError(f"Native input changed during parsing: {path}")
             except Exception as exc:
                 self._parameters[path] = (identity, exc)
                 raise
@@ -85,28 +101,56 @@ class ResultLoader:
     (from a run manifest) and versions first seen during import are distinct.
     """
 
-    def __init__(self):
-        self.inputs = _NativeInputCache()
+    def __init__(self, *, file_operations: FileOperations | None = None):
+        self.file_operations = file_operations if file_operations is not None else FileOperations()
+        self.inputs = _NativeInputCache(self.file_operations)
+        self._filesystem_batch_depth = 0
         self._directories = {}
         self._outputs = {}
         self._scf_probes = {}
         self._scf_matches = {}
         self._potentials = {}
 
+    @contextmanager
+    def _filesystem_batch(self):
+        """Share a derived directory index within one import operation.
+
+        FileOperations owns physical observations, including their lifetime:
+        a caller who passes an instance explicitly controls when it is
+        invalidated. A new ResultLoader creates its own fresh observations.
+        """
+        if not self._filesystem_batch_depth:
+            # Clear only the derived domain index, never the caller's cache.
+            # Rebuilding it uses FileOperations' cached physical observations.
+            self._directories.clear()
+        self._filesystem_batch_depth += 1
+        try:
+            yield
+        finally:
+            self._filesystem_batch_depth -= 1
+
     @classmethod
     def load_directory(cls, directory):
         loader = cls()
-        return loader.load_files(loader.find_outputs(directory))
+        with loader._filesystem_batch():
+            return loader.load_files(loader.find_outputs(directory))
 
     def _directory(self, folder):
         folder = folder.expanduser().resolve()
-        version = _identity(folder)
         cached = self._directories.get(folder)
-        if cached is not None and cached.version == version:
+        if cached is not None:
             return cached
-        if not folder.is_dir():
+        version = self.file_operations.fingerprint(folder)
+        if not stat_module.S_ISDIR(version.mode):
             raise NotADirectoryError(folder)
-        paths = tuple(p for p in folder.iterdir() if p.is_file())
+        # Only candidates need a stat: large run directories may contain
+        # many unrelated binary outputs and caches.
+        paths = tuple(
+            folder / name
+            for name in self.file_operations.listdir(folder)
+            if Path(name).suffix.casefold() in {".out", ".inp", ".in"}
+            and self.file_operations.is_file(folder / name)
+        )
         cached = _DirectoryIndex(
             version,
             tuple(sorted((p for p in paths if p.suffix.casefold() == ".out"),
@@ -117,10 +161,12 @@ class ResultLoader:
         self._directories[folder] = cached
         return cached
 
+    @_file_batch
     def find_outputs(self, directory):
         """Return only .out paths, in a reproducible order."""
         return self._directory(Path(directory)).outputs
 
+    @_file_batch
     def scf_claims(self, directory, potential):
         """Find SCF .out files that explicitly name this output POTFIL.
 
@@ -130,7 +176,7 @@ class ResultLoader:
         found = []
         for output in self.find_outputs(directory):
             try:
-                version = _identity(output)
+                version = self.file_operations.fingerprint(output)
             except OSError:
                 continue
             key = output, version
@@ -147,10 +193,9 @@ class ResultLoader:
                 found.append(output)
         return tuple(found)
 
-    @staticmethod
-    def _newest(paths):
+    def _newest(self, paths):
         try:
-            versions = [(p.stat().st_mtime_ns, p) for p in set(paths)]
+            versions = [(self.file_operations.fingerprint(p).mtime_ns, p) for p in set(paths)]
         except OSError:
             return None
         if not versions:
@@ -235,7 +280,8 @@ class ResultLoader:
                 # The output parser may have completed before the native input
                 # was discovered. Add declarations now that it is available.
                 result.enrich_declared_output_files(
-                    warn_missing=getattr(result, "return_code", None) == 0
+                    warn_missing=getattr(result, "return_code", None) == 0,
+                    file_operations=self.file_operations,
                 )
         except Exception:
             # Optional input discovery must not make a parsed OUT unusable.
@@ -257,12 +303,13 @@ class ResultLoader:
 
     def _associate(self, result, output):
         self._expected_files(result)
-        historical = result_file_manifest(result) is not None
+        historical = (result_file_manifest(result) is not None
+                      or getattr(result, "run_record", None) is not None)
         file_entries = result.files.items()
         if hasattr(file_entries, "items"):
             file_entries = file_entries.items()
         for name, item in file_entries:
-            if not hasattr(item, "set_association"):
+            if not hasattr(item, "set_attribution"):
                 continue
             try:
                 path = Path(item.path()).expanduser().resolve()
@@ -271,44 +318,34 @@ class ResultLoader:
             recorded = result_file_version(result, path) if historical else None
             observed = None
             try:
-                if path.is_file():
-                    observed = FileVersion.capture(path, digest=False)
+                version = self.file_operations.capture_version(path, digest=False)
+                if version.fingerprint is not None and stat_module.S_ISREG(version.fingerprint.mode):
+                    observed = version
             except OSError:
                 pass
             if recorded is not None:
-                if recorded.available:
-                    state = recorded.state()
-                    status = {
-                        FileState.CURRENT: FileAssociation.VERIFIED,
-                        FileState.OVERWRITTEN: FileAssociation.NOT_THIS_RESULT,
-                        FileState.MISSING: FileAssociation.UNKNOWN,
-                        FileState.UNAVAILABLE: FileAssociation.UNKNOWN,
-                    }[state]
-                    evidence = {
-                        FileState.CURRENT: "run_manifest_digest",
-                        FileState.OVERWRITTEN: "recorded_version_changed",
-                        FileState.MISSING: "recorded_file_missing",
-                        FileState.UNAVAILABLE: "recorded_file_unavailable",
-                    }[state]
-                else:
-                    status = (FileAssociation.LIKELY if recorded.is_current()
-                              else FileAssociation.UNKNOWN)
-                    evidence = "run_manifest_metadata_only"
+                # Record evidence only; OutputFileOption evaluates its state
+                # once at the point where it is needed.
+                status = FileAttribution.UNKNOWN
+                evidence = "run_manifest_digest" if recorded.available else "run_manifest_metadata_only"
             elif historical:
-                status, evidence = FileAssociation.UNKNOWN, "not_in_manifest"
+                status, evidence = FileAttribution.UNKNOWN, "not_in_manifest"
             elif observed is not None:
-                status, evidence = FileAssociation.LIKELY, "output_or_input_reference"
+                status, evidence = FileAttribution.LIKELY, "output_or_input_reference"
             else:
-                status, evidence = FileAssociation.UNKNOWN, "missing"
-            item.set_association(status, recorded_version=recorded,
+                status, evidence = FileAttribution.UNKNOWN, "missing"
+            item.set_attribution(status, recorded_version=recorded,
                                  observed_version=observed, evidence=evidence)
 
         if not result.produces_potential or "converged" not in result.files:
             return
         item = result.files["converged"]
-        if not hasattr(item, "association"):
+        if not hasattr(item, "set_attribution"):
             return
-        if item.recorded_version is not None or item.association is FileAssociation.UNKNOWN:
+        if historical or item.observed_version is None:
+            # Historical run evidence is authoritative; standalone SCF
+            # heuristics need an observed physical potential. Do not compute
+            # a redundant FileVersion.state() to make this decision.
             return
         target = Path(item.path()).resolve()
         candidates = set(self.scf_claims(output.parent, target))
@@ -317,18 +354,19 @@ class ResultLoader:
             return
         newest = self._newest(candidates)
         if newest is None:
-            item.set_association(FileAssociation.UNKNOWN,
+            item.set_attribution(FileAttribution.UNKNOWN,
                                  observed_version=item.observed_version,
                                  evidence="scf_mtime_tie_or_unreadable")
         elif newest != output:
-            item.set_association(FileAssociation.NOT_THIS_RESULT,
+            item.set_attribution(FileAttribution.NOT_THIS_RESULT,
                                  observed_version=item.observed_version,
-                                 evidence="newer_scf_stdout", associated_with=newest)
+                                 evidence="newer_scf_stdout", attributed_to=newest)
         else:
-            item.set_association(FileAssociation.LIKELY,
+            item.set_attribution(FileAttribution.LIKELY,
                                  observed_version=item.observed_version,
                                  evidence="newest_scf_stdout")
 
+    @_file_batch
     def associate_result(self, result: TaskResult) -> TaskResult:
         """Annotate an existing result (including one from a persisted run)."""
         path = Path(result.path_to("output")).expanduser().resolve()
@@ -340,14 +378,15 @@ class ResultLoader:
         versions = []
         for name in self._directory(directory).inputs:
             try:
-                versions.append((name, _identity(name)))
+                versions.append((name, self.file_operations.fingerprint(name)))
             except OSError:
                 versions.append((name, None))
         return tuple(versions)
 
+    @_file_batch
     def load_file(self, file):
         path = Path(file).expanduser().resolve()
-        version = _identity(path)
+        version = self.file_operations.fingerprint(path)
         cached = self._outputs.get(path)
         directory_version = self._directory(path.parent).version
         same_sources = False
@@ -367,16 +406,17 @@ class ResultLoader:
                 # the TaskResult object would return stale cached properties.
                 for item in result.files.items().values():
                     observed_file = getattr(item, "observed_version", None)
-                    if observed_file is not None and not observed_file.is_current():
+                    if (observed_file is not None
+                            and not observed_file.is_current()):
                         same_sources = False
                         break
 
         if not same_sources:
             result = TaskResult._parse_file(path, on_files_parsed=self._prepare_input)
-            if _identity(path) != version:
+            if self.file_operations.fingerprint(path, refresh=True) != version:
                 raise RuntimeError(f"Output changed during parsing: {path}")
         self._associate(result, path)
-        if _identity(path) != version:
+        if self.file_operations.fingerprint(path, refresh=True) != version:
             raise RuntimeError(f"Output changed during association: {path}")
         if not same_sources:
             input_signature = (
@@ -387,6 +427,7 @@ class ResultLoader:
             self._outputs[path] = (version, result, directory_version, input_signature)
         return result
 
+    @_file_batch
     def load_files(self, paths: Iterable[str | os.PathLike]):
         entries, failures = [], []
         for value in paths:
@@ -397,6 +438,7 @@ class ResultLoader:
                 failures.append(LoadFailure(path, exc))
         return ResultBatch(tuple(entries), tuple(failures))
 
+    @_file_batch
     def companion_scf(self, result):
         """Find the latest parseable SCF actually producing this input POTFIL.
 
@@ -434,22 +476,23 @@ class ResultLoader:
                 continue
         return None
 
+    @_file_batch
     def potential(self, filename, *, host=None):
         """Cache raw potentials without mutating shared SCF convergence state."""
         from ..potentials.potentials import Potential
 
         path = Path(filename).expanduser().resolve()
-        version = _identity(path)
+        version = self.file_operations.fingerprint(path)
         host_path = Path(host).expanduser().resolve() if host is not None else None
-        host_version = _identity(host_path) if host_path is not None else None
+        host_version = self.file_operations.fingerprint(host_path) if host_path is not None else None
         key = path, version, host_path, host_version
         if key not in self._potentials:
             host_pot = self.potential(host_path) if host_path else None
             potential = Potential.from_file(
                 path, atoms=False, host=host_pot, check_file_unchanged=True
             )
-            if _identity(path) != version or (
-                host_path is not None and _identity(host_path) != host_version
+            if self.file_operations.fingerprint(path, refresh=True) != version or (
+                host_path is not None and self.file_operations.fingerprint(host_path, refresh=True) != host_version
             ):
                 raise RuntimeError(f"Potential changed during parsing: {path}")
             self._potentials[key] = potential
