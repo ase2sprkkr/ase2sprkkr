@@ -182,7 +182,7 @@ def test_indexed_array_materializes_result():
 
     assert np.array_equal(option(), [8, 4])
     assert option._value is not None
-    assert not hasattr(option, "_result")
+    assert np.array_equal(option.result, [8, 4])
 
 
 def test_transaction_context_manager_commits_or_rolls_back():
@@ -273,7 +273,7 @@ def test_transaction_use_joins_active_transaction():
         assert not boundaries[-1]._active
 
     assert parameters.CONTROL.VALUE() == 2
-    assert not hasattr(parameters, "_active_transaction")
+    assert ConfigurationTransaction.current(parameters) is None
 
 
 def test_caught_nested_set_rolls_back_only_nested_changes():

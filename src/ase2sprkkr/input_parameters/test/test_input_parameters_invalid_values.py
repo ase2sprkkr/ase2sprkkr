@@ -290,8 +290,8 @@ def test_failed_read_rolls_back_clear_and_parsed_values_together():
         parameters.read_from_file(io.StringIO("CONTROL\n\tVALUE=2\n"))
 
     assert parameters.CONTROL.VALUE() == 1
-    assert not hasattr(parameters, "_parsed_values")
-    assert not hasattr(parameters.CONTROL, "_parsed_values")
+    assert parameters._parsed_values is None
+    assert parameters.CONTROL._parsed_values is None
 
 
 def test_unknown_add_does_not_replace_existing_member():
