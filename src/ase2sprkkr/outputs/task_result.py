@@ -10,6 +10,10 @@ from ..input_parameters import input_parameters as input_parameters
 from .result_options import OutputFileOption, create_files_section
 
 
+class MissingPotentialError(ValueError):
+    """No required potential filename is available in this result's input or OUT."""
+
+
 class OutputMatch(Enum):
     """Strength of a reader's legacy fingerprint (when TASK is not explicit).
 
@@ -42,6 +46,7 @@ class TaskResult:
     ):
         self.run_record = None
         self.file_manifest = None
+        self._source_snapshot = None
         self.return_code = None
         self._input_parameters = input_parameters
         self._calculator = calculator
@@ -121,7 +126,7 @@ class TaskResult:
         parameters = self.input_parameters
         filename = parameters.CONTROL.POTFIL() if parameters is not None else None
         if not filename:
-            raise ValueError("An embedded calculation needs a host POTFIL")
+            raise MissingPotentialError("An embedded calculation needs a host POTFIL")
         return os.path.join(self.directory, os.fspath(filename))
 
     @cached_property
@@ -140,15 +145,16 @@ class TaskResult:
     def _input_potential_filename(self):
         """Native POTFIL used as input, independent of any produced file."""
         parameters = self.input_parameters
-        potfil = parameters.CONTROL.POTFIL() if parameters is not None else None
+        control = parameters.CONTROL if parameters is not None and "CONTROL" in parameters else None
+        potfil = control.POTFIL() if control is not None and "POTFIL" in control else None
         if self.is_embedded:
             potfil = parameters.CONTROL.POTFIL_CLU()
             if not potfil:
-                raise ValueError("Embedded results require CONTROL.POTFIL_CLU")
+                raise MissingPotentialError("Embedded results require CONTROL.POTFIL_CLU")
         if not potfil:
             potfil = self.files["potential"]() if "potential" in self.files else None
         if not potfil:
-            raise ValueError("Please set CONTROL.POTFIL of the input_parameters to read the potential")
+            raise MissingPotentialError("Please set CONTROL.POTFIL of the input_parameters to read the potential")
         if self.directory:
             potfil = os.path.join(self.directory, potfil)
         return potfil
@@ -260,13 +266,13 @@ class TaskResult:
         if not isinstance(file, OutputFileOption) or file._container.result is not self:
             raise ValueError("A parsed result file must belong to this TaskResult")
         file.require_current()
-        # Grace plots do not depend on the calculation potential.
-        if potential is None and file.file_type != "agr":
-            potential = self.any_potential
+        # An associated result provides the authoritative potential lazily.
+        # Merely asking for its filename must not parse the potential either.
         return read_plottable_file(
             file.path(),
             try_only=file.file_type,
             potential=potential,
+            potential_source=self if potential is None else None,
         )
 
     def new_task(self, task):
@@ -417,18 +423,21 @@ class TaskResult:
         return reader.read_from_file(filename, on_files_parsed=on_files_parsed)
 
     @classmethod
-    def from_run(cls, run, manager=None, *, allow_unparsed=False):
+    def from_run(cls, run, manager=None, *, allow_unparsed=False, restore_missing=True):
         """Load a persisted run using an execution manager.
 
         With no manager, use the shared default project-run store. The
-        manager retrieves missing files and checks their saved fingerprints.
+        manager retrieves missing files unless restore_missing is False,
+        and checks their saved fingerprints.
         """
         if manager is None:
             from ase2sprkkr.sprkkr.projects import project_execution_manager
 
             manager = project_execution_manager()
         from .project_results import load_project_result
-        return load_project_result(manager, run, allow_unparsed=allow_unparsed)
+        return load_project_result(
+            manager, run, allow_unparsed=allow_unparsed, restore_missing=restore_missing,
+        )
 
     @classmethod
     def from_run_record(
@@ -453,9 +462,7 @@ class TaskResult:
         result = reader.read_from_file(
             output,
             error_file,
-            return_code=(
-                record.return_code if return_code is None else return_code
-            ) or 0,
+            return_code=record.return_code if return_code is None else return_code,
             input_file=available_input,
             run_record=record,
         )
@@ -525,7 +532,7 @@ class KkrOutputReader:
 
     def complete_result(self, result, output, error, return_code):
         """Finalize a result after the execution backend completes."""
-        if return_code == 0:
+        if return_code in (0, None):
             if isinstance(output, BaseException):
                 raise output
             if isinstance(error, BaseException):
@@ -549,7 +556,7 @@ class KkrOutputReader:
         return result
 
     @maybeclassmethod
-    def read_from_file(self, cls, output, error=None, return_code=0, input_file=None, directory=None, *, run_record=None, on_files_parsed=None):
+    def read_from_file(self, cls, output, error=None, return_code=None, input_file=None, directory=None, *, run_record=None, on_files_parsed=None):
         """Parse output of an already finished SPR-KKR calculation."""
         if self is None:
             self = cls(None, None, directory)

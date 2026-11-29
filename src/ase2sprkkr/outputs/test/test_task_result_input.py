@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 from ase2sprkkr import InputParameters
+from ase2sprkkr.input_parameters.input_parameters import NativeInputError
 from ase2sprkkr.outputs import ResultLoader
 from ase2sprkkr.outputs.task_result import KkrOutputReader, TaskResult
 
@@ -122,7 +123,7 @@ def test_invalid_guessed_input_is_nonfatal_but_explicit_input_error_propagates(
     path.write_text("invalid input")
 
     def invalid_input(_cls, filename):
-        raise ValueError("invalid historical input")
+        raise NativeInputError("invalid historical input")
 
     monkeypatch.setattr(InputParameters, "from_file", classmethod(invalid_input))
     guessed = TaskResult(None, None, str(tmp_path), output_file="legacy.out", task_name="SCF")
@@ -131,7 +132,7 @@ def test_invalid_guessed_input_is_nonfatal_but_explicit_input_error_propagates(
     assert guessed.input_parameters_file is None
 
     explicit = TaskResult(None, None, str(tmp_path), input_file=str(path))
-    with pytest.raises(ValueError, match="invalid historical input"):
+    with pytest.raises(NativeInputError, match="invalid historical input"):
         _ = explicit.input_parameters
 
 
@@ -164,15 +165,15 @@ def test_loader_input_cache_parses_once_and_returns_detached_parameters(
     a.CONTROL.DATASET = "changed"
     assert b.CONTROL.DATASET() == "shared"
 
-    # Reusing the same loader deliberately reuses FileOperations observations.
-    # A changed file need not invalidate an existing cache automatically.
+    # A reused loader must not attribute cached parsed bytes to a changed file.
     parameters.CONTROL.DATASET = "replaced-by-new-content"
     source.write_text(parameters.to_string(validate=False))
     third = TaskResult(None, None, str(tmp_path), output_file="three.out", task_name="ARPES")
-    loader.associate_result(third)
-    assert third.input_parameters.CONTROL.DATASET() == "shared"
-    assert third.input_parameters is not a
-    assert third.input_parameters is not b
+    import pytest
+    from ase2sprkkr.outputs.result_loader import _FileChangedDuringReadError
+
+    with pytest.raises(_FileChangedDuringReadError, match="Native input changed after parsing"):
+        loader.associate_result(third)
     assert len(calls) == 1
 
     # A fresh loader owns fresh observations and reads the updated file.
@@ -193,7 +194,7 @@ def test_loader_caches_invalid_guessed_input_but_explicit_error_propagates(
 
     def fail(_cls, _filename):
         calls.append(True)
-        raise ValueError("invalid input")
+        raise NativeInputError("invalid input")
 
     monkeypatch.setattr(InputParameters, "from_file", classmethod(fail))
     loader = ResultLoader()
@@ -205,7 +206,7 @@ def test_loader_caches_invalid_guessed_input_but_explicit_error_propagates(
     assert len(calls) == 1
 
     explicit = TaskResult(None, None, str(tmp_path), input_file=str(path))
-    with pytest.raises(ValueError, match="invalid input"):
+    with pytest.raises(NativeInputError, match="invalid input"):
         _ = explicit.input_parameters
 
 

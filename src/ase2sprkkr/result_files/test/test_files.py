@@ -149,6 +149,7 @@ class TestOutput:
         object.__setattr__(output, "_filename", None)
         object.__setattr__(output, "_potential", None)
         object.__setattr__(output, "_potential_filename", None)
+        object.__setattr__(output, "_potential_source", None)
         object.__setattr__(output, "cleared", False)
         object.__setattr__(output, "set_values", None)
         RootConfigurationContainer.read_from_file(output, str(output_path))

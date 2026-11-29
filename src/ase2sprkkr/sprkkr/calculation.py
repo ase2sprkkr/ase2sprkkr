@@ -16,7 +16,7 @@ from kkrunner.files import TaskFile
 from ..common.file_utils import Directory
 from ..common.output_printing import output_listeners
 from kkrunner.runs.base import ExecutionResources
-from .projects import resolve_project_manager, project_execution_manager
+from .projects import resolve_project_manager
 from kkrunner.runs import Run
 from ..input_parameters.input_parameters import InputParameters
 from ..potentials.cluster_potentials import ClusterPotential
@@ -462,12 +462,6 @@ def _create_sprkkr_run(
         if executor is None:
             executor = executor_from_profile(profile)
         manager = resolve_project_manager(project)
-        if manager is None and prepared.clear_cache:
-            # An untracked run has no conflict reservation. A clean-cache run
-            # must use the same persistent run store as ordinary project runs,
-            # even when the caller has not assigned a specific project.
-            from kkrunner.runs.manager import RunManager
-            manager = RunManager(project_execution_manager().store)
         if metadata is not None and manager is None:
             raise ValueError("Run metadata requires a persistent project")
         if metadata is not None and "ase2sprkkr" in metadata:
@@ -520,9 +514,7 @@ def _create_sprkkr_run(
             return reader.read_from_file(
                 outcome.output_file,
                 outcome.error_file,
-                return_code=(
-                    0 if outcome.return_code is None else outcome.return_code
-                ),
+                return_code=outcome.return_code,
                 input_file=outcome.input_file,
             )
 
