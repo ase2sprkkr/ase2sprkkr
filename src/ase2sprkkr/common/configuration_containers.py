@@ -16,6 +16,7 @@ import copy
 import itertools
 from typing import Callable, Iterator, Mapping, Optional, Union, Any
 from .configuration_transaction import ConfigurationTransaction
+from .parsing_results import Values
 from .warnings import (
     DataValidityError,
     ReportInvalidPolicy,
@@ -36,6 +37,9 @@ class BaseConfigurationContainer(BaseConfiguration, ABC):
     """Configuration container, that holds members, either in classical way
     (see :class:ConfigurationContainer) or treat them in a special way
     """
+
+    _parsed_values: Values | None = None
+    """Present only during deferred parse validation; None outside it."""
 
     def copy(self, copy_values: bool = False):
         """Create a copy of the container
@@ -201,29 +205,24 @@ class ConfigurationContainer(BaseConfigurationContainer):
     class ParsedValuesChange:
         """Temporary record of the values explicitly present in parsed input."""
 
-        _MISSING = object()
-
         def __init__(
             self, container: "ConfigurationContainer", values: Mapping[str, Any]
         ) -> None:
-            """Expose parsed ``values`` temporarily on ``container``."""
+            """Expose a uniform parsed-values context, including for manual assignments."""
             self.container = container
-            self.old_values = getattr(
-                container, "_parsed_values", self._MISSING
-            )
+            self.old_values = container._parsed_values
+            if not isinstance(values, Values):
+                parsed = Values()
+                parsed.update(values)
+                values = parsed
             container._parsed_values = values
 
         def commit(self) -> None:
-            self._restore()
+            # Commit closes the entire transaction, including all savepoints.
+            self.container._parsed_values = None
 
         def rollback(self) -> None:
-            self._restore()
-
-        def _restore(self) -> None:
-            if self.old_values is self._MISSING:
-                self.container.__dict__.pop("_parsed_values", None)
-            else:
-                self.container._parsed_values = self.old_values
+            self.container._parsed_values = self.old_values
 
     def __init__(self, definition, container=None):
         """Create the container and its members, according to the definition"""
@@ -577,22 +576,15 @@ class ConfigurationContainer(BaseConfigurationContainer):
             )
         elif values is None:
             assignments = {}
-        else:
-            try:
-                values.items()
-            except AttributeError:
-                raise ValueError(
-                    "Only a mapping can be assigned to a section."
-                ) from None
+        elif isinstance(values, Mapping):
             assignments = values
+        else:
+            raise ValueError("Only a mapping can be assigned to a section.")
 
         if kwargs:
-            try:
-                assignments = copy.copy(assignments)
-                assignments.update(kwargs)
-            except (AttributeError, TypeError):
-                assignments = dict(assignments)
-                assignments.update(kwargs)
+            # Parsed Values carry deferred checks and the incomplete-input policy.
+            assignments = copy.copy(assignments) if isinstance(assignments, Values) else dict(assignments)
+            assignments.update(kwargs)
 
         policy = transaction.policy
         if policy.why == "parse":
@@ -673,8 +665,8 @@ class ConfigurationContainer(BaseConfigurationContainer):
 
     def stage_member(self, name: str) -> "ConfigurationContainer.MemberChange":
         """Attach custom member ``name`` and return its rollback change."""
-        custom_class = getattr(self._definition, "custom_class", None)
-        if not custom_class:
+        custom_class = self._definition.custom_class
+        if custom_class is None:
             raise TypeError(
                 f"Can not add custom members to a configuration class "
                 f"{self._definition}"
@@ -693,12 +685,9 @@ class ConfigurationContainer(BaseConfigurationContainer):
         """
         Remove a (previously added) custom value from the container
         """
-        cclass = getattr(self._definition, "custom_class", False)
-        if not cclass:
-            raise TypeError("Can not remove items of {}".format(name))
-        if not getattr(self._members[name], "remove"):
-            raise KeyError("No custom member with name {} to remove".format(name))
         member = self._members[name]
+        if not member._definition.removable:
+            raise KeyError(f"No custom member with name {name} to remove")
         del self._members[name]
 
         iname = name.lower()
@@ -870,7 +859,7 @@ class CustomSection(BaseSection):
 
     def remove(self):
         """Remove the custom section from the parent container"""
-        self._container.remove(self.name)
+        self._container.remove_member(self.name)
 
     @classmethod
     def factory(cls, definition_type):

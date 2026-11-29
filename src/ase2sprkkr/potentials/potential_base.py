@@ -17,7 +17,7 @@ from kkrunner.files.fingerprints import file_fingerprint
 
 from ..common.decorators import class_property, cache
 from ..common.file_utils import filename_from_file
-from ..common.grammar import generate_grammar
+from ..common.grammar import GrammarPool
 from ..common.warnings import ValidationResult, catch_warnings_of
 from ..sprkkr.configuration import ConfigurationFile
 from ..sprkkr.sprkkr_atoms import SPRKKRAtoms
@@ -55,12 +55,12 @@ def _file_grammar(allow_dangerous=False, kind=None):
         "embedded": cluster_definition,
     }
     names = (kind,) if kind else ("periodic", "embedded")
-    # Naming a Group copies its child grammar using the current whitespace
-    # defaults. Keep newlines significant throughout wrapper construction.
-    with generate_grammar():
+    # Each lease owns the complete composed parser, including the mutable
+    # state of its native alternatives. Never embed a pool as a parser.
+    def build():
         alternatives = []
         for name in names:
-            grammar = definitions[name].grammar(allow_dangerous=allow_dangerous)
+            grammar = definitions[name].grammar(allow_dangerous=allow_dangerous).build()
             if kind is None:
                 grammar = _NativeAlternative(grammar)
             alternatives.append(pp.Group(grammar)(name))
@@ -69,6 +69,8 @@ def _file_grammar(allow_dangerous=False, kind=None):
         # the two formats, so ordered alternatives can parse them normally.
         return (alternatives[0] if len(alternatives) == 1
                 else pp.MatchFirst(alternatives))
+
+    return GrammarPool(build)
 
 
 class Potential(PotentialScfState, ConfigurationFile):

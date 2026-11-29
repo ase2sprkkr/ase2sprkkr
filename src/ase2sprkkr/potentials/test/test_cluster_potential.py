@@ -130,7 +130,8 @@ def test_cluster_grammar_preserves_newlines_as_significant():
         if hasattr(expression, "expr"):
             inspect(expression.expr)
 
-    inspect(grammar)
+    with grammar.acquire() as expression:
+        inspect(expression)
 
 
 @pytest.mark.parametrize("shifted,mesh", [(False, False), (True, False), (True, True)])

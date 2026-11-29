@@ -1,6 +1,8 @@
+import io
 import re
 import warnings
 import pickle
+from types import MappingProxyType
 
 import numpy as np
 import pyparsing as pp
@@ -8,9 +10,10 @@ import pytest
 
 from ...common import grammar_types as gt
 from ...common.configuration_definitions import VirtualDefinition, gather, switch
-from ...common.configuration_transaction import ConfigurationTransaction
+from ...common.configuration_transaction import ConfigurationTransaction, PostChangeHookError
 from ...common.generated_configuration_definitions import GeneratedValueDefinition, Length
 from ...common.options import DangerousValue
+from ...common.value_definitions import ValueDefinition
 from ...common.warnings import DataValidityError
 from .. import input_parameters_definitions as cd
 from ._pytest_helpers import as_array, assert_equal, assert_not_valid, assert_parse
@@ -219,6 +222,20 @@ def test_customized_spectroscopy_definitions_are_independent(task):
     assert not np.array_equal(first["ENERGY"]["NE"].default_value, second["ENERGY"]["NE"].default_value)
 
 
+def test_modified_length_definition_copy_and_pickle():
+    definition = cd.InputParametersDefinition.definition_from_dict({
+        "CONTROL": [
+            V("VALUES", gt.Array(int), is_optional=True),
+            V("NVALUES", Length("VALUES"), is_optional=length_is_optional, is_required=False),
+        ],
+    })
+    for restored in (definition.copy(), pickle.loads(pickle.dumps(definition))):
+        parameters = restored.create_object()
+        parameters.CONTROL.VALUES = [1, 2, 3]
+        assert parameters.CONTROL.NVALUES() == 3
+        assert "NVALUES=3" in compact(parameters.to_string())
+
+
 def test_length():
     definition = cd.InputParametersDefinition.definition_from_dict(
         {
@@ -248,7 +265,7 @@ def test_length():
         absent = definition.read_from_string("ENERGY A=1")
         assert "NK=" not in absent.to_string()
     assert absent.ENERGY.NK() is None
-    assert not hasattr(absent.ENERGY, "_parsed_values")
+    assert absent.ENERGY._parsed_values is None
 
     with pytest.raises(DataValidityError):
         parsed.ENERGY.NK = 7
@@ -329,7 +346,9 @@ def test_standard_container_access_during_transactions():
     assert section["VALUE"].is_dangerous()
 
     dangerous = DangerousValue("unchecked")
+    assert ConfigurationTransaction.current(section) is None
     with ConfigurationTransaction(section) as transaction:
+        assert ConfigurationTransaction.current(section["VALUE"]) is transaction
         with transaction.savepoint() as savepoint:
             section.stage_value(transaction, "EXTRA", dangerous, unknown="add")
             assert "VALUE" in section
@@ -338,6 +357,7 @@ def test_standard_container_access_during_transactions():
             assert section["EXTRA"].is_dangerous()
             savepoint.rollback()
     assert "EXTRA" not in section
+    assert ConfigurationTransaction.current(section) is None
 
     generated_definition = cd.InputParametersDefinition.definition_from_dict(
         {"CONTROL": [V("VALUES", gt.Array(int)), V("NVALUES", Length("VALUES"))]}
@@ -352,6 +372,61 @@ def test_standard_container_access_during_transactions():
     copied = generated_definition.copy().create_object()
     copied.CONTROL.VALUES = [1, 2]
     assert copied.CONTROL.NVALUES() == 2
+
+
+def test_option_result_state_survives_rollback_and_pickle():
+    definition = cd.InputParametersDefinition.definition_from_dict(
+        {"CONTROL": [V("VALUE", 1, result_is_visible=True)]}
+    )
+    section = definition.create_object().CONTROL
+    option = section.VALUE
+    assert option.result == 1
+    assert option.default_value == 1
+
+    option.result = None
+    assert option.result is None
+    assert option.default_value is None
+    with ConfigurationTransaction(section) as transaction:
+        with transaction.savepoint() as savepoint:
+            option.stage(transaction, 2)
+            assert option.result == 2
+            savepoint.rollback()
+    assert option.result is None
+
+    option.clear_result()
+    assert option.result == 1
+    with ConfigurationTransaction(section) as transaction:
+        with transaction.savepoint() as savepoint:
+            option.stage(transaction, 3)
+            assert option.result == 3
+            savepoint.rollback()
+    assert option.result == 1
+    assert pickle.loads(pickle.dumps(option)).result == 1
+    option.result = 4
+    option.set(5)
+    assert option.result == 5
+    assert option.default_value == 1
+
+
+def test_failed_post_change_hook_does_not_leave_transaction_active():
+    definition = cd.InputParametersDefinition.definition_from_dict(
+        {"CONTROL": [V("VALUE", 1)]}
+    )
+    section = definition.create_object().CONTROL
+    option = section["VALUE"]
+
+    def mutate_again(_option):
+        option.set(3)
+
+    option.add_hook(mutate_again)
+    with pytest.raises(PostChangeHookError, match="already committed"):
+        option.set(2)
+    assert option() == 2
+    assert ConfigurationTransaction.current(option) is None
+
+    option.add_hook(None)
+    option.set(3)
+    assert option() == 3
 
 
 def test_definition_storage_metadata():
@@ -414,6 +489,8 @@ def test_parse_validation_sees_keyword_assignments():
     def parsed_keywords(section, _values, why):
         if why == "parse":
             assert "MODE" in section._parsed_values
+            assert section._parsed_values.checks == {}
+            assert not section._parsed_values.allow_incomplete
 
     definition = cd.InputParametersDefinition(
         [
@@ -427,7 +504,59 @@ def test_parse_validation_sees_keyword_assignments():
     parameters = definition.create_object()
     parameters.CONTROL.set(validation_reason="parse", MODE=2)
     assert parameters.CONTROL.MODE() == 2
-    assert not hasattr(parameters.CONTROL, "_parsed_values")
+    assert parameters.CONTROL._parsed_values is None
+    parameters.CONTROL.set({"MODE": 4}, validation_reason="parse")
+    assert parameters.CONTROL.MODE() == 4
+    assert parameters.CONTROL._parsed_values is None
+
+    # Multiple assignments to the same section share the outer transaction.
+    with parameters._mutation("parse"):
+        parameters.CONTROL.set(MODE=5, validation_reason="parse")
+        parameters.CONTROL.set(MODE=6, validation_reason="parse")
+    assert parameters.CONTROL.MODE() == 6
+    assert parameters.CONTROL._parsed_values is None
+
+
+def test_section_assignment_accepts_read_only_mappings_and_preserves_input():
+    definition = cd.InputParametersDefinition([
+        cd.InputSectionDefinition("CONTROL", [V("MODE", 1)]),
+        cd.InputSectionDefinition("REPEATED", [V("MODE", 1)], is_repeated=True),
+    ])
+    parameters = definition.create_object()
+    values = {"MODE": 2}
+    readonly = MappingProxyType(values)
+    parameters.set({"CONTROL": readonly})
+    assert parameters.CONTROL.MODE() == 2
+
+    parameters.CONTROL.set(readonly, MODE=3)
+    assert parameters.CONTROL.MODE() == 3
+    assert values == {"MODE": 2}
+
+    parameters.REPEATED.set(MappingProxyType({0: readonly}))
+    assert parameters.REPEATED[0].MODE() == 2
+    parameters.REPEATED.set([{"MODE": 4}])
+    assert parameters.REPEATED[0].MODE() == 4
+
+    with pytest.raises(ValueError, match="Only a mapping"):
+        parameters.CONTROL.set([("MODE", 5)])
+    assert parameters.CONTROL.MODE() == 3
+
+
+def test_dangerous_values_without_native_mixed_grammar():
+    definition = ValueDefinition("VALUE", int)
+    option = definition.create_object()
+    option.set(DangerousValue("not an integer"))
+    assert option() == "not an integer"
+    output = io.StringIO()
+    definition.write_value(output, option, option(unpack=False))
+    assert output.getvalue() == '"not an integer"'
+
+    option.set("invalid integer", retain_invalid="all", report_invalid="ignore")
+    assert option.is_dangerous()
+    assert option() == "invalid integer"
+    output = io.StringIO()
+    definition.write_value(output, option, option(unpack=False))
+    assert output.getvalue() == '"invalid integer"'
 
 
 def test_compiled_grammar_is_reused_per_definition_and_parse_policy():
@@ -484,6 +613,8 @@ def test_pickle_omits_cached_grammars_on_nested_definitions():
     )
     original_root = definition.grammar()
     original_section = definition["CONTROL"].grammar()
+    assert definition.parse("CONTROL MODE=2").to_dict() == {"CONTROL": {"MODE": 2}}
+    original_section.parse_string("CONTROL MODE=2", parse_all=True)
     assert "_grammar_cache" in definition.__dict__
     assert "_grammar_cache" in definition["CONTROL"].__dict__
 
@@ -508,6 +639,8 @@ def test_clear_grammar_cache_after_schema_edit():
     )
     root_grammar = definition.grammar()
     section_grammar = definition["CONTROL"].grammar()
+    leaf = definition["CONTROL"]["REQUIRED"]
+    leaf_grammar = leaf.grammar()
     assert definition.parse("CONTROL MODE=2").to_dict() == {
         "CONTROL": {"MODE": 2}
     }
@@ -520,6 +653,7 @@ def test_clear_grammar_cache_after_schema_edit():
 
     assert definition.grammar() is not root_grammar
     assert definition["CONTROL"].grammar() is not section_grammar
+    assert leaf.grammar() is not leaf_grammar
     with pytest.raises(pp.ParseBaseException):
         definition.parse("CONTROL MODE=2")
 
@@ -556,15 +690,15 @@ def test_incomplete_parse_can_be_validated_later():
         parameters.set(values, validation_reason="parse")
     assert len(issues) == 1
     assert parameters.CONTROL.MODE() == 2
-    assert not hasattr(parameters, "_parsed_values")
-    assert not hasattr(parameters.CONTROL, "_parsed_values")
+    assert parameters._parsed_values is None
+    assert parameters.CONTROL._parsed_values is None
 
     # Merging keyword assignments must preserve the section's parse metadata.
     with pytest.warns(DataValidityError, match="CONTROL.REQUIRED") as issues:
         parameters.CONTROL.set(values["CONTROL"], MODE=3, validation_reason="parse")
     assert len(issues) == 1
     assert parameters.CONTROL.MODE() == 3
-    assert not hasattr(parameters.CONTROL, "_parsed_values")
+    assert parameters.CONTROL._parsed_values is None
 
 
 def test_incomplete_read_does_not_relax_nested_strict_validation():
@@ -591,8 +725,8 @@ def test_incomplete_read_does_not_relax_nested_strict_validation():
     assert len(issues) == 1
     assert validated == [True]
     assert strict.CONTROL.MODE() == 1
-    assert not hasattr(strict.CONTROL, "_parsed_values")
-    assert not hasattr(outer.CONTROL, "_parsed_values")
+    assert strict.CONTROL._parsed_values is None
+    assert outer.CONTROL._parsed_values is None
 
 
 def test_adding_empty_custom_member_is_validated():
@@ -627,7 +761,7 @@ def test_conditional_length():
 
     active = definition.read_from_string("CONTROL VALUES=1 2 3 NVALUES=3 MODE=1")
     assert active.CONTROL.NVALUES() == 3
-    assert not hasattr(active.CONTROL, "_parsed_values")
+    assert active.CONTROL._parsed_values is None
     assert "NVALUES=3" in active.to_string()
 
     with pytest.warns(DataValidityError):
@@ -645,7 +779,7 @@ def test_conditional_length():
         )
     assert len(issues) == 1
     assert incomplete.CONTROL.NVALUES() == 3
-    assert not hasattr(incomplete.CONTROL, "_parsed_values")
+    assert incomplete.CONTROL._parsed_values is None
     # Incomplete parsing must not relax subsequent strict reads of the schema.
     with pytest.raises(pp.ParseBaseException, match="Missing non-optional input item"):
         definition.read_from_string("CONTROL VALUES=1 2 3 MODE=1")
@@ -656,7 +790,7 @@ def test_conditional_length():
             absent = definition.read_from_string(f"CONTROL MODE={mode}")
             assert "NVALUES=" not in absent.to_string()
         assert absent.CONTROL["NVALUES"]() is None
-        assert not hasattr(absent.CONTROL, "_parsed_values")
+        assert absent.CONTROL._parsed_values is None
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", DataValidityError)
@@ -710,7 +844,7 @@ def test_cross_section_conditional_length():
             absent = definition.read_from_string(f"SECTION_A OTHER=1\nSECTION_B MODE={mode}")
             assert "NVALUES=" not in absent.to_string()
         assert absent.SECTION_A["NVALUES"]() is None
-        assert not hasattr(absent.SECTION_A, "_parsed_values")
+        assert absent.SECTION_A._parsed_values is None
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", DataValidityError)
@@ -757,6 +891,13 @@ def test_switch():
     ):
         assert_not_valid(text, grammar)
     assert_parse("ENERGY A=2", {"ENERGY": {"A": 2}}, grammar)
+
+    # Reuse the same grammar after success and failure, switching between
+    # both branches and crossing a line/section delimiter.
+    for _ in range(5):
+        assert_parse("ENERGY A=1\n\tB=4", {"ENERGY": {"A": 1, "B": 4}}, grammar)
+        assert_not_valid("ENERGY A=1 C=4", grammar)
+        assert_parse("ENERGY A=2\n\tC=5", {"ENERGY": {"A": 2, "C": 5}}, grammar)
 
     definition["ENERGY"]["C"].is_optional = False
     definition["ENERGY"]["C"].clear_grammar_cache()
@@ -823,3 +964,39 @@ def test_switch():
     out = definition.read_from_string("ENERGY A=2 C=4 E=2 B=6")
     assert out["ENERGY"].to_dict() == {"A": 2, "C": 4, "E": 2, "B": 6}
     assert out["ENERGY"].to_string() == "ENERGY\n\tA=2\n\tC=4\n\tE=2\n\tB=6\n"
+
+
+@pytest.mark.parametrize("second_incomplete", (False, True))
+def test_parallel_switch_parses_have_independent_compiled_grammars(second_incomplete):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, local
+
+    definition = cd.InputParametersDefinition.definition_from_dict({
+        "ENERGY": [V("A", 1), *switch("A", {
+            1: V("B", int), 2: V("C", int),
+        })],
+    })
+    definition.custom_class = None
+    definition["ENERGY"].custom_class = None
+    definition["ENERGY"].force_order = True
+    definition.create_object()  # install the switch hook first
+
+    barrier = Barrier(2)
+    seen = local()
+
+    def overlap(grammar):
+        def wait_once(tokens):
+            if not getattr(seen, "waited", False):
+                seen.waited = True
+                barrier.wait(timeout=5)
+            return tokens
+        grammar.add_parse_action(wait_once)
+
+    definition["ENERGY"]["A"].add_grammar_hook(overlap)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(definition.parse, "ENERGY A=1 B=10")
+        second = workers.submit(
+            definition.parse, "ENERGY A=2 C=20", allow_incomplete=second_incomplete
+        )
+        assert first.result(timeout=15).to_dict() == {"ENERGY": {"A": 1, "B": 10}}
+        assert second.result(timeout=15).to_dict() == {"ENERGY": {"A": 2, "C": 20}}

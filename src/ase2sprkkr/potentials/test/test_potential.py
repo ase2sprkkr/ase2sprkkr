@@ -43,7 +43,8 @@ class TestPotential:
                 for index, child in enumerate(expression.exprs):
                     check(child, prefix + f".exprs[{index}]")
 
-        check(grammar)
+        with grammar.acquire() as expression:
+            check(expression)
 
     @pytest.mark.smoke
     def test_potential_round_trip(self):
