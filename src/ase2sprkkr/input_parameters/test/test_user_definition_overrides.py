@@ -83,6 +83,19 @@ def test_user_ipd_overrides_native_dos_without_loading_other_schemas(tmp_path):
         assert registry["DOS"].name.upper() == "DOS"
         assert registry["MYDOS"].name.upper() == "CUSTOM_DOS"
         assert set(registry._values) == {{"DOS", "MYDOS"}}
+
+        selected = InputParameters.input_parameters_registry["MYDOS"]
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("user parser failure")
+
+        selected.read_from_file = fail
+        try:
+            InputParametersDefinition.from_file({str(EXAMPLES / "dos.in")!r})
+        except RuntimeError as exc:
+            assert str(exc) == "user parser failure"
+        else:
+            raise AssertionError("Native DOS unexpectedly took over")
         ''',
     )
 
@@ -147,31 +160,6 @@ def test_legacy_user_factory_can_override_native_ipd(tmp_path):
 
         parsed = InputParametersDefinition.from_file({str(EXAMPLES / "dos.in")!r})
         assert parsed.definition_name == "LEGACY_DOS"
-        ''',
-    )
-
-
-@pytest.mark.smoke
-def test_user_parse_error_never_falls_back_to_native_dos(tmp_path):
-    _run_with_modules(
-        tmp_path,
-        {"mydos.py": _dos_override("MyDOS", "CUSTOM_DOS")},
-        f'''
-        from ase2sprkkr.input_parameters.input_parameters import InputParameters
-        from ase2sprkkr.input_parameters.input_parameters_definitions import InputParametersDefinition
-
-        selected = InputParameters.input_parameters_registry["MYDOS"]
-
-        def fail(*args, **kwargs):
-            raise RuntimeError("user parser failure")
-
-        selected.read_from_file = fail
-        try:
-            InputParametersDefinition.from_file({str(EXAMPLES / "dos.in")!r})
-        except RuntimeError as exc:
-            assert str(exc) == "user parser failure"
-        else:
-            raise AssertionError("Native DOS unexpectedly took over")
         ''',
     )
 

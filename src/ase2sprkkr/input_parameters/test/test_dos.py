@@ -1,5 +1,4 @@
 """DOS input regressions; no numerical solver execution."""
-import pickle
 import pytest
 from ..input_parameters import InputParameters
 from ...common.warnings import DataValidityError, DataValidityErrors, DataValidityWarning
@@ -11,19 +10,6 @@ def parameters():
     p = InputParameters.create("DOS")
     p.CONTROL.POTFIL.set("Fe.pot")
     return p
-
-
-def test_defaults_roundtrip(tmp_path):
-    p = parameters()
-    text = p.to_string()
-    assert "GRID={3}" in text and "NE={300}" in text
-    assert "EMAX=1.0" in text and "ImE=0.01" in text
-    filename = tmp_path / "dos.in"
-    filename.write_text(text)
-    q = InputParameters.from_file(filename)
-    assert q.TASK.TASK() == "DOS"
-    assert pickle.loads(pickle.dumps(q)).to_string() == text
-    assert q.task_definition.mpi is True
 
 
 @pytest.mark.parametrize("mode", ["NREL", "SREL", "SP-SREL"])

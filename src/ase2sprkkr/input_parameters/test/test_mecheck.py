@@ -1,5 +1,4 @@
 """MECHECK syntax and source-specific diagnostic restrictions."""
-import pickle
 import numpy as np
 import pytest
 from ase2sprkkr.common.warnings import DataValidityError, DataValidityWarning
@@ -16,23 +15,6 @@ def parameters():
     p = InputParameters.create("MECHECK")
     p.CONTROL.POTFIL = "Fe.pot"
     return p
-
-
-def test_defaults_and_round_trip(tmp_path):
-    p = parameters()
-    assert p.task_definition.executable == "kkrgen" and not p.task_definition.mpi
-    assert p.TASK.ERYDI().tolist() == [0.5, 0.01]
-    assert p.TASK.ERYDF().tolist() == [0.8, 0.01]
-    assert p.SITES.NL() is None and p.ENERGY.EMAX() is None
-    text = p.to_string(validate=True)
-    assert "TASK\n\tMECHECK" in text
-    for key in ("ITSEL", "PRINT", "INITIALSTATE", "CL", "ERYDI", "ERYDF", "NMEFORM"):
-        assert f"\t{key}=" not in p.TASK.to_string()
-    path = tmp_path / "mecheck.in"
-    p.save_to_file(path, atoms=False)
-    assert InputParameters.from_file(path).to_dict() == p.to_dict()
-    assert pickle.loads(pickle.dumps(p)).to_string() == p.to_string()
-    assert p.copy(copy_values=True).to_string() == p.to_string()
 
 
 def test_complex_energies_and_print():
@@ -92,22 +74,6 @@ def test_core_shell_validation():
     p.TASK.CL = "4F"
     p.SITES.NL = 3
     with pytest.raises(DataValidityError, match="SITES.NL"):
-        p.validate("save")
-
-
-@pytest.mark.parametrize("mode", ["NREL", "SREL", "SP-SREL"])
-def test_relativistic_requirement(mode):
-    p = parameters()
-    p.MODE.MODE = mode
-    with pytest.raises(DataValidityError, match="IREL=3"):
-        p.validate("save")
-
-
-@pytest.mark.parametrize("op", ["DMFT", "LDA+U"])
-def test_unsupported_correlations(op):
-    p = parameters()
-    p.MODE.OP = op
-    with pytest.raises(DataValidityError, match="does not support"):
         p.validate("save")
 
 

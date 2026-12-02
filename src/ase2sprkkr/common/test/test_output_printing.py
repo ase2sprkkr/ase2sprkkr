@@ -12,21 +12,6 @@ from ...outputs.readers.scf import ScfOutputReader
 from ...configuration import config
 
 
-def test_modes():
-    assert output_listeners(False) == ((), False)
-    assert output_listeners(None) == ((), False)
-    assert output_listeners("info") == ((), True)
-    listeners, info = output_listeners(True)
-    assert not info and len(listeners) == 1 and isinstance(listeners[0], PrintAll)
-    listeners, info = output_listeners(r"ERROR")
-    assert not info and len(listeners) == 1 and isinstance(listeners[0], PrintMatching)
-    listeners, info = output_listeners(("info", r"ERROR", re.compile("WARN")))
-    assert info and len(listeners) == 1 and isinstance(listeners[0], PrintMatching)
-    assert len(listeners[0].patterns) == 2
-    listeners, info = output_listeners((True, "ERROR", "info"))
-    assert not info and len(listeners) == 1 and isinstance(listeners[0], PrintAll)
-
-
 def test_split_lines(capsys):
     (listener,), print_info = output_listeners(r"ERR|WARNING")
     assert print_info is False
@@ -53,15 +38,6 @@ def test_parser_receives_only_boolean():
     assert ScfOutputReader(None, None, None, print_info=True).parser.print_info is True
 
 
-def test_validation():
-    with pytest.raises(TypeError):
-        output_listeners(22)
-    with pytest.raises(TypeError):
-        output_listeners(re.compile(b"bad"))
-    with pytest.raises(re.error):
-        output_listeners("[invalid")
-
-
 def test_config_accepts_regex_tuple():
     original = config.running.print_output()
     try:
@@ -76,6 +52,10 @@ def test_config_accepts_regex_tuple():
 
 @pytest.mark.parametrize("raw,mode,regex_count,all_output,info", [
     (None, "none", 0, False, False),
+    (False, "none", 0, False, False),
+    (True, "all", 0, True, False),
+    ("ERROR", "regex", 1, False, False),
+    (("info", "ERROR", re.compile("WARN")), "info_regex", 2, False, True),
     ("info", "info_regex", 0, False, True),
     (("info", "ERROR", "WARNING"), "info_regex", 2, False, True),
     (("ERROR", "ERROR"), "regex", 1, False, False),
@@ -89,6 +69,15 @@ def test_normalized_filter_modes(raw, mode, regex_count, all_output, info):
     assert len(normalized.regexes) == regex_count
     assert normalized.all_output is all_output
     assert normalized.info is info
+    listeners, print_info = output_listeners(raw)
+    assert print_info is info
+    if all_output:
+        assert len(listeners) == 1 and isinstance(listeners[0], PrintAll)
+    elif regex_count:
+        assert len(listeners) == 1 and isinstance(listeners[0], PrintMatching)
+        assert len(listeners[0].patterns) == regex_count
+    else:
+        assert listeners == ()
 
 
 def test_matcher_uses_search_not_match_and_returns_boolean():
@@ -106,16 +95,10 @@ def test_matcher_uses_search_not_match_and_returns_boolean():
 
 
 def test_overlapping_regexes_print_line_only_once(capsys):
-    listener = PrintMatching((re.compile("ERR"), re.compile("ERROR")))
-    listener("prefix ERROR suffix\n", "out")
+    listener = PrintMatching(tuple(map(re.compile, ("ERR", "ERROR", "WARNING"))))
+    listener("hello\nprefix ERROR suffix\nwarning\nWARNING\n", "out")
     listener.flush()
-    assert capsys.readouterr().out == "prefix ERROR suffix\n"
-
-
-def test_printmatching_uses_normalized_tuple_predicate(capsys):
-    listener = PrintMatching((re.compile("ERROR"), re.compile("WARNING")))
-    listener("hello\nERROR\nwarning\nWARNING\n", "out")
-    assert capsys.readouterr().out == "ERROR\nWARNING\n"
+    assert capsys.readouterr().out == "prefix ERROR suffix\nWARNING\n"
 
 
 @pytest.mark.parametrize("sources", [
@@ -170,10 +153,12 @@ def test_output_regex_tuple_quote_escaping():
 
 
 def test_invalid_filter_value_and_binary_pattern():
-    with pytest.raises(TypeError):
-        normalize_output_filter(re.compile(b"bad"))
-    with pytest.raises(TypeError):
-        normalize_output_filter(22)
+    for raw in (re.compile(b"bad"), 22):
+        for convert in (normalize_output_filter, output_listeners):
+            with pytest.raises(TypeError):
+                convert(raw)
+    with pytest.raises(re.error):
+        output_listeners("[invalid")
     with pytest.raises(ValueError, match="Invalid output regular expression"):
         output_filter_from_gui("regex", "[")
     with pytest.raises(ValueError):

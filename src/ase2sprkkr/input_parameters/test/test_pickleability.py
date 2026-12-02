@@ -4,21 +4,9 @@ from functools import partial
 
 import pytest
 
-from ...common.generated_configuration_definitions import Length
-from ...common.grammar_types import Array
-from ...common.warnings import DataValidityError
 from ...potentials.definitions.potential import potential_definition
 from ..definitions._sections import ENERGY, TAU
 from ..input_parameters import InputParameters
-from ..input_parameters_definitions import (
-    InputParametersDefinition,
-    InputSectionDefinition,
-    InputValueDefinition,
-)
-
-
-def _copy_validator(_item, _values, _why):
-    return None
 
 
 def _schema_for(task):
@@ -139,83 +127,6 @@ class TestDefinitionCallbacks:
 
 
 class TestInputParametersPickle:
-    def test_root_validators_survive_copy(self):
-        # Only the schema is under test; constructing the complete
-        # InputParameters instance would initialize all its runtime options.
-        definition = _schema_for("SCF").copy(
-            validators=(_copy_validator,)
-        )
-        copied = definition.copy()
-
-        assert copied.validators == (_copy_validator,)
-
-    def test_length_definition_pickle(self):
-        definition = InputValueDefinition("NVALUES", Length("VALUES"))
-
-        restored = pickle.loads(pickle.dumps(definition))
-
-        assert restored.name == "NVALUES"
-        assert restored._length_of == ("VALUES",)
-        assert len(restored._modifiers) == 1
-        assert isinstance(restored._modifiers[0], Length)
-
-    def test_length_behavior_survives_pickle(self):
-        definition = InputParametersDefinition(
-            [
-                InputSectionDefinition(
-                    "CONTROL",
-                    [
-                        InputValueDefinition("NVALUES", Length("VALUES")),
-                        InputValueDefinition("VALUES", Array(int)),
-                    ],
-                )
-            ]
-        )
-
-        restored = pickle.loads(pickle.dumps(definition)).create_object()
-        restored.CONTROL.VALUES.set([1, 2])
-
-        assert restored.CONTROL.NVALUES() == 2
-        with pytest.raises(DataValidityError):
-            restored.CONTROL.NVALUES.set(3)
-
-    def test_length_modifier_survives_copy_and_pickle(self):
-        definition = InputValueDefinition(
-            "NVALUES", Length("VALUES", default_values=0)
-        )
-
-        copied = definition.copy()
-        restored = pickle.loads(pickle.dumps(copied))
-
-        assert restored._base_classes == (Length, InputValueDefinition)
-        assert restored.__class__.__bases__ == restored._base_classes
-        assert len(restored._modifiers) == 1
-        assert isinstance(restored._modifiers[0], Length)
-        assert restored._length_has_default_values
-        assert restored._length_defaults == (0,)
-
-    def test_length_copy_with_validators_keeps_length_validation(self):
-        length = InputValueDefinition(
-            "NVALUES", Length("FIRST", "SECOND")
-        ).copy(validators=(_copy_validator,))
-        definition = InputParametersDefinition(
-            [
-                InputSectionDefinition(
-                    "CONTROL",
-                    [
-                        InputValueDefinition("FIRST", Array(int)),
-                        InputValueDefinition("SECOND", Array(int)),
-                        length,
-                    ],
-                )
-            ]
-        )
-        parameters = definition.create_object()
-        parameters.CONTROL.set(FIRST=[1], SECOND=[1])
-
-        with pytest.raises(DataValidityError):
-            parameters.CONTROL.SECOND.set([1, 2])
-
     def test_scf_input_parameters_definition_pickle(self):
         # The runtime InputParameters pickle round-trip is covered in
         # test_task_registry.test_input_parameters_registry_snapshots_result_defaults.

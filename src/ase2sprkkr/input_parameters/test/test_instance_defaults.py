@@ -1,8 +1,3 @@
-from types import SimpleNamespace
-
-import pytest
-
-from ..input_parameters import InputParameters
 from ..input_parameters_definitions import (
     InputParametersDefinition,
     InputSectionDefinition,
@@ -59,24 +54,3 @@ def test_copy_preserves_empty_repeated_item_then_its_instance_default():
     assert parameters.copy().ITEM[0].VALUE() == 1
     assert copied_with_default.ITEM[0].VALUE() == 2
     assert copied_none.ITEM[0].VALUE() is None
-
-
-def test_empty_reader_directory_is_explicit(tmp_path):
-    parameters = InputParameters.create("SCF")
-    task = parameters.task_definition_required()
-
-    reader = task.output_reader(
-        parameters,
-        calculator=SimpleNamespace(directory=tmp_path),
-        directory="",
-    )
-
-    assert reader.directory == ""
-
-
-def test_false_reader_directory_is_rejected():
-    parameters = InputParameters.create("SCF")
-    task = parameters.task_definition_required()
-
-    with pytest.raises(TypeError, match="directory must be a path-like object or None"):
-        task.output_reader(parameters, directory=False)

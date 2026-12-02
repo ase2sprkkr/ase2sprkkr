@@ -140,4 +140,6 @@ def test_dos_result_filename_matches_manifest(tmp_path, adsi, filename):
         parameters.CONTROL.ADSI = adsi
     result = DosResult(parameters, None, tmp_path)
     assert result.dos_filename == str(tmp_path / filename)
-    assert result.dos_filename == str(parameters.output_files(tmp_path)[0])
+    declared = parameters.output_files(tmp_path)
+    assert tuple(map(str, declared)) == (result.dos_filename,)
+    assert declared[0].type == "DOS"

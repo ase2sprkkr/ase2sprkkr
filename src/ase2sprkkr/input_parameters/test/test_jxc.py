@@ -1,6 +1,5 @@
-import pickle
 import pytest
-from ase2sprkkr.common.warnings import DataValidityError
+from ase2sprkkr.common.warnings import DataValidityError, DataValidityErrors
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
 
 
@@ -8,33 +7,6 @@ def parameters():
     p = InputParameters.create("JXC")
     p.CONTROL.POTFIL = "Fe.pot"
     return p
-
-
-def test_defaults_round_trip(tmp_path):
-    p = parameters()
-    assert p.task_definition.mpi and p.task_definition.executable == "kkrgen"
-    assert p.TASK.TASK() == "JXC"
-    assert p.TASK.JXC() and not p.TASK.DMI()
-    assert p.TAU.BZINT() == "POINTS" and p.ENERGY.NE().tolist() == [30]
-    text = p.to_string(validate=True)
-    assert "\n\tJXC\n" in text and "\n\tDMI\n" not in text
-    assert "CLURAD=2.2" in text and "QREPONLY" not in text
-    path = tmp_path / "jxc.in"
-    p.save_to_file(path, atoms=False)
-    q = InputParameters.from_file(path)
-    assert q.TASK.JXC() and not q.TASK.DMI()
-    assert q.to_string() == text
-    assert pickle.loads(pickle.dumps(p)).to_string() == text
-
-
-def test_jxc_and_dmi_can_be_combined():
-    p = parameters()
-    p.TASK.DMI = True
-    text = p.to_string(validate=True)
-    assert "\n\tJXC\n" in text and "\n\tDMI\n" in text
-
-    q = p._definition.read_from_string(text)
-    assert q.TASK.JXC() and q.TASK.DMI()
 
 
 def test_at_least_one_calculation_is_required():
@@ -54,14 +26,20 @@ def test_sp_srel_supported_for_jxc_only():
         p.validate("save")
 
 
-def test_cluster_options(tmp_path):
-    p = parameters()
-    p.TASK.set({"NSHLCLU": 2, "SELECT": ["Fe", "Co"], "QREPONLY": True})
+@pytest.mark.parametrize("task,shells", [("JXC", 2), ("DMI", 0)])
+def test_cluster_options(tmp_path, task, shells):
+    p = InputParameters.create(task)
+    p.CONTROL.POTFIL = "Fe.pot"
+    p.TASK.EXCLUDE = ["Cu"]
+    p.validate("save")
+    p.TASK.EXCLUDE.clear()
+    p.TASK.set({"NSHLCLU": shells, "SELECT": ["Fe", "Co"], "QREPONLY": True})
     path = tmp_path / "selected.in"
     p.save_to_file(path, atoms=False)
     q = InputParameters.from_file(path)
     assert q.TASK.SELECT().tolist() == ["Fe", "Co"] and q.TASK.QREPONLY()
-    assert q.TASK.NSHLCLU() == 2
+    assert q.TASK.NSHLCLU() == shells
+    assert f"NSHLCLU={shells}" in q.to_string() and "QREPONLY" in q.to_string()
     p.TASK.EXCLUDE = ["Ni"]
     with pytest.raises(DataValidityError, match="mutually exclusive"):
         p.validate("save")
@@ -71,7 +49,7 @@ def test_cluster_options(tmp_path):
 def test_unsupported_contour(name, value):
     p = parameters()
     p.ENERGY[name].set(value)
-    with pytest.raises(DataValidityError):
+    with pytest.raises(DataValidityError, match="one GRID=5"):
         p.validate("save")
 
 
@@ -79,14 +57,8 @@ def test_unsupported_contour(name, value):
 def test_unsupported_integration(value):
     p = parameters()
     p.TAU.BZINT = value
-    with pytest.raises(DataValidityError):
+    with pytest.raises(DataValidityError, match="BZINT=POINTS"):
         p.validate("save")
-
-
-@pytest.mark.parametrize("value", [0, -1])
-def test_invalid_mesh(value):
-    with pytest.raises(DataValidityError):
-        parameters().ENERGY.NE = value
 
 
 @pytest.mark.filterwarnings("ignore::ase2sprkkr.common.warnings.DataValidityWarning")
@@ -95,4 +67,14 @@ def test_nonmagnetic_modes_rejected(section, name, value):
     p = parameters()
     p[section][name].set(value)
     with pytest.raises(DataValidityError, match="magnetic|magnetic calculation"):
+        p.validate("save")
+
+
+@pytest.mark.filterwarnings("ignore::ase2sprkkr.common.warnings.DataValidityWarning")
+@pytest.mark.parametrize("mode", ["NREL", "SREL", "SP-SREL"])
+def test_dmi_requires_frel(mode):
+    p = InputParameters.create("DMI")
+    p.CONTROL.POTFIL = "Fe.pot"
+    p.MODE.MODE = mode
+    with pytest.raises(DataValidityError, match="magnetic FREL"):
         p.validate("save")

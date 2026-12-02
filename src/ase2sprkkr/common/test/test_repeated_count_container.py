@@ -55,71 +55,28 @@ class TestRepeatedCountParsing:
         root.create_object()
         assert value.added_count == 1
 
-    def test_repeated_count_fixed_int(self):
+    def test_non_repeated_section_rejects_multiple_occurrences(self):
         item = S("ITEM", members=[V("VAL", int, name_in_grammar=False)])
         parent = S("PARENT", members=[V("N", int), item])
         root = IP([parent])
-
-        data = "PARENT\n\tN=3\n\tITEM\n\t\t1\n\t"
-        parsed = root.read_from_string(data)
+        parsed = root.read_from_string("PARENT\n\tN=3\n\tITEM\n\t\t1\n\t")
         assert parsed.PARENT.ITEM.VAL() == 1
-
-        data = "PARENT\n\tITEM\n\t\t10\n\tITEM\n\t\t20\n"
         with pytest.raises(Exception):
-            parent.parse(data)
-
-        item = S(
-            "ITEM",
-            members=[V("VAL", int, name_in_grammar=False)],
-            is_repeated=Repeated.REPEATED,
-            repeated_with_name=True,
-        )
-        parent = S("PARENT", members=[V("N", int), item])
-        root = IP([parent])
-
-        data = "PARENT\n\tN=2\n\tITEM\n\t\t10\n\tITEM\n\t\t20\n\tITEM\n\t\t30\n"
-        parsed = root.read_from_string(data)
-        items = parsed.PARENT.ITEM
-        assert len(items) == 3
-        assert items[0]["VAL"]() == 10
-        assert items[1]["VAL"]() == 20
-        assert items[2]["VAL"]() == 30
-
-        item = S(
-            "ITEM",
-            members=[V("VAL", int, name_in_grammar=False)],
-            is_repeated=Repeated.REPEATED,
-            repeated_count=2,
-            repeated_with_name=True,
-        )
-        parent = S("PARENT", members=[V("N", int), item])
-        root = IP([parent])
-
-        data = "PARENT\n\tN=2\n\tITEM\n\t\t10\n\tITEM\n\t\t20\n"
-        parsed = root.read_from_string(data)
-        items = parsed.PARENT.ITEM
-        assert len(items) == 2
-        assert items[0]["VAL"]() == 10
-        assert items[1]["VAL"]() == 20
-
-        data_few = "PARENT\n\tITEM\n\t\t10\n"
-        with pytest.raises(Exception):
-            parent.parse(data_few)
-
-        data_many = "PARENT\n\tN=2\n\tITEM\n\t\t10\n\tITEM\n\t\t20\n\tITEM\n\t\t30\n"
-        with pytest.raises(Exception):
-            parent.parse(data_many)
+            parent.parse("PARENT\n\tN=2\n\tITEM\n\t\t10\n\tITEM\n\t\t20\n")
 
     @pytest.mark.parametrize(
         ("count_mode", "parent_values", "values"),
         (
+            ("unlimited", {"N": 2}, (10, 20, 30)),
+            ("fixed", {"N": 2}, (10, 20)),
+            ("dependency", {"N": 1}, (10,)),
             ("dependency", {"N": 3}, (1, 2, 3)),
             ("double", {"N": 2}, (1, 2, 3, 4)),
             ("sum", {"N": 2, "M": 1}, (10, 20, 30)),
         ),
-        ids=("value-dependency", "callable-double", "callable-multiple-dependencies"),
+        ids=("unlimited", "fixed", "single", "value-dependency", "callable-double", "callable-multiple-dependencies"),
     )
-    def test_repeated_count_from_dependency(self, count_mode, parent_values, values):
+    def test_repeated_count(self, count_mode, parent_values, values):
         def double_n(N):
             return int(N) * 2
 
@@ -127,6 +84,8 @@ class TestRepeatedCountParsing:
             return int(N) + int(M)
 
         repeated_count = {
+            "unlimited": None,
+            "fixed": 2,
             "dependency": "N",
             "double": double_n,
             "sum": total,
@@ -135,8 +94,8 @@ class TestRepeatedCountParsing:
             "ITEM",
             members=[V("VAL", int, name_in_grammar=False)],
             is_repeated=Repeated.REPEATED,
-            repeated_count=repeated_count,
             repeated_with_name=True,
+            **({"repeated_count": repeated_count} if repeated_count is not None else {}),
         )
         parent = S(
             "PARENT",
@@ -151,30 +110,15 @@ class TestRepeatedCountParsing:
                 + "".join(f"\tITEM\n\t\t{value}\n" for value in rows)
             )
 
-        parsed = root.read_from_string(input_data(values))
-        assert [it["VAL"]() for it in parsed.PARENT.ITEM.values()] == list(values)
+        for _ in range(2):
+            parsed = root.read_from_string(input_data(values))
+            assert [it["VAL"]() for it in parsed.PARENT.ITEM.values()] == list(values)
 
-        with pytest.raises(Exception):
-            parent.parse(input_data(values[:-1]))
-        with pytest.raises(Exception):
-            parent.parse(input_data((*values, 99)))
-
-    def test_repeated_count_one_can_be_parsed_repeatedly(self):
-        item = S(
-            "ITEM",
-            members=[V("VAL", int, name_in_grammar=False)],
-            is_repeated=Repeated.REPEATED,
-            repeated_count="N",
-            repeated_with_name=True,
-        )
-        root = IP([S("PARENT", members=[V("N", int), item])])
-        data = "PARENT\n\tN=1\n\tITEM\n\t\t10\n"
-
-        first = root.read_from_string(data)
-        second = root.read_from_string(data)
-
-        assert first.PARENT.ITEM[0].VAL() == 10
-        assert second.PARENT.ITEM[0].VAL() == 10
+        if repeated_count is not None:
+            with pytest.raises(Exception):
+                parent.parse(input_data(values[:-1]))
+            with pytest.raises(Exception):
+                parent.parse(input_data((*values, 99)))
 
     def test_repeated_count_dependency_from_parent_section(self):
         item = S(

@@ -78,6 +78,12 @@ def test_invalid_section_option_does_not_disable_siblings(tmp_path):
     assert config.running.mpi_warning() is False
     assert config.nomad.token() == "valid-token"
     assert config.running.print_output() == initial_print_output
+    save_configuration_yaml(config, path, load_yaml_document(path))
+    data = load_yaml_document(path)
+    assert data["running"]["print_output"] == 42
+    assert "mpi_warning" not in data["running"]
+    assert data["profiles"]["legacy"]["mpi_warning"] is False
+    assert data["nomad"]["token"] == "valid-token"
 
 
 @pytest.mark.parametrize(
@@ -119,12 +125,14 @@ def test_save_preserves_invalid_and_unknown_raw_yaml(tmp_path, local_preexisting
     path = tmp_path / "config.yaml"
     path.write_text(
         "# keep document comment\n"
+        "default_profile: missing  # keep invalid value\n"
         "profiles:\n"
-        + ("  local:\n    mpi: 4\n" if local_preexisting else "")
+        + ("  local:\n    mpi: 4\n    # executable installation\n    executable_dir: /old/path\n" if local_preexisting else "")
         + "  broken:\n"
         "    # keep broken profile\n"
         "    mpi:\n"
         "      nonsense: true\n"
+        "    obsolete_garbage: keep-me\n"
         "unknown_future_option:\n"
         "  value: 17\n"
         "nomad:\n"
@@ -134,13 +142,17 @@ def test_save_preserves_invalid_and_unknown_raw_yaml(tmp_path, local_preexisting
 
     document = load_yaml_document(path)
     config = fresh_config()
-    with pytest.warns(YamlConfigurationWarning):
+    with pytest.warns(YamlConfigurationWarning) as caught:
         load_configuration_yaml(config, path)
-
+    messages = "\n".join(str(issue.message) for issue in caught)
+    assert "unknown_future_option" in messages and "default_profile" in messages
+    assert config.default_profile() is None
+    assert config.nomad.token() == "old"
     if local_preexisting:
         assert config.profiles["local"].mpi() == 4
     else:
         config.profiles.add("local").mpi.set(4)
+    config.profiles["local"].executable_dir.set("/new/path")
     config.nomad.token.set("new")
     save_configuration_yaml(config, path, document)
 
@@ -152,78 +164,20 @@ def test_save_preserves_invalid_and_unknown_raw_yaml(tmp_path, local_preexisting
     assert data["nomad"]["token"] == "new"
     assert "# keep document comment" in text
     assert "# keep broken profile" in text
-
-
-@pytest.mark.filterwarnings("ignore:^config.executables.dir is deprecated:FutureWarning")
-def test_save_preserves_only_invalid_children_of_known_section(tmp_path):
-    path = tmp_path / "config.yaml"
-    path.write_text(
-        "running:\n"
-        "  print_output: 42\n",
-        encoding="utf8",
-    )
-
-    document = load_yaml_document(path)
-    config = fresh_config()
-    with pytest.warns(YamlConfigurationWarning):
-        load_configuration_yaml(config, path)
-
-    config.running.mpi_warning.set(False)
-    save_configuration_yaml(config, path, document)
-
-    data = load_yaml_document(path)
-    assert data["running"]["print_output"] == 42
-    assert "mpi_warning" not in data["running"]
-    assert data["profiles"]["legacy"]["mpi_warning"] is False
-
-
-def test_invalid_default_profile_survives_unrelated_save(tmp_path):
-    path = tmp_path / "config.yaml"
-    path.write_text(
-        "default_profile: missing  # keep invalid value\n"
-        "nomad:\n"
-        "  token: old\n",
-        encoding="utf8",
-    )
-
-    document = load_yaml_document(path)
-    config = fresh_config()
-    with pytest.warns(YamlConfigurationWarning):
-        load_configuration_yaml(config, path)
-
-    config.nomad.token.set("new")
-    save_configuration_yaml(config, path, document)
-
-    data = load_yaml_document(path)
-    text = path.read_text(encoding="utf8")
     assert data["default_profile"] == "missing"
-    assert data["nomad"]["token"] == "new"
     assert "# keep invalid value" in text
+    assert data["profiles"]["local"]["executable_dir"] == "/new/path"
+    if local_preexisting:
+        assert "# executable installation" in text
 
-
-def test_explicit_valid_profile_replaces_invalid_raw_profile(tmp_path):
-    path = tmp_path / "config.yaml"
-    path.write_text(
-        "profiles:\n"
-        "  cluster:\n"
-        "    mpi:\n"
-        "      nonsense: true\n"
-        "    obsolete_garbage: keep-me\n",
-        encoding="utf8",
-    )
-
-    document = load_yaml_document(path)
-    config = fresh_config()
-    with pytest.warns(YamlConfigurationWarning):
-        load_configuration_yaml(config, path)
-
-    profile = config.profiles.add("cluster")
+    # Once explicitly repaired, the invalid raw entry must be replaced rather than merged.
+    profile = config.profiles.add("broken")
     profile.mpi.set(6)
     profile.executable_dir.set("/opt/sprkkr")
-    save_configuration_yaml(config, path, document)
+    save_configuration_yaml(config, path, data)
 
     data = load_yaml_document(path)
-    assert data["profiles"]["cluster"] == {
+    assert data["profiles"]["broken"] == {
         "mpi": 6,
         "executable_dir": "/opt/sprkkr",
     }

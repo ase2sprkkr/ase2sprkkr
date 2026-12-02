@@ -7,7 +7,6 @@ import pytest
 
 from ...common import grammar_types as gt
 from ...common.configuration_containers import CustomSection, Section
-from ...common.grammar import generate_grammar
 from ...common.options import CustomOption, Option
 from ...common.warnings import DataValidityError
 from .. import input_parameters
@@ -29,193 +28,32 @@ def test_input_parameters_definition():
             "SITES": [V("NL", int)],
         }
     )
-    grammar = definition.sections["SITES"].values["NL"].grammar()
-    check_parse = partial(assert_parse, grammar=lambda: grammar)
-    check_invalid = partial(assert_not_valid, grammar=lambda: grammar)
-
-    check_parse("NL=3", ("NL", 3))
-    grammar = definition.sections["ENERGY"].values["NE"].grammar()
-    check_parse("NE={3}", ("NE", as_array(3)))
-    grammar = definition.sections["ENERGY"].values["Ime"].grammar()
-    check_parse("Ime= 0.5", ("Ime", 0.5))
-    grammar = definition.sections["ENERGY"].values["GRID"].grammar()
-    check_parse("GRID={3}", ("GRID", as_array(3)))
-    grammar = definition.sections["ENERGY"].grammar()
-    check_parse("ENERGY Ime= 0.5", ("ENERGY", {"Ime": 0.5}))
-    check_parse(
-        "ENERGY Ime= 0.5 NE={5}",
-        ("ENERGY", {"Ime": 0.5, "NE": as_array(5)}),
-    )
-    check_parse(
-        """ENERGY Ime= 0.5
-                                   NE={5}""",
-        ("ENERGY", {"Ime": 0.5, "NE": as_array(5)}),
-    )
-    check_parse(
-        """ENERGY Ime= 0.5
-
-                                   NE={5}""",
-        ("ENERGY", {"Ime": 0.5, "NE": as_array(5)}),
-    )
-    check_invalid("""ENERGY Ime= 0.5
-
-NE={5}""")
-
-    check_invalid("ENERGY GRID={1}")
-    check_invalid(" ENERGY GRID={3}")
-    check_parse("ENERGY GRID={3}", ("ENERGY", {"GRID": as_array(3)}))
-
     grammar = definition.grammar()
-    check_parse("ENERGY GRID={3}", {"ENERGY": {"GRID": as_array(3)}})
+    check_parse = partial(assert_parse, grammar=grammar)
+    check_invalid = partial(assert_not_valid, grammar=grammar)
+
+    # Real sections exercise ordinary values, fixed values, reversed order,
+    # optional blank lines, custom numeric/flag members, and multiline sections.
     check_parse(
-        """ENERGY GRID={3}
-                     NE={300}
-
-
-          """,
-        {"ENERGY": {"GRID": 3, "NE": 300}},
-    )
-    check_parse(
-        """ENERGY
-                     NE={300}
-                     GRID={3}
-
-
-SITES NL=2""",
-        {"ENERGY": {"NE": 300, "GRID": 3}, "SITES": {"NL": 2}},
-    )
-
-    with generate_grammar():
-        grammar = definition["ENERGY"]._grammar_of_values()
-    check_parse(
-        """GRID={3}
-                     NE={300}
-                     """,
-        {"GRID": as_array(3), "NE": as_array(300)},
-    )
-    check_parse(
-        """GRID={3}
-                   NE={300}
-                   NXXX=5""",
-        {"GRID": as_array(3), "NE": as_array(300), "NXXX": 5},
-    )
-
-    grammar = definition.grammar()
-    check_parse(
-        """ENERGY GRID={3}
-                     NE={300}
-                     NXXX=5
-
-
-SITES NL=2""",
+        "ENERGY Ime=0.5\n    NE={300}\n\n    GRID={3} NXXX NZZZ=4\n"
+        "    # comment\nSITES NL=2\nXSITES NR=3 FLAG\n    FLOAT=3.5",
         {
-            "ENERGY": {"GRID": as_array(3), "NE": as_array(300), "NXXX": 5},
-            "SITES": {"NL": 2},
-        },
-    )
-    check_parse(
-        """ENERGY GRID={3}
-                     NE={300}
-                     NXXX
-
-SITES NL=2
-
-              """,
-        {
-            "ENERGY": {"GRID": as_array(3), "NE": as_array(300), "NXXX": True},
-            "SITES": {"NL": 2},
-        },
-    )
-
-    for indent in ("     ", "  "):
-        check_parse(
-            f"""ENERGY GRID={{3}}
-                     NE={{300}}
-                     NXXX
-
-{indent}SITES NL=2
-
-              """,
-            {
-                "ENERGY": {
-                    "GRID": as_array(3),
-                    "NE": as_array(300),
-                    "NXXX": True,
-                    "SITES": True,
-                    "NL": 2,
-                }
-            },
-        )
-
-    check_invalid(
-        """ENERGY GRID={3}
-                     NE={300}
-                     NXXX
-
-
-SITES NL=2
-
-SITES NL=3
-              """
-    )
-
-    check_parse(
-        """ENERGY GRID={3}
-                     NE={300}
-                     NXXX
-
-    #numbered_arrays
-
-SITES NL=2
-
-XSITES NR=3
-              """,
-        {
-            "ENERGY": {"GRID": as_array(3), "NE": as_array(300), "NXXX": True},
-            "SITES": {"NL": 2},
-            "XSITES": {"NR": 3},
-        },
-    )
-    check_parse(
-        """ENERGY GRID={3}
-                     NE={300}
-                     NXXX
-
-
-SITES NL=2
-
-XSITES NR=3 NF=1
-                     NZ=5.5
-              """,
-        {
-            "ENERGY": {"GRID": as_array(3), "NE": as_array(300), "NXXX": True},
-            "SITES": {"NL": 2},
-            "XSITES": {"NR": 3, "NF": 1, "NZ": 5.5},
-        },
-    )
-    check_parse(
-        """ENERGY GRID={3}
-                     NXXX
-                     NE={300}
-                     NZZZ=4
-
-
-SITES NL=2
-
-XSITES NR=3 FLAG
-                     FLOAT=3.5
-              """,
-        {
-            "ENERGY": {
-                "GRID": as_array(3),
-                "NXXX": True,
-                "NE": as_array(300),
-                "NZZZ": 4,
-            },
+            "ENERGY": {"Ime": 0.5, "GRID": as_array(3), "NE": as_array(300),
+                       "NXXX": True, "NZZZ": 4},
             "SITES": {"NL": 2},
             "XSITES": {"NR": 3, "FLAG": True, "FLOAT": 3.5},
         },
     )
+    # Indentation changes a native section header into custom values.
+    check_parse(
+        "ENERGY GRID={3} NE={300}\n\n    SITES NL=2",
+        {"ENERGY": {"GRID": as_array(3), "NE": as_array(300), "SITES": True, "NL": 2}},
+    )
+    for invalid in (
+        "ENERGY GRID={1}", " ENERGY GRID={3}", "ENERGY Ime=0.5\n\nNE={5}",
+        "ENERGY GRID={3} NE={300}\nSITES NL=2\nSITES NL=3",
+    ):
+        check_invalid(invalid)
 
     parameters = definition.read_from_file(
         io.StringIO(
@@ -244,6 +82,8 @@ XSITES NR=3 FLAG
 
     assert_equal(parameters["ENERGY"].NE(), np.array((300, 200)))
     copied = parameters.copy(copy_values=True)
+    assert type(copied.XSITES) is type(parameters.XSITES)
+    assert type(copied.XSITES.NR) is type(parameters.XSITES.NR)
     copied.ENERGY.NE[0] = 100
     assert_equal(parameters["ENERGY"].NE(), np.array((300, 200)))
     shared = copied.copy()

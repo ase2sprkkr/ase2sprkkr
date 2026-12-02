@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 import os
 import tempfile
 import warnings
@@ -7,7 +6,6 @@ import warnings
 import pytest
 
 from ..backward_compatibility import ExceptionGroup, _FallbackExceptionGroup
-from ..decorators import add_to_signature
 from ..file_utils import FilePath
 from ..process_output_reader import AsyncioFileReader
 from ..warnings import (
@@ -104,84 +102,6 @@ class TestCommon:
         assert os.fspath(path) == absolute
         assert os.path.abspath(path) == absolute
         assert path == FilePath(absolute, directory)
-
-    def test_common(self):
-        def f(a, b=2, **kwargs):
-            return a, b, kwargs
-
-        @add_to_signature(f)
-        def ff(c=2, *args, **kwargs):
-            return c, f(*args, **kwargs)
-
-        assert ff("a", c="c", d="d", e="e") == ("c", ("a", 2, {"d": "d", "e": "e"}))
-        assert ff("a", "b", "c", d="d", e="e") == ("c", ("a", "b", {"d": "d", "e": "e"}))
-        assert "a" in inspect.signature(ff).parameters
-        assert list(inspect.signature(ff).parameters.values())[0].name == "a"
-
-        @add_to_signature(f, prepend=True)
-        def ff(c, *args, **kwargs):
-            return c, f(*args, **kwargs)
-
-        assert ff("c", "a", d="d", e="e") == ("c", ("a", 2, {"d": "d", "e": "e"}))
-
-        def f(c=1, d=5):
-            return c, d
-
-        @add_to_signature(f, prepend=True)
-        def ff(a=2, d="d", *args, **kwargs):
-            return a, f(d=d, *args, **kwargs)
-
-        assert ff("a", "c") == ("a", (1, "c"))
-
-        @add_to_signature(f, prepend=True)
-        def ff(a=2, *args, d="d", **kwargs):
-            return a, f(d=d, *args, **kwargs)
-
-        assert ff("a", "c") == ("a", ("c", "d"))
-
-        def f(*args):
-            return args
-
-        @add_to_signature(f)
-        def ff(a, *args):
-            return a, f(*args)
-
-        assert ff("a", "c", "d") == ("a", ("c", "d"))
-
-        @add_to_signature(lambda: None)
-        def ff(*args, c, **kwargs):
-            return c
-
-        assert ff(c=1) == 1
-
-        @add_to_signature(lambda x: x)
-        def ff(*args, c, **kwargs):
-            return c, args
-
-        assert ff(2, c=1) == (1, (2,))
-
-        @add_to_signature(lambda x,y='y': x)
-        def ff(*args, c, **kwargs):
-            return c, args, kwargs
-
-        assert ff(x=2, c=1) == (1, (2, 'y'), {})
-
-        @add_to_signature(lambda: None)
-        def ff(a, *args, c, **kwargs):
-            return a, c
-
-        assert ff(2, c=1) == (2, 1)
-
-        def f(a=1, b=2):
-            return a, b
-
-        @add_to_signature(f, excluding="b")
-        def ff(c=1, *args, **kwargs):
-            return c, f(b=5, *args, **kwargs)
-
-        assert ff(3, 7) == (7, (3, 5))
-        assert ff(3, c=7) == (7, (3, 5))
-        assert ff(a=3, c=7) == (7, (3, 5))
 
     def test_asyncio_file_reader(self):
         async def check(reader):

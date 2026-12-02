@@ -50,19 +50,9 @@ def test_task_names_are_cached_without_materializing_ipds(tmp_path):
         assert tasks.names(name_contains="DO") is filtered
         assert schemas._values == {}
         assert tasks.names.cache_info().hits >= 1
-    """)
-
-
-@pytest.mark.smoke
-def test_class_task_metadata_is_same_object_as_materialized_task(tmp_path):
-    _cold_run(tmp_path, """
-        from ase2sprkkr.input_parameters.input_parameters import InputParameters
-
-        schemas = InputParameters.input_parameters_registry
-        tasks = InputParameters.task_registry
-        all_names = tasks.names()
-        assert not schemas._values
-
+        all_names = names
+        for name in ("BSFEK", "BSFKK", "DMI", "JXC"):
+            assert tasks[name].input_parameters_definition_name in schemas
         declared = set()
         for name in schemas.names(include_aliases=False):
             cls = schemas.definition_class(name)
@@ -89,20 +79,6 @@ def test_class_task_metadata_is_same_object_as_materialized_task(tmp_path):
         assert "BSF" not in tasks.names()
         assert schemas["BSF"]._task_definition is None
         assert schemas["JXC"]._task_definition is None
-    """)
-
-
-@pytest.mark.smoke
-def test_extras_validate_schema_reference_without_materialization(tmp_path):
-    _cold_run(tmp_path, """
-        from ase2sprkkr.input_parameters.input_parameters import InputParameters
-
-        schemas = InputParameters.input_parameters_registry
-        tasks = InputParameters.task_registry
-        for name in ("BSFEK", "BSFKK", "DMI", "JXC"):
-            task = tasks[name]
-            assert task.input_parameters_definition_name in schemas
-        assert schemas._values == {}
     """)
 
 

@@ -205,25 +205,16 @@ def test_order():
     assert child(5,6,e=4) == (5,6, {'b': 2, 'e':4})
     assert child(5,e=4) == (5,2, {'b': 2, 'e':4})
 
-    @add_to_signature(parent)
-    def child(n=2, /, **kwargs) :
-        return n, kwargs
+    for apply_defaults in (False, True):
+        @add_to_signature(parent, apply_defaults=apply_defaults)
+        def child(n=2, /, **kwargs):
+            return n, kwargs
 
-    assert child(1) == (2, {'a':1, 'b':2, 'e':3})
-    assert child(1, b=4) == (2, {'a':1, 'b':4, 'e':3})
-    assert child(1, e=4) == (2, {'a':1, 'b':2, 'e':4})
-    assert child(5,6,e=4) == (6, {'a':5, 'b':2, 'e':4})
-    assert child(5,e=4) == (2, {'a':5, 'b':2, 'e':4})
-
-    @add_to_signature(parent, apply_defaults=True)
-    def child(n=2, /, **kwargs) :
-        return n, kwargs
-
-    assert child(1) == (2, {'a':1, 'b':2, 'e':3})
-    assert child(1, b=4) == (2, {'a':1, 'b':4, 'e':3})
-    assert child(1, e=4) == (2, {'a':1, 'b':2, 'e':4})
-    assert child(5,6,e=4) == (6, {'a':5, 'b':2, 'e':4})
-    assert child(5,e=4) == (2, {'a':5, 'b':2, 'e':4})
+        assert child(1) == (2, {'a':1, 'b':2, 'e':3})
+        assert child(1, b=4) == (2, {'a':1, 'b':4, 'e':3})
+        assert child(1, e=4) == (2, {'a':1, 'b':2, 'e':4})
+        assert child(5,6,e=4) == (6, {'a':5, 'b':2, 'e':4})
+        assert child(5,e=4) == (2, {'a':5, 'b':2, 'e':4})
 
     @add_to_signature(parent, prepend=True)
     def child(n, /, **kwargs) :

@@ -50,79 +50,6 @@ def test_cli_create_from_yaml(tmp_path, monkeypatch, capsys):
     assert "NOSYM: false" in capsys.readouterr().out
 
 
-def test_run_parser_accepts_preset():
-    from ase2sprkkr_cli.commands import run
-    parser = argparse.ArgumentParser()
-    run.parser(parser)
-    args = parser.parse_args(["sample.pot", "--task", "dos", "--preset", "my_mesh"])
-    assert args.preset == "my_mesh"
-
-
-def test_run_preset_is_passed_before_cli_options(tmp_path, monkeypatch):
-    import ase2sprkkr as package
-    import ase2sprkkr.input_parameters.presets as module
-    from ase2sprkkr_cli.commands import run
-
-    monkeypatch.setattr(module, "user_preferences_directory", lambda: str(tmp_path))
-    preset = InputParameters.for_task("DOS")
-    preset.ENERGY.NE.set(415)
-    preset.save_preset("dos.fine")
-
-    observed = {}
-    class FakeCalculator:
-        def __init__(self, **kwargs):
-            self._input_parameters = InputParameters.for_task("SCF")
-
-        @property
-        def input_parameters(self):
-            return self._input_parameters
-
-        @input_parameters.setter
-        def input_parameters(self, value):
-            self._input_parameters = InputParameters.create(value)
-
-        def calculate(self, *, potential, input_parameters, options, **kwargs):
-            observed["input_parameters"] = input_parameters
-            observed["options"] = options
-            observed["potential"] = potential
-            return "success"
-
-    sentinel = object()
-    monkeypatch.setattr(package, "SPRKKR", FakeCalculator)
-    monkeypatch.setattr(package.Potential, "from_file",
-                        lambda *_args, **_kwargs: sentinel)
-
-    parser = argparse.ArgumentParser()
-    run.parser(parser)
-    # The CLI dispatcher uses parse_known_args and appends its remainder to
-    # run.options: argparse.parse_args alone cannot handle positional options
-    # following optional flags in this order.
-    args, unknown = parser.parse_known_args([
-        "sample.pot", "--task", "dos", "--preset", "fine", "NE=521",
-    ])
-    args.options.extend(unknown)
-    assert run.run(args, None) == "success"
-    assert observed["potential"] is sentinel
-    assert int(observed["input_parameters"].ENERGY.NE()[0]) == 415
-    assert observed["options"] == {"NE": 521}
-
-
-def test_run_missing_preset_is_reported_as_cli_usage_error(tmp_path, monkeypatch):
-    import ase2sprkkr as package
-    import ase2sprkkr.input_parameters.presets as module
-    from ase2sprkkr_cli.commands import run
-    from ase2sprkkr_cli.errors import CLIUsageError
-
-    monkeypatch.setattr(module, "user_preferences_directory", lambda: str(tmp_path))
-    monkeypatch.setattr(package.Potential, "from_file",
-                        lambda *_args, **_kwargs: object())
-    parser = argparse.ArgumentParser()
-    run.parser(parser)
-    args = parser.parse_args(["sample.pot", "--task", "dos", "--preset", "missing"])
-    with pytest.raises(CLIUsageError, match="Cannot load preset"):
-        run.run(args, None)
-
-
 def test_create_invalid_source_is_cli_usage_error(tmp_path, monkeypatch):
     import ase2sprkkr.input_parameters.presets as module
     from ase2sprkkr_cli.errors import CLIUsageError
@@ -162,17 +89,16 @@ def test_cli_task_scoped_create_and_list(tmp_path, monkeypatch, capsys):
     assert "task:bsfkk.fermi" not in capsys.readouterr().out
 
 
-def test_run_without_task_creates_task_specific_input(tmp_path, monkeypatch):
+@pytest.mark.parametrize("case", ["options", "task-specific", "conflict", "missing", "neutral"])
+def test_run_preset_contract(tmp_path, monkeypatch, case):
     import ase2sprkkr as package
     import ase2sprkkr.input_parameters.presets as module
     from ase2sprkkr_cli.commands import run
+    from ase2sprkkr_cli.errors import CLIUsageError
 
     monkeypatch.setattr(module, "user_preferences_directory", lambda: str(tmp_path))
-    source = InputParameters.for_task("BSFKK")
-    source.ENERGY.NE.set([1])
-    source.save_preset("task:bsfkk.fermi")
-
     observed = {}
+
     class FakeCalculator:
         def __init__(self, **kwargs):
             self._input_parameters = InputParameters.for_task("SCF")
@@ -185,61 +111,52 @@ def test_run_without_task_creates_task_specific_input(tmp_path, monkeypatch):
         def input_parameters(self, value):
             self._input_parameters = InputParameters.create(value)
 
-        def calculate(self, *, input_parameters, **kwargs):
-            observed["input"] = input_parameters
-            return "ok"
+        def calculate(self, *, potential, input_parameters, options=None, **kwargs):
+            observed.update(input=input_parameters, options=options, potential=potential)
+            return "success"
 
+    sentinel = object()
     monkeypatch.setattr(package, "SPRKKR", FakeCalculator)
-    monkeypatch.setattr(package.Potential, "from_file",
-                        lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(package.Potential, "from_file", lambda *_args, **_kwargs: sentinel)
+    if case == "options":
+        source = InputParameters.for_task("DOS")
+        source.ENERGY.NE.set(415)
+        source.save_preset("dos.fine")
+        command = ["--task", "dos", "--preset", "fine", "NE=521"]
+        error = None
+    elif case in ("task-specific", "conflict"):
+        source = InputParameters.for_task("BSFKK")
+        source.ENERGY.NE.set([1])
+        source.save_preset("task:bsfkk.fermi")
+        command = ["--preset", "task:bsfkk.fermi"]
+        error = None
+        if case == "conflict":
+            command += ["--task", "BSFEK"]
+            error = "explicitly requested"
+    elif case == "neutral":
+        source = InputParameters.for_task("BSFEK")
+        source.TAU.NKTAB.set(523)
+        source.save_preset("input_parameters:bsf.common")
+        command = ["--preset", "input_parameters:bsf.common"]
+        error = "select --task"
+    else:
+        command = ["--task", "dos", "--preset", "missing"]
+        error = "Cannot load preset"
+
     parser = argparse.ArgumentParser()
     run.parser(parser)
-    args = parser.parse_args([
-        "sample.pot", "--preset", "task:bsfkk.fermi",
-    ])
-    assert run.run(args, None) == "ok"
-    assert observed["input"].task_name == "BSFKK"
-    assert observed["input"].requested_task_name == "BSFKK"
+    args, unknown = parser.parse_known_args(["sample.pot", *command])
+    args.options.extend(unknown)
+    if error:
+        with pytest.raises(CLIUsageError, match=error):
+            run.run(args, None)
+        assert not observed
+        return
 
-
-def test_cli_explicit_task_conflict_with_task_preset(tmp_path, monkeypatch):
-    import ase2sprkkr as package
-    import ase2sprkkr.input_parameters.presets as module
-    from ase2sprkkr_cli.commands import run
-    from ase2sprkkr_cli.errors import CLIUsageError
-
-    monkeypatch.setattr(module, "user_preferences_directory", lambda: str(tmp_path))
-    InputParameters.for_task("BSFKK").save_preset("task:bsfkk.fermi")
-    monkeypatch.setattr(package.Potential, "from_file",
-                        lambda *_args, **_kwargs: object())
-    parser = argparse.ArgumentParser()
-    run.parser(parser)
-    args = parser.parse_args([
-        "sample.pot", "--task", "BSFEK", "--preset", "task:bsfkk.fermi",
-    ])
-    with pytest.raises(CLIUsageError, match="explicitly requested"):
-        run.run(args, None)
-
-
-
-def test_run_requires_task_for_task_neutral_shared_schema(tmp_path, monkeypatch):
-    import ase2sprkkr as package
-    import ase2sprkkr.input_parameters.presets as module
-    from ase2sprkkr_cli.commands import run
-    from ase2sprkkr_cli.errors import CLIUsageError
-
-    monkeypatch.setattr(module, "user_preferences_directory", lambda: str(tmp_path))
-    common = InputParameters.for_task("BSFEK")
-    common.TAU.NKTAB.set(523)
-    common.save_preset("input_parameters:bsf.common")
-    monkeypatch.setattr(
-        package.Potential, "from_file",
-        lambda *_args, **_kwargs: object(),
-    )
-    parser = argparse.ArgumentParser()
-    run.parser(parser)
-    args = parser.parse_args([
-        "sample.pot", "--preset", "input_parameters:bsf.common",
-    ])
-    with pytest.raises(CLIUsageError, match="select --task"):
-        run.run(args, None)
+    assert run.run(args, None) == "success"
+    assert observed["potential"] is sentinel
+    if case == "options":
+        assert int(observed["input"].ENERGY.NE()[0]) == 415
+        assert observed["options"] == {"NE": 521}
+    else:
+        assert observed["input"].task_name == observed["input"].requested_task_name == "BSFKK"

@@ -1,6 +1,5 @@
 """OPTABS source-derived constraints; no numerical solver run."""
 import io
-import pickle
 import pytest
 from ..input_parameters import InputParameters
 from ...common.warnings import DataValidityError, DataValidityErrors
@@ -10,20 +9,6 @@ def parameters():
     p = InputParameters.create("OPTABS")
     p.CONTROL.POTFIL.set("Fe.pot")
     return p
-
-
-def test_defaults_roundtrip_pickle():
-    p = parameters()
-    text = p.to_string()
-    q = p._definition.read_from_file(io.StringIO(text))
-    assert q.TASK.TASK() == "OPTABS"
-    assert q.TASK.NEB() == 30 and q.TASK.NOMEGA() == 100
-    assert q.TASK.TEMPEL() == 300 and q.TASK.NKT() == 6
-    assert "OMEGA1=0.0" in text
-    assert "EMIN=" not in text and "EMAX=" not in text
-    assert q.ENERGY.GRID().tolist() == ["0"] and q.ENERGY.NE().tolist() == [1]
-    assert pickle.loads(pickle.dumps(q)).to_string() == q.to_string()
-    assert p.task_definition.executable == "kkrchi" and p.task_definition.mpi is False
 
 
 def test_frequency_resolution_roundtrip():

@@ -37,35 +37,16 @@ def _table(*, fast):
     )
 
 
-@pytest.mark.parametrize("sample", [SPHERICAL, CARTESIAN.replace("D", "E")])
+@pytest.mark.parametrize("sample", [SPHERICAL, CARTESIAN, SPHERICAL + "\n" +
+    "\n".join(line.replace(" 1 ", " 2 ", 1) for line in SPHERICAL.splitlines())])
 def test_fast_table_matches_standard_parser(sample):
     with generate_grammar():
-        expected = _table(fast=False).parse(sample)
-        actual = _table(fast=True).parse(sample)
-    assert actual.shape == expected.shape == (1, 3)
-    assert actual.dtype == expected.dtype
-    np.testing.assert_array_equal(actual, expected)
-
-
-def test_fast_table_accepts_fortran_d_exponents():
-    with generate_grammar():
-        actual = _table(fast=True).parse(CARTESIAN)
-    assert actual["ADD"].tolist() == [["(x)", "(y)", "(z)"]]
-    assert np.isclose(actual["ABSRTA"][0, 0].real, 0.71394718)
-    assert np.isclose(actual["ABSRTA"][0, 0].imag, -0.10470321e-3)
-
-
-def test_fast_table_preserves_group_shape_and_separator():
-    sample = SPHERICAL + "\n" + "\n".join(
-        line.replace(" 1 ", " 2 ", 1) for line in SPHERICAL.splitlines()
-    )
-    with generate_grammar():
-        expected = _table(fast=False).parse(sample)
+        expected = _table(fast=False).parse(sample.replace("D", "E"))
         fast = _table(fast=True)
         actual = fast.parse(sample)
-        # The blank line after the final row belongs to the next grammar.
         match_end, _ = fast._grammar().parseImpl(sample + "\n \nNEXT", 0)
-    assert actual.shape == expected.shape == (2, 3)
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype
     np.testing.assert_array_equal(actual, expected)
     assert match_end == len(sample)
 

@@ -22,32 +22,6 @@ def _run_cold(script, tmp_path):
 
 
 @pytest.mark.smoke
-def test_all_builtin_definitions_export_lightweight_classes(tmp_path):
-    _run_cold(
-        """
-from ase2sprkkr.input_parameters.input_parameters import InputParameters
-from ase2sprkkr.input_parameters.input_parameters_definitions import _task_selector_map
-
-registry = InputParameters.input_parameters_registry
-for name in registry.names(include_aliases=False):
-    cls = registry.definition_class(name)
-    assert cls is not None, name
-    assert callable(cls.create_definition), name
-assert not registry._values, sorted(registry._values)
-
-selectors = _task_selector_map()
-assert not registry._values, sorted(registry._values)
-assert 'DOS' in selectors
-assert 'DMI' in selectors
-assert 'JXC' in selectors
-assert selectors['DMI'] == selectors['JXC']
-assert set(registry._values) == {'JXC'}
-assert 'DOS' not in registry._values
-""", tmp_path,
-    )
-
-
-@pytest.mark.smoke
 def test_dos_autodetection_avoids_all_other_definition_modules(tmp_path):
     path = EXAMPLES / "dos.in"
     _run_cold(
@@ -96,16 +70,20 @@ assert calls == [cls], calls
     )
 
 
+
 @pytest.mark.smoke
-def test_builtin_selector_aliases_agree_with_declared_classes(tmp_path):
+def test_builtin_definition_classes_and_selector_aliases(tmp_path):
     _run_cold(
         """
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
 from ase2sprkkr.input_parameters.input_parameters_definitions import (
-    _builtin_ipd_names, _BUILTIN_TASK_SELECTOR_ALIASES, _normalized_task_selectors,
+    _task_selector_map, _builtin_ipd_names, _BUILTIN_TASK_SELECTOR_ALIASES, _normalized_task_selectors,
 )
-
 reg = InputParameters.input_parameters_registry
+for name in reg.names(include_aliases=False):
+    cls = reg.definition_class(name)
+    assert cls is not None, name
+    assert callable(cls.create_definition), name
 aliases = _BUILTIN_TASK_SELECTOR_ALIASES
 assert aliases == {'DMI': 'JXC'}
 for name in _builtin_ipd_names():
@@ -114,5 +92,12 @@ for name in _builtin_ipd_names():
     declared = set(_normalized_task_selectors(cls.task_selectors, name))
     assert declared == expected, (name, declared, expected)
 assert not reg._values
+
+selectors = _task_selector_map()
+assert not reg._values
+assert 'DOS' in selectors
+assert 'DMI' in selectors and 'JXC' in selectors
+assert selectors['DMI'] == selectors['JXC']
+assert set(reg._values) == {'JXC'}
 """, tmp_path,
     )

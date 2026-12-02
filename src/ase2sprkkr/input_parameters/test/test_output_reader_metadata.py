@@ -11,12 +11,22 @@ from ...sprkkr.executables import executables
 
 
 def test_builtin_tasks_resolve_readers_and_cover_specialized_readers():
+    expected = {
+        "SCF": "SCF", "DOS": "DOS", "JXC": "JXC", "BSFEK": "BSF", "BSFKK": "BSF",
+        "ARPES": "ARPES", "AIPES": "SPEC", "BAND": "SPEC", "SPLEED": "SPLEED",
+        "PHAGEN": "DEFAULT", "TORQUE": "DEFAULT", "XAS": "XAS", "GILBERT": "DEFAULT",
+    }
+    assert reader_registry["DEFAULT"] is DefaultOutputReader
     claimed_readers = set()
     # Enumerating this lazy registry loads every task definition. Check both
     # sides of the reader mapping in the same traversal.
     for task in InputParameters.task_registry.values():
         assert task.executable in executables
-        assert issubclass(reader_registry.class_for_task(task), KkrOutputReader)
+        reader = reader_registry.class_for_task(task)
+        assert issubclass(reader, KkrOutputReader)
+        if task.name in expected:
+            assert reader is reader_registry[expected[task.name]]
+            assert reader_registry.class_for_task_name(task.name) is reader
         claimed_readers.add(
             task.output_reader_name
             if task.output_reader_name is not None
@@ -29,60 +39,14 @@ def test_builtin_tasks_resolve_readers_and_cover_specialized_readers():
     assert specialized_readers <= claimed_readers
 
 
-def test_builtin_reader_mappings_are_declared_at_the_right_level():
-    expected = {
-        "SCF": "SCF",
-        "DOS": "DOS",
-        "JXC": "JXC",
-        "BSFEK": "BSF",
-        "BSFKK": "BSF",
-        "ARPES": "ARPES",
-        "AIPES": "SPEC",
-        "BAND": "SPEC",
-        "SPLEED": "SPLEED",
-        "PHAGEN": "DEFAULT",
-        "TORQUE": "DEFAULT",
-        "XAS": "XAS",
-        "GILBERT": "DEFAULT",
-    }
-
-    assert reader_registry["DEFAULT"] is DefaultOutputReader
-    for task_name, reader_name in expected.items():
-        assert reader_registry.class_for_task_name(task_name) is reader_registry[reader_name]
-
-
-def test_explicit_output_reader_name_is_strict_even_for_custom_executable():
-    task = TaskDefinition(
-        "SCF",
-        name="BROKEN-READER-MAPPING",
-        executable="my-custom-sprkkr",
-        output_reader="NO-SUCH-READER",
-    )
-
-    with pytest.raises(RegistryEntryNotFound):
-        reader_registry.class_for_task(task)
-
-
-def test_explicit_output_reader_does_not_require_registered_executable():
-    task = TaskDefinition(
-        "SCF",
-        name="CUSTOM-SCF",
-        executable="my-custom-sprkkr",
-        output_reader="SCF",
-    )
-
-    assert reader_registry.class_for_task(task) is reader_registry["SCF"]
-
-
-def test_unknown_executable_without_explicit_reader_is_not_guessed():
-    task = TaskDefinition(
-        "SCF",
-        name="CUSTOM",
-        executable="my-custom-sprkkr",
-    )
-
+def test_custom_executable_reader_requires_valid_explicit_mapping():
+    from dataclasses import replace
+    task = TaskDefinition("SCF", name="CUSTOM", executable="my-custom-sprkkr")
     with pytest.raises(RegistryEntryNotFound, match="my-custom-sprkkr"):
         reader_registry.class_for_task(task)
+    with pytest.raises(RegistryEntryNotFound):
+        reader_registry.class_for_task(replace(task, output_reader_name="NO-SUCH-READER"))
+    assert reader_registry.class_for_task(replace(task, output_reader_name="SCF")) is reader_registry["SCF"]
 
 
 @pytest.mark.parametrize("parameters_kind", ("matching", "detached", "missing"))
@@ -93,8 +57,13 @@ def test_task_output_reader_accepts_matching_detached_or_missing_parameters(
     if parameters_kind == "matching":
         parameters = InputParameters.create("SCF")
         assert parameters.task_definition_required() is task
-        reader = task.output_reader(parameters, directory=tmp_path)
+        reader = parameters.output_reader(directory=tmp_path, print_info=True)
         assert reader.directory == tmp_path
+        assert type(reader) is type(task.output_reader(parameters))
+        from types import SimpleNamespace
+        assert task.output_reader(parameters, calculator=SimpleNamespace(directory=tmp_path), directory="").directory == ""
+        with pytest.raises(TypeError, match="directory must be a path-like object or None"):
+            task.output_reader(parameters, directory=False)
     elif parameters_kind == "detached":
         schema = InputParametersDefinition.definition_from_dict({"TEST": []})
         parameters = schema.create_object()
@@ -115,56 +84,3 @@ def test_task_output_reader_rejects_parameters_for_another_task():
 
     with pytest.raises(ValueError, match="represent task 'DOS'.*'SCF'"):
         scf.output_reader(parameters)
-
-
-def test_input_parameters_reader_helpers_remain_thin_task_facades(monkeypatch):
-    parameters = InputParameters.create("SCF")
-    task = parameters.task_definition_required()
-    reader_marker = object()
-    result_marker = object()
-
-    def output_reader(
-        self,
-        input_parameters=None,
-        calculator=None,
-        print_info=False,
-        directory=None,
-    ):
-        assert self is task
-        assert input_parameters is parameters
-        assert calculator == "calculator"
-        assert print_info is True
-        assert directory == "directory"
-        return reader_marker
-
-    def read_output_from_file(
-        self,
-        filename,
-        *,
-        input_parameters=None,
-        calculator=None,
-        directory=None,
-    ):
-        assert self is task
-        assert filename == "result.out"
-        assert input_parameters is parameters
-        assert calculator is None
-        assert directory == "directory"
-        return result_marker
-
-    monkeypatch.setattr(TaskDefinition, "output_reader", output_reader)
-    assert parameters.output_reader(
-        calculator="calculator",
-        print_info=True,
-        directory="directory",
-    ) is reader_marker
-
-    monkeypatch.setattr(TaskDefinition, "read_output_from_file", read_output_from_file)
-    assert parameters.read_output_from_file(
-        "result.out",
-        directory="directory",
-    ) is result_marker
-
-
-def test_input_parameters_potential_convenience_is_preserved():
-    assert isinstance(InputParameters.potential, property)

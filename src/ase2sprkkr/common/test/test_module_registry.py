@@ -28,8 +28,9 @@ def test_discovery_and_membership_do_not_import_modules(tmp_path, monkeypatch):
         monkeypatch,
         "_ase2sprkkr_registry_lazy",
         {
-            "alpha": "value = object()\n",
+            "alpha": "def value():\n    return 'called'\n",
             "beta": "value = object()\n",
+            "_helper": "raise RuntimeError('private module imported')\n",
             "helper": "raise RuntimeError('must not be imported')\n",
         },
     )
@@ -44,29 +45,19 @@ def test_discovery_and_membership_do_not_import_modules(tmp_path, monkeypatch):
     assert "alpha" in registry
     assert "first" in registry
     assert "helper" not in registry
+    assert "_helper" not in registry
+    with pytest.raises(RegistryEntryNotFound):
+        registry["_helper"]
     assert "_ase2sprkkr_registry_lazy.alpha" not in sys.modules
     assert "_ase2sprkkr_registry_lazy.beta" not in sys.modules
     assert "_ase2sprkkr_registry_lazy.helper" not in sys.modules
 
     alpha = registry["alpha"]
+    assert callable(alpha) and alpha() == "called"
+    assert "_ase2sprkkr_registry_lazy._helper" not in sys.modules
     assert "_ase2sprkkr_registry_lazy.alpha" in sys.modules
     assert registry["FIRST"] is alpha
     assert "_ase2sprkkr_registry_lazy.beta" not in sys.modules
-
-
-def test_base_registry_does_not_call_callable_values(tmp_path, monkeypatch):
-    package = _package(
-        tmp_path,
-        monkeypatch,
-        "_ase2sprkkr_registry_callable",
-        {"alpha": "def value():\n    return 'called'\n"},
-    )
-    registry = ModuleRegistry(package, "value")
-
-    value = registry["alpha"]
-
-    assert callable(value)
-    assert value() == "called"
 
 
 def test_modules_import_without_materializing_values(tmp_path, monkeypatch):
@@ -245,6 +236,9 @@ def test_tolerant_enumeration_skips_broken_modules_once(tmp_path, monkeypatch):
         "VALID", "MISSING_EXPORT", "IMPORT_FAILURE", "FACTORY_FAILURE"
     }
     assert "_ase2sprkkr_registry_tolerant.valid" not in sys.modules
+    assert list(registry.iter_valid_values(names=["VALID"])) == [42]
+    for name in ("missing_export", "import_failure", "factory_failure"):
+        assert f"_ase2sprkkr_registry_tolerant.{name}" not in sys.modules
     with pytest.warns(RegistryLoadWarning) as recorded:
         assert list(registry.iter_valid_values()) == [42]
     assert len(recorded) == 3
@@ -267,30 +261,3 @@ def test_tolerant_enumeration_skips_broken_modules_once(tmp_path, monkeypatch):
         registry["FACTORY_FAILURE"]
 
 
-def test_filtered_tolerant_enumeration_does_not_import_unrelated_modules(
-    tmp_path, monkeypatch
-):
-    package = _package(
-        tmp_path, monkeypatch, "_ase2sprkkr_registry_filtered",
-        {
-            "valid": "value = 7\n",
-            "unrelated": "raise RuntimeError('unexpected import')\n",
-        },
-    )
-    registry = ModuleRegistry(package, "value")
-    assert list(registry.iter_valid_values(names=["VALID"])) == [7]
-    assert "_ase2sprkkr_registry_filtered.unrelated" not in sys.modules
-
-
-def test_underscore_modules_are_private_even_with_custom_include(tmp_path, monkeypatch):
-    package = _package(
-        tmp_path, monkeypatch, "_ase2sprkkr_registry_private",
-        {"alpha": "value = 42\n", "_helper": "raise AssertionError('private module imported')\n"},
-    )
-    registry = ModuleRegistry(package, "value", include=lambda name: True)
-    assert registry.names() == ("ALPHA",)
-    assert "_HELPER" not in registry
-    with pytest.raises(RegistryEntryNotFound):
-        registry["_helper"]
-    assert registry["alpha"] == 42
-    assert "_ase2sprkkr_registry_private._helper" not in sys.modules

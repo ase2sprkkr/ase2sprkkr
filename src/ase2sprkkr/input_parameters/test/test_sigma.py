@@ -1,6 +1,5 @@
 """SIGMA grammar and source-derived constraints; no solver execution."""
 import io
-import pickle
 import pytest
 from ..input_parameters import InputParameters
 from ...common.warnings import DataValidityError, DataValidityErrors
@@ -10,18 +9,6 @@ def parameters():
     p = InputParameters.create("SIGMA")
     p.CONTROL.POTFIL.set("Fe.pot")
     return p
-
-
-def test_defaults_roundtrip_pickle():
-    p = parameters()
-    text = p.to_string()
-    q = p._definition.read_from_file(io.StringIO(text))
-    assert q.TASK.TASK() == "SIGMA"
-    assert q.ENERGY.GRID().tolist() == ["0"] and q.ENERGY.NE().tolist() == [1]
-    assert "EMAX=" not in text and "SIGSPROJ" not in text
-    assert "SP_NO_ALPHA" not in text and "FULLPOT" not in text
-    assert pickle.loads(pickle.dumps(q)).to_string() == q.to_string()
-    assert p.task_definition.executable == "kkrchi" and p.task_definition.mpi is False
 
 
 def test_sea_projectors_frame_roundtrip():

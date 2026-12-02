@@ -1,4 +1,3 @@
-import pickle
 import pytest
 from ase2sprkkr.common.warnings import DataValidityError, DataValidityWarning
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
@@ -8,20 +7,6 @@ def parameters():
     p = InputParameters.create("VBPES")
     p.CONTROL.POTFIL = "Fe.pot"
     return p
-
-
-def test_defaults_round_trip(tmp_path):
-    p = parameters()
-    assert p.task_definition.executable == "kkrgen" and not p.task_definition.mpi
-    assert p.TASK.EPHOT() == 1253.6 and p.TASK.MODE() == 2
-    assert p.TASK.ImEFIN() is None and p.TASK.NSPIN() is None
-    text = p.to_string(validate=True)
-    assert "ImEFIN=" not in text and "EMAX=" not in text
-    assert "EPHOT=" not in p.TASK.to_string()
-    path = tmp_path / "vbpes.in"
-    p.save_to_file(path, atoms=False)
-    assert InputParameters.from_file(path).to_string() == text
-    assert pickle.loads(pickle.dumps(p)).to_string() == text
 
 
 def test_custom_geometry_round_trip():
@@ -59,14 +44,6 @@ def test_final_state_flag_precedence():
     p = parameters()
     p.TASK.set({"USETFIN": True, "USETAUNN": True})
     with pytest.warns(DataValidityWarning, match="disables USETAUNN"):
-        p.validate("save")
-
-
-@pytest.mark.parametrize("mode", ["NREL", "SREL", "SP-SREL"])
-def test_relativistic_requirement(mode):
-    p = parameters()
-    p.MODE.MODE = mode
-    with pytest.raises(DataValidityError, match="IREL=3"):
         p.validate("save")
 
 

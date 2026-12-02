@@ -35,11 +35,14 @@ def test_migration_converts_legacy_execution_settings_to_default_profile(
         "config.running.mpi_warning = False\n",
     )
 
+    original = source.read_bytes()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", FutureWarning)
         migrated = migrate_legacy_configuration(source, destination, definition)
 
     assert caught == []
+    assert (tmp_path / "__init__.py.bak").read_bytes() == original
+    assert source.read_bytes() == original
     assert migrated.default_profile() == "local"
     assert "legacy" not in migrated.profiles
     profile = migrated.profiles["local"]

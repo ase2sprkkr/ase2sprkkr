@@ -22,17 +22,18 @@ class _OutputParser(ProcessOutputParser):
         return out
 
 
-def test_read_output_file(tmp_path):
+@pytest.mark.parametrize("inside_loop", [False, True])
+def test_read_output_file(tmp_path, inside_loop):
     output = tmp_path / "stdout"
     error = tmp_path / "stderr"
     output.write_bytes(b"one\ntwo\n")
     error.write_bytes(b"warning\n")
 
-    out, err, return_code = _OutputParser().read_from_file(output, error)
+    async def check():
+        return _OutputParser().read_from_file(output, error)
 
-    assert out == b"one\ntwo\n"
-    assert err == b"warning\n"
-    assert return_code is None
+    parsed = asyncio.run(check()) if inside_loop else _OutputParser().read_from_file(output, error)
+    assert parsed == (b"one\ntwo\n", b"warning\n", None)
 
 
 def test_run_coro_sync_outside_event_loop():
@@ -63,27 +64,14 @@ def test_run_coro_sync_inside_event_loop_returns_and_propagates_worker_errors():
     asyncio.run(check())
 
 
-def test_process_parser_can_read_from_an_existing_event_loop(tmp_path):
-    output = tmp_path / "stdout"
-    error = tmp_path / "stderr"
-    output.write_bytes(b"out\n")
-    error.write_bytes(b"err\n")
-
-    async def check():
-        assert _OutputParser().read_from_file(output, error) == (
-            b"out\n", b"err\n", None,
-        )
-
-    asyncio.run(check())
-
-
-def test_read_output_file_does_not_close_caller_streams():
+@pytest.mark.parametrize("return_code", (None, 0))
+def test_read_output_file_does_not_close_caller_streams(return_code):
     output = io.BytesIO(b"output\n")
     error = io.BytesIO(b"warning\n")
 
-    parsed = _OutputParser().read_from_file(output, error)
+    parsed = _OutputParser().read_from_file(output, error, return_code=return_code)
 
-    assert parsed == (b"output\n", b"warning\n", None)
+    assert parsed == (b"output\n", b"warning\n", return_code)
     assert not output.closed and not error.closed
     output.seek(0)
     error.seek(0)
@@ -106,11 +94,3 @@ def test_reader_only_closes_streams_that_it_opens(tmp_path):
             assert borrowed.read() == b"data"
         assert reader.file is None
         assert not borrowed.closed
-
-@pytest.mark.parametrize("return_code", (None, 0))
-def test_explicit_exit_status_is_preserved(return_code):
-    output = io.BytesIO(b"out\n")
-    error = io.BytesIO(b"err\n")
-    assert _OutputParser().read_from_file(output, error, return_code=return_code) == (
-        b"out\n", b"err\n", return_code,
-    )

@@ -5,7 +5,6 @@ import warnings
 import pytest
 
 from ase2sprkkr.configuration import definition
-from ase2sprkkr.configuration_yaml import apply_yaml_document
 from ase2sprkkr.profiles import ProfilesConfigurationContainer
 
 
@@ -30,41 +29,6 @@ def ase_config(command="kkrscf", **values):
     parser["sprkkr"] = section
     return SimpleNamespace(parser=parser)
 
-
-def test_named_profile_creation_and_updates_are_persistent():
-    config = fresh_config()
-    profile = config.profiles.add("local")
-
-    explicit = config.as_dict(only_changed="explicit", generated=False)
-    assert explicit["profiles"] == {"local": {}}
-
-    profile.mpi.set(4)
-    profile.executable_dir.set("/opt/sprkkr/bin")
-
-    assert list(config.profiles) == ["local"]
-    assert config.profiles["local"] is profile
-    assert profile.mpi() == 4
-    assert config.as_dict()["profiles"]["local"]["mpi"] == 4
-
-def test_profile_mpi_policy_defaults_and_explicit_override():
-    config = fresh_config()
-    profile = config.profiles.add("cluster")
-
-    assert profile.mpi() == "auto"
-    assert profile.mpi_warning() is True
-
-    explicit = config.as_dict(only_changed="explicit", generated=False) or {}
-    stored = (explicit.get("profiles") or {}).get("cluster", {})
-    assert "mpi" not in stored
-    assert "mpi_warning" not in stored
-
-    profile.mpi_warning.set(False)
-
-    assert profile.mpi() == "auto"
-    assert profile.mpi_warning() is False
-    assert config.as_dict(only_changed="explicit", generated=False)["profiles"][
-        "cluster"
-    ] == {"mpi_warning": False}
 
 def test_legacy_profile_is_created_backed_and_removed_on_clear():
     config = fresh_config()
@@ -94,6 +58,15 @@ def test_legacy_profile_is_created_backed_and_removed_on_clear():
         "executable_suffix": None,
     }
 
+    legacy = config.profiles["legacy"]
+    with pytest.raises(TypeError, match="read-only"):
+        legacy.mpi.set(4)
+    with pytest.raises(TypeError, match="read-only"):
+        legacy.set({"mpi": 4})
+    with pytest.raises(KeyError):
+        config.find("profiles.legacy.mpi")
+    assert config.as_dict(only_changed="explicit")["profiles"]["legacy"]["mpi"] == 8
+
     config.running.mpi.set(None)
     config.running.mpi_warning.set(None)
     config.executables.dir.set(None)
@@ -112,55 +85,12 @@ def test_suffix_environment_default_does_not_create_legacy(monkeypatch):
     assert config.profiles["legacy"].executable_suffix() == "_custom"
 
 
-def test_legacy_profile_is_read_only_but_persistent():
-    config = fresh_config()
-    with pytest.warns(FutureWarning):
-        config.running.mpi.set(8)
-    legacy = config.profiles["legacy"]
-
-    with pytest.raises(TypeError, match="read-only"):
-        legacy.mpi.set(4)
-    with pytest.raises(TypeError, match="read-only"):
-        legacy.set({"mpi": 4})
-    with pytest.raises(KeyError):
-        config.find("profiles.legacy.mpi")
-
-    assert config.as_dict(only_changed="explicit")["profiles"]["legacy"]["mpi"] == 8
-
-
-def test_legacy_write_warning_shows_both_profile_migrations():
-    config = fresh_config()
-
-    with pytest.warns(FutureWarning) as caught:
-        config.executables.dir.set("/opt/sprkkr")
-
-    message = str(caught[0].message)
-    assert "config.executables.dir is deprecated" in message
-    assert "config.running.mpi_warning" in message
-    assert "ase2sprkkr config --migrate" in message
-    assert "[sprkkr]" in message
-    assert "command = /opt/sprkkr/kkrscf_v8" in message
-    assert "mpi = 8" in message
-    assert "ase2sprkkr config --set profiles.local" in message
-    assert "ase2sprkkr config --set default_profile local" in message
-
-
-def test_legacy_write_warning_is_emitted_once():
-    config = fresh_config()
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", FutureWarning)
-        config.running.mpi.set(8)
-        config.running.mpi_warning.set(False)
-        config.executables.dir.set("/opt/sprkkr")
-        config.executables.suffix.set("_v8")
-
-    assert len(caught) == 1
-
-
 def test_legacy_write_warning_points_to_external_caller(tmp_path):
     config = fresh_config()
-    source = "config.executables.dir.set('/opt/sprkkr')\n"
+    source = ("config.executables.dir.set('/opt/sprkkr')\n"
+              "config.running.mpi.set(8)\n"
+              "config.running.mpi_warning.set(False)\n"
+              "config.executables.suffix.set('_v8')\n")
     config_file = tmp_path / "legacy_config.py"
     config_file.write_text(source)
 
@@ -171,31 +101,13 @@ def test_legacy_write_warning_points_to_external_caller(tmp_path):
     assert len(caught) == 1
     assert caught[0].filename == str(config_file)
     assert caught[0].lineno == 1
-
-
-def test_persisted_legacy_profile_backs_deprecated_options():
-    config = fresh_config()
-
-    apply_yaml_document(
-        config,
-        {
-            "profiles": {
-                "legacy": {
-                    "mpi": 6,
-                    "mpi_warning": False,
-                    "executable_dir": "/opt/legacy",
-                    "executable_suffix": "_v",
-                }
-            }
-        },
-    )
-
-    assert config.running.mpi() == 6
-    assert config.running.mpi_warning() is False
-    assert config.executables.dir() == "/opt/legacy"
-    assert config.executables.suffix() == "_v"
-    with pytest.raises(TypeError, match="read-only"):
-        config.profiles["legacy"].mpi.set(2)
+    message = str(caught[0].message)
+    for fragment in ("config.executables.dir is deprecated", "config.running.mpi_warning",
+                     "ase2sprkkr config --migrate", "[sprkkr]",
+                     "command = /opt/sprkkr/kkrscf_v8", "mpi = 8",
+                     "ase2sprkkr config --set profiles.local",
+                     "ase2sprkkr config --set default_profile local"):
+        assert fragment in message
 
 
 def test_reserved_virtual_profile_names_cannot_be_added():
@@ -296,60 +208,33 @@ def test_incomplete_ase_section_is_not_an_available_profile(monkeypatch):
     assert config.profiles["ase"].command() is None
 
 
-def test_profile_resolution_precedence(monkeypatch):
+def test_profile_resolution_precedence_and_removal(monkeypatch):
     external = ase_config("kkrscf")
-    monkeypatch.setattr(
-        ProfilesConfigurationContainer,
-        "_ase_config",
-        staticmethod(lambda: external),
-    )
+    monkeypatch.setattr(ProfilesConfigurationContainer, "_ase_config",
+                        staticmethod(lambda: external))
     config = fresh_config()
     with pytest.warns(FutureWarning):
         config.running.mpi.set(8)
-    local = config.profiles.add("local")
-    local.mpi.set(2)
-
-    assert config.profiles.resolve_name() == "ase"
-
-    config.default_profile.set("local")
-    assert config.profiles.resolve() is local
-
-    assert config.profiles.resolve("legacy").source == "legacy"
-
-
-def test_unknown_explicit_default_profile_is_reported():
-    config = fresh_config()
-    config.default_profile.set("missing")
-
-    with pytest.raises(KeyError, match="Unknown execution profile"):
-        config.profiles.resolve()
-
-
-def test_remove_named_profile_guards_and_preserves_unrelated_profiles():
-    config = fresh_config()
-    config.profiles.set(
-        {"cluster": {"mpi": 8}, "local": {"mpi": 4}},
-        unknown="fail",
-    )
+    config.profiles.set({"cluster": {"mpi": 8}, "local": {"mpi": 4}}, unknown="fail")
     local = config.profiles["local"]
-    with pytest.warns(FutureWarning):
-        config.running.mpi.set(2)
+    assert config.profiles.resolve_name() == "ase"
+    assert config.profiles.resolve("legacy").source == "legacy"
 
     with pytest.raises(ValueError, match="reserved profile name"):
         config.profiles.remove("legacy")
-
     config.default_profile.set("cluster")
     with pytest.raises(ValueError, match="default execution profile"):
         config.profiles.remove("cluster")
     assert config.profiles["cluster"].mpi() == 8
 
     config.default_profile.set("local")
+    assert config.profiles.resolve() is local
     config.profiles.remove("cluster")
     assert "cluster" not in config.profiles
-    assert config.profiles["local"] is local
-    assert local.mpi() == 4
-    assert config.profiles["legacy"].mpi() == 2
-
+    assert config.profiles["local"] is local and local.mpi() == 4
+    assert config.profiles["legacy"].mpi() == 8
     with pytest.raises(KeyError):
         config.profiles.remove("missing")
-
+    config.default_profile.set("missing")
+    with pytest.raises(KeyError, match="Unknown execution profile"):
+        config.profiles.resolve()

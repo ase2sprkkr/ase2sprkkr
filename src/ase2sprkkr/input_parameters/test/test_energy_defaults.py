@@ -1,4 +1,5 @@
 """Shared energy defaults must keep task values, precedence, and copy semantics."""
+from io import StringIO
 import pickle
 
 import pytest
@@ -9,27 +10,56 @@ from ase2sprkkr.input_parameters.input_parameters_definitions import InputParame
 from ase2sprkkr.common.warnings import DataValidityError
 
 
-def test_custom_energy_defaults_use_the_same_precedence_as_arpes():
-    definition = InputParametersDefinition('energy-test', [
-        TASK('DOS'), ENERGY(emin=(.1, 'Minimum', -6.), emax=(.7, 'Maximum', 4.))])
-    p = definition.create_object()
-    assert p.ENERGY.EMINEV() == -6.
-    assert p.ENERGY.EMAXEV() == 4.
+@pytest.mark.parametrize("native, defaults", [(False, (-6., 4.)), (True, (-8., 5.))])
+def test_energy_reference_precedence(native, defaults):
+    if native:
+        p = InputParameters.create("arpes")
+        p.CONTROL.POTFIL = "Fe.pot"
+        p.validate("save")
+    else:
+        definition = InputParametersDefinition('energy-test', [
+            TASK('DOS'), ENERGY(emin=(.1, 'Minimum', -6.), emax=(.7, 'Maximum', 4.))])
+        p = definition.create_object()
+        copied = definition.copy().create_object()
+        assert (copied.ENERGY.EMINEV(), copied.ENERGY.EMAXEV()) == defaults
+
+    assert (p.ENERGY.EMINEV(), p.ENERGY.EMAXEV()) == defaults
     assert p.ENERGY.EMIN() is None
-    copied = definition.copy().create_object()
-    assert copied.ENERGY.EMINEV() == -6.
-    assert copied.ENERGY.EMAXEV() == 4.
-    p.ENERGY.set({'EMIN': .2, 'EMAX': .8})
-    for candidate in (p, p.copy(copy_values=True), pickle.loads(pickle.dumps(p))):
-        assert candidate.ENERGY.EMINEV() is None
-        assert candidate.ENERGY.EMAXEV() is None
-        assert candidate.ENERGY.EMIN() == .2
-        candidate.ENERGY.set({'EMINEV': -3., 'EMAXEV': 2.})
-        assert candidate.ENERGY.EMINEV() == -3.
-        assert candidate.ENERGY.EMAXEV() == 2.
-        candidate.ENERGY.set({'EMIN': None, 'EMAX': None, 'EMINEV': None, 'EMAXEV': None})
-        assert candidate.ENERGY.EMINEV() == -6.
-        assert candidate.ENERGY.EMAXEV() == 4.
+    if native:
+        assert p.ENERGY.EMAX() is None
+
+    absolute = {"EMIN": .2, "EMAX": .8}
+    p.ENERGY.set(absolute)
+    candidates = [p, p.copy(copy_values=True), pickle.loads(pickle.dumps(p))]
+    if native:
+        source = p.to_string(validate=True)
+        assert "EMINEV=" not in source and "EMAXEV=" not in source
+        restored = InputParameters.create("arpes")
+        restored.read_from_file(StringIO(source))
+        candidates.append(restored)
+    for candidate in candidates:
+        energy = candidate.ENERGY
+        assert (energy.EMINEV(), energy.EMAXEV()) == (None, None)
+        assert (energy.EMIN(), energy.EMAX()) == (.2, .8)
+        if native:
+            candidate.validate("save")
+        energy.set({"EMIN": None, "EMAX": None})
+        assert (energy.EMINEV(), energy.EMAXEV()) == defaults
+        energy.set({**absolute, "EMINEV": -3., "EMAXEV": 2.})
+        assert (energy.EMINEV(), energy.EMAXEV()) == (-3., 2.)
+        if native:
+            candidate.validate("save")
+        energy.set({"EMIN": None, "EMAX": None, "EMINEV": None, "EMAXEV": None})
+        assert (energy.EMINEV(), energy.EMAXEV()) == defaults
+
+
+@pytest.mark.parametrize("name", ["EMIN", "EMAX"])
+def test_mixed_reference_is_editable_but_not_saveable(name):
+    p = InputParameters.create("arpes")
+    p.CONTROL.POTFIL = "Fe.pot"
+    p.ENERGY[name].set(.2)
+    with pytest.raises(DataValidityError, match="must be supplied together"):
+        p.validate("save")
 
 
 @pytest.mark.parametrize('task,emin,emax', [('scf', -.2, None), ('dos', -.2, 1.),
@@ -37,6 +67,8 @@ def test_custom_energy_defaults_use_the_same_precedence_as_arpes():
 def test_absolute_task_defaults_are_preserved(task, emin, emax):
     p = InputParameters.create(task)
     assert p.ENERGY.EMIN() == emin
+    if task == "bsfek":
+        assert p.ENERGY.GRID().tolist() == ["3"]
     if emax is not None:
         assert p.ENERGY.EMAX() == emax
     p.ENERGY.EMINEV = -2.

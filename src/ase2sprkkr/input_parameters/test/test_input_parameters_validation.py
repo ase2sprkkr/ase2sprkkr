@@ -1,4 +1,3 @@
-import inspect
 import io
 import pickle
 import warnings
@@ -24,19 +23,6 @@ from ._test_callbacks import (
 )
 
 V = cd.InputValueDefinition
-
-
-@pytest.mark.parametrize("copy_values", [False, True])
-def test_copy_preserves_requested_and_effective_task_views(copy_values):
-    parameters = input_parameters.InputParameters.create("bsfek")
-
-    copied = parameters.copy(copy_values=copy_values)
-
-    assert copied.requested_task_name == "BSFEK"
-    assert copied.task_name == "BSFEK"
-    assert copied.task_definition.name == "BSFEK"
-    assert copied.TASK.TASK() == "BSF"
-    np.testing.assert_array_equal(copied.ENERGY.NE(), [200])
 
 
 def test_section_delimiter_value():
@@ -132,7 +118,12 @@ def test_is_required():
     with pytest.raises(DataValidityError):
         parameters.validate()
     energy = parameters.ENERGY
+    energy.E = 2
+    with pytest.raises(DataValidityError, match="F"):
+        energy.E = 1
+    assert energy.E() == 2
     energy.F = 2
+    energy.E = 1
     parameters.validate()
     with pytest.raises(DataValidityError):
         energy.F = None
@@ -179,52 +170,34 @@ def test_validators():
 
     root = cd.InputParametersDefinition.definition_from_dict({"CONTROL": [copied]})
 
-    parameters = root.create_object()
-    with pytest.warns(DataValidityWarning, match="set: VALUE should not be two") as caught:
-        parameters.CONTROL.VALUE = 2
-    assert len(caught) == 1
-
-    parameters = root.create_object()
-    with pytest.warns(DataValidityWarning, match="set: VALUE should not be two") as caught:
-        parameters.set(VALUE=2)
-    assert len(caught) == 1
+    for batch in (False, True):
+        parameters = root.create_object()
+        option = parameters.CONTROL.VALUE
+        def assign(value, **policy):
+            if batch:
+                parameters.set(VALUE=value, **policy)
+            else:
+                option.set(value, **policy)
+        with pytest.warns(DataValidityWarning, match="set: VALUE should not be two") as caught:
+            assign(2)
+        assert len(caught) == 1
+        with pytest.raises(DataValidityError, match="set: VALUE must not be three"):
+            assign(3)
+        assert option() == 2
+        with pytest.warns(DataValidityError, match="set: VALUE must not be three"):
+            assign(3, retain_invalid="typed", report_invalid="warn")
+        assert option() == 3
 
     with pytest.warns(DataValidityWarning, match="parse: VALUE should not be two") as caught:
         parameters = root.read_from_string("CONTROL\n\tVALUE=2\n")
     assert len(caught) == 1
-
     with pytest.warns(DataValidityWarning, match="save: VALUE should not be two") as caught:
         parameters.to_string(validate="save")
     assert len(caught) == 1
 
-    parameters = root.create_object()
-    with pytest.raises(DataValidityError, match="set: VALUE must not be three"):
-        parameters.CONTROL.VALUE = 3
-    assert parameters.CONTROL.VALUE() == 1
-
-    with pytest.raises(DataValidityError, match="set: VALUE must not be three"):
-        parameters.set(VALUE=3)
-    assert parameters.CONTROL.VALUE() == 1
-
-    with pytest.warns(DataValidityError, match="set: VALUE must not be three"):
-        parameters.set(
-            VALUE=3,
-            retain_invalid="typed",
-            report_invalid="warn",
-        )
-    assert parameters.CONTROL.VALUE() == 3
-
-    parameters = root.create_object()
-    with pytest.warns(DataValidityError, match="set: VALUE must not be three"):
-        parameters.CONTROL.VALUE.set(
-            3,
-            retain_invalid="typed",
-            report_invalid="warn",
-        )
-    assert parameters.CONTROL.VALUE() == 3
-
     with pytest.warns(DataValidityError, match="parse: VALUE must not be three"):
         invalid = root.read_from_string("CONTROL\n\tVALUE=3\n")
+    assert invalid.copy().CONTROL.VALUE() == 3
     with pytest.warns(DataValidityError, match="save: VALUE must not be three"):
         invalid.validate("save", report_invalid="warn")
     with pytest.warns(DataValidityError, match="save: VALUE must not be three"):
@@ -257,26 +230,17 @@ def test_validators():
         description="root description",
     )
     copied_root = root.copy()
-    signature = inspect.signature(cd.InputParametersDefinition)
-    for argument in ("info", "description", "validators", "is_optional"):
-        assert argument in signature.parameters
     assert copied_root.validators == (_root_validator_warning,)
     assert copied_root.is_optional is True
     assert copied_root._info == "root info"
     assert copied_root._description == "root description"
     pickle.dumps(copied_root)
 
-    parameters = root.create_object()
-    with pytest.warns(
-        DataValidityWarning, match="set: section received its runtime object"
-    ) as caught:
-        parameters.CONTROL.VALUE = 4
-    assert len(caught) == 1
-    with pytest.warns(
-        DataValidityWarning, match="set: root received its runtime object"
-    ) as caught:
-        parameters.CONTROL.VALUE = 5
-    assert len(caught) == 1
+    parameters = copied_root.create_object()
+    for value, where in ((4, "section"), (5, "root")):
+        with pytest.warns(DataValidityWarning, match=f"set: {where} received its runtime object") as caught:
+            parameters.CONTROL.VALUE = value
+        assert len(caught) == 1
 
     warning_definition = V(
         "VALUE",

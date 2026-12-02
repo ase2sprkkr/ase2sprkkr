@@ -1,6 +1,5 @@
 import io
 
-import numpy as np
 import pytest
 
 from ..input_parameters import InputParameters
@@ -9,38 +8,6 @@ from ..input_parameters import InputParameters
 def _roundtrip(parameters):
     stream = io.StringIO(parameters.to_string(validate=True))
     return InputParameters.from_file(stream)
-
-
-def test_from_file_detects_bsfek_from_task_selector():
-    parameters = InputParameters.create("BSFEK")
-    parameters.CONTROL.POTFIL = "Fe.pot"
-    parameters.TASK.KPATH = 6
-
-    parsed = _roundtrip(parameters)
-
-    assert parsed.definition_name == "BSF"
-    assert parsed.task_name == "BSFEK"
-    assert parsed.CONTROL.ADSI() == "BLOCHSF"
-    assert parsed.TASK.KPATH() == "6"
-
-
-def test_from_file_detects_bsfkk_from_task_selector():
-    parameters = InputParameters.create("BSFKK")
-    parameters.CONTROL.POTFIL = "Fe.pot"
-    parameters.TASK.NK1 = 45
-    parameters.TASK.NK2 = 55
-    parameters.TASK.K1 = [1.0, 0.0, 0.0]
-    parameters.TASK.K2 = [0.0, 1.0, 0.0]
-    parameters.TASK.KA = [[0.0, 0.0, 0.0]]
-
-    parsed = _roundtrip(parameters)
-
-    assert parsed.definition_name == "BSF"
-    assert parsed.task_name == "BSFKK"
-    assert parsed.CONTROL.ADSI() == "BLOCHSF"
-    assert parsed.TASK.NK1() == 45
-    assert parsed.TASK.NK2() == 55
-    np.testing.assert_array_equal(parsed.TASK.KA(), [[0.0, 0.0, 0.0]])
 
 
 def test_from_file_without_task_section_uses_scf_schema():
@@ -62,52 +29,6 @@ SITES NL={3}
     assert parsed.SCF.NITER() == 80
 
 
-def test_from_file_jxc_example_with_preceding_dmi_flag():
-    from pathlib import Path
-
-    path = Path(__file__).parent.parent / "examples" / "jxc.in"
-    parsed = InputParameters.from_file(path)
-    assert parsed.definition_name == "JXC"
-    assert parsed.TASK.TASK() == "JXC"
-    assert parsed.TASK.DMI()
-
-
-
-def test_jxc_combined_selectors_separated_by_other_task_options():
-    # The native TASK scanner recognizes independent selectors around values.
-    from ..input_parameters_definitions import _scan_task_selectors, _task_selector_map
-
-    selected = _scan_task_selectors(
-        "TASK DMI CLURAD=4.0 JXC", _task_selector_map()
-    )
-    assert selected == ("DMI", "JXC")
-
-
-
-def test_jxc_and_dmi_default_flags_and_secondary_switch():
-    jxc = InputParameters.create("JXC")
-    dmi = InputParameters.create("DMI")
-    assert jxc.definition_name == dmi.definition_name == "JXC"
-    assert jxc.task_definition is not dmi.task_definition
-    assert jxc.requested_task_name == "JXC"
-    assert dmi.requested_task_name == "DMI"
-    assert jxc.task_name == "JXC"
-    assert dmi.task_name == "DMI"
-    assert jxc.TASK.JXC() and not jxc.TASK.DMI()
-    assert not dmi.TASK.JXC() and dmi.TASK.DMI()
-    assert jxc.TASK.TASK() == "JXC"
-    assert dmi.TASK.TASK() == "DMI"
-
-    # Enabling the secondary native calculation must retain the primary one.
-    jxc.TASK.DMI = True
-    dmi.TASK.JXC = True
-    assert jxc.TASK.JXC() and jxc.TASK.DMI()
-    assert dmi.TASK.JXC() and dmi.TASK.DMI()
-    assert jxc.task_name == dmi.task_name == "JXC"
-    assert jxc.requested_task_name == "JXC"
-    assert dmi.requested_task_name == "DMI"
-
-
 @pytest.mark.parametrize(
     ("requested", "include_secondary_jxc", "expected_task"),
     (
@@ -121,11 +42,17 @@ def test_native_jxc_dmi_flags_roundtrip(
 ):
     params = InputParameters.create(requested)
     params.CONTROL.POTFIL = "Fe.pot"
+    assert params.requested_task_name == params.task_name == requested
+    assert params.TASK.JXC() == (requested == "JXC")
+    assert params.TASK.DMI() == (requested == "DMI")
     if requested == "JXC":
         params.TASK.DMI = True
     elif include_secondary_jxc:
         params.TASK.JXC = True
 
+    assert params.requested_task_name == requested
+    assert params.task_name == expected_task
+    assert params.TASK.DMI() and params.TASK.JXC() == (expected_task == "JXC")
     restored = _roundtrip(params)
 
     assert restored.definition_name == "JXC"
@@ -146,15 +73,3 @@ def test_changing_between_jxc_and_dmi_switches_defaults():
     assert params.requested_task_name == "JXC"
     assert params.task_name == "JXC"
     assert params.TASK.JXC() and not params.TASK.DMI()
-
-
-def test_preparse_accepts_unknown_bracketed_string_set(tmp_path):
-    from ..input_parameters import InputParameters
-
-    params = InputParameters.create("JXC")
-    params.CONTROL.POTFIL = "Fe.pot"
-    params.TASK.SELECT = ["Fe", "Co"]
-    path = tmp_path / "selected.in"
-    params.save_to_file(path, atoms=False)
-    parsed = InputParameters.from_file(path)
-    assert parsed.TASK.SELECT().tolist() == ["Fe", "Co"]

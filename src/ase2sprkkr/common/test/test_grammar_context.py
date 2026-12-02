@@ -98,16 +98,23 @@ def test_grammar_pool_resets_mutable_parse_state_on_every_return():
     assert pool.parse_string("3:3", parse_all=True).as_list() == ["3", ":", "3"]
 
 def test_pool_full_parse_accepts_trailing_whitespace_with_active_builder(tmp_path):
-    pool = GrammarPool(lambda: pp.Literal("x"))
+    original = parser_defaults()
+    def factory():
+        assert parser_defaults()[0] == " \t\r"
+        return pp.Literal("x")
+    pool = GrammarPool(factory)
     file = tmp_path / "input"
     file.write_text("x\n")
     assert pool.parse_string("x\n", parse_all=True).as_list() == ["x"]
+    assert parser_defaults() == original
     with generate_grammar():
         assert pool.parse_string("x\n", parse_all=True).as_list() == ["x"]
         assert pool.parse_file(file, parse_all=True).as_list() == ["x"]
         assert pool.parse_string("x y").as_list() == ["x"]
         with pytest.raises(pp.ParseBaseException):
             pool.parse_string("x y", parse_all=True)
+    assert pool.parse_string("x\n", parse_all=True).as_list() == ["x"]
+    assert parser_defaults() == original
 
 
 def test_pooled_parse_survives_restored_defaults_when_another_builder_exits():
@@ -136,22 +143,6 @@ def test_pooled_parse_survives_restored_defaults_when_another_builder_exits():
         assert parser.result(timeout=15).as_list() == ["x"]
         builder.result(timeout=15)
     assert parser_defaults() == original
-
-def test_pooled_parse_does_not_change_global_defaults():
-    original = parser_defaults()
-
-    def factory():
-        assert parser_defaults()[0] == " \t\r"
-
-        def check_defaults():
-            assert parser_defaults() == original
-
-        return pp.Literal("x").set_parse_action(check_defaults)
-
-    pool = GrammarPool(factory)
-    for _ in range(2):
-        assert pool.parse_string("x\n", parse_all=True).as_list() == ["x"]
-        assert parser_defaults() == original
 
 @pytest.mark.parametrize("wrapper_name", ("Forward", "Suppress", "TokenConverter"))
 def test_lightweight_wrappers_ignore_comments_without_skipping_whitespace(wrapper_name):

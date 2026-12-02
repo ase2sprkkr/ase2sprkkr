@@ -76,116 +76,36 @@ def test_set_values():
     assert parameters.ENERGY.ENERGYY() == 7.0
 
 
-def test_repeated_value():
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {"ENERGY": [V("A", 1), V("B", 2, is_repeated=True), V("C", 3)]}
-    )
+@pytest.mark.parametrize("numbered,ordered,array,rows", [
+    (False, False, False, [2]),
+    (False, False, False, [2, 5, 8]),
+    (False, True, False, [2, 5, 8]),
+    (True, True, False, [2, 5, 8]),
+    (False, False, True, [[2, 3], [5, 9], [8, 16]]),
+    (True, False, True, [[2, 3], [5, 9], [8, 16]]),
+])
+def test_repeated_value(numbered, ordered, array, rows):
+    definition = cd.InputParametersDefinition.definition_from_dict({
+        "ENERGY": [V("A", 1), V("B", gt.Array(int, length=2) if array else 2,
+                               is_repeated=V.Repeated.NUMBERED if numbered else True), V("C", 3)]
+    })
+    definition["ENERGY"].force_order = ordered
 
-    data = """ENERGY A=3
-    B=2
-    C=77"""
-    assert_parse(data, {"ENERGY": {"A": 3, "B": [2], "C": 77}}, definition.grammar())
-    parameters = definition.read_from_string(data)
-    assert_equal({"ENERGY": {"A": 3, "B": [2], "C": 77}}, parameters.to_dict())
-    assert compact(parameters.ENERGY.to_string()) == "ENERGY A=3 B=2 C=77"
+    def text_for(indices, *, with_numbers=numbered):
+        return "ENERGY A=3\n    " + "\n    ".join(
+            f"B{index + 1 if with_numbers else ''}=" +
+            (" ".join(map(str, rows[index])) if array else str(rows[index]))
+            for index in indices
+        ) + "\n    C=77"
 
-    data = """ENERGY A=3
-    B=2
-    B=5
-    B=8
-    C=77"""
-    grammar = definition.grammar()
-    assert_parse(data, {"ENERGY": {"A": 3, "B": [2, 5, 8], "C": 77}}, grammar)
+    data = text_for(range(len(rows)))
+    expected = {"ENERGY": {"A": 3, "B": np.asarray(rows), "C": 77}}
     parameters = definition.read_from_string(data)
-    assert_equal(
-        {"ENERGY": {"A": 3, "B": as_array([2, 5, 8]), "C": 77}},
-        parameters.to_dict(),
-    )
-    assert compact(parameters.ENERGY.to_string()) == "ENERGY A=3 B=2 B=5 B=8 C=77"
-
-    definition["ENERGY"].force_order = True
-    definition["ENERGY"].clear_grammar_cache()
-    grammar = definition.grammar()
-    assert_parse(data, {"ENERGY": {"A": 3, "B": [2, 5, 8], "C": 77}}, grammar)
-    parameters = definition.read_from_string(data)
-    assert_equal(
-        {"ENERGY": {"A": 3, "B": as_array([2, 5, 8]), "C": 77}},
-        parameters.to_dict(),
-    )
-    assert compact(parameters.ENERGY.to_string()) == "ENERGY A=3 B=2 B=5 B=8 C=77"
-
-    definition["ENERGY"]["B"].is_repeated = V.Repeated.NUMBERED
-    definition["ENERGY"]["B"].clear_grammar_cache()
-    grammar = definition.grammar()
-    data = """ENERGY A=3
-    B1=2
-    B2=5
-    B3=8
-    C=77"""
-    pp.ParserElement.verbose_stacktrace = True
-    assert_parse(data, {"ENERGY": {"A": 3, "B": [2, 5, 8], "C": 77}}, grammar)
-    parameters = definition.read_from_string(data)
+    assert_equal(parameters.to_dict(), expected)
     assert compact(parameters.ENERGY.to_string()) == compact(data)
-
-    data = """ENERGY A=3
-    B1=2
-    B3=5
-    B2=8
-    C=77"""
-    assert_parse(data, {"ENERGY": {"A": 3, "B": [2, 8, 5], "C": 77}}, grammar)
-
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {
-            "ENERGY": [
-                V("A", 1),
-                V("B", gt.Array(int, length=2), is_repeated=True),
-                V("C", 3),
-            ]
-        }
-    )
-    grammar = definition.grammar()
-    data = """ENERGY A=3
-    B=2 3
-    B=5 9
-    B=8 16
-    C=77"""
-    assert_parse(
-        data,
-        {
-            "ENERGY": {
-                "A": 3,
-                "B": [as_array([2, 3]), as_array([5, 9]), as_array([8, 16])],
-                "C": 77,
-            }
-        },
-        grammar,
-    )
-    parameters = definition.read_from_string(data)
-    assert compact(parameters.ENERGY.to_string()) == compact(data)
-
-    definition["ENERGY"]["B"].is_repeated = V.Repeated.NUMBERED
-    definition["ENERGY"]["B"].clear_grammar_cache()
-    grammar = definition.grammar()
-    assert_not_valid(data, grammar)
-
-    data = """ENERGY A=3
-    B1=2 3
-    B2=5 9
-    B3=8 16
-    C=77"""
-    assert_parse(
-        data,
-        {
-            "ENERGY": {
-                "A": 3,
-                "B": [as_array([2, 3]), as_array([5, 9]), as_array([8, 16])],
-                "C": 77,
-            }
-        },
-        grammar,
-    )
-    parameters = definition.read_from_string(data)
-    assert compact(parameters.ENERGY.to_string()) == compact(data)
+    if numbered:
+        assert_not_valid(text_for(range(len(rows)), with_numbers=False), definition.grammar())
+        assert_parse(text_for(reversed(range(len(rows)))), expected, definition.grammar())
 
 
 def test_numbered_if():
@@ -298,24 +218,13 @@ def test_sparse_numbered():
         {"ENERGY": {"NE": as_array(1), "Ime": {1: 0.4, 5: 0.8}}},
     )
     check_invalid("ENERGY NE=1 Ime=0.5 Ime=2.0")
-    check_parse(
-        "ENERGY NE=1 Ime=0.5 Ime1=0.4 Ime5=0.8",
-        {
-            "ENERGY": {
-                "NE": as_array(1),
-                "Ime": {"def": 0.5, 1: 0.4, 5: 0.8},
-            }
-        },
-    )
-
     parameters = definition.read_from_file(
         io.StringIO("ENERGY NE=1 Ime=0.5 Ime1=0.4 Ime5=0.8")
     )
     assert parameters.ENERGY.Ime() == 0.5
     assert parameters.ENERGY.Ime[5] == 0.8
     assert_equal(parameters.ENERGY.Ime[:], [0.4, 0.5, 0.5, 0.5, 0.8])
-    assert parameters.ENERGY.Ime.as_dict() == {"def": 0.5, 1: 0.4, 5: 0.8}
-    assert parameters.ENERGY.Ime(all_values=True) == {"def": 0.5, 1: 0.4, 5: 0.8}
+    assert parameters.ENERGY.Ime.as_dict() == parameters.ENERGY.Ime(all_values=True) == {"def": 0.5, 1: 0.4, 5: 0.8}
 
     parameters.ENERGY.Ime[1] = 0.7
     parameters.ENERGY.Ime[9] = 0.9
@@ -323,21 +232,17 @@ def test_sparse_numbered():
         "ENERGY GRID={3} NE={1} Ime=0.5 Ime1=0.7 Ime5=0.8 Ime9=0.9"
     )
 
-    parameters.ENERGY.Ime[[1, 4, 9]] = 0.2
-    assert_equal(parameters.ENERGY.Ime[1, 5, 9], [0.2, 0.8, 0.2])
     parameters.ENERGY.Ime[[1, 4, 9]] = 0.3
+    assert_equal(parameters.ENERGY.Ime[1, 5, 9], [0.3, 0.8, 0.3])
     assert_equal(parameters.ENERGY.Ime[[1, 5, 9]], [0.3, 0.8, 0.3])
     parameters.ENERGY.Ime[5:9] = 0.2
     assert_equal(parameters.ENERGY.Ime[5:10], [0.2, 0.2, 0.2, 0.2, 0.3])
 
-    with pytest.raises(KeyError):
-        _ = parameters.ENERGY.Ime[5.0]
-    with pytest.raises(KeyError):
-        parameters.ENERGY.Ime[5.0] = 1
-    with pytest.raises(KeyError):
-        _ = parameters.ENERGY.Ime["5"]
-    with pytest.raises(KeyError):
-        parameters.ENERGY.Ime["5"] = 1
+    for invalid_index in (5.0, "5"):
+        with pytest.raises(KeyError):
+            _ = parameters.ENERGY.Ime[invalid_index]
+        with pytest.raises(KeyError):
+            parameters.ENERGY.Ime[invalid_index] = 1
 
     assert_equal(parameters.ENERGY.Ime[[1, 5, 9]], [0.3, 0.2, 0.3])
     parameters.ENERGY.Ime = {3: 5.0, "def": 3.0}
