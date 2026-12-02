@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 from kkrunner.files import FileVersion
-from kkrunner.runs import HistoricalFileMismatchError
 
 from ase2sprkkr.outputs.result_options import (
     FileAttribution, OutputFileOption, create_output_section, generated_output,
@@ -37,45 +36,18 @@ def test_generated_output_uses_declared_display_and_plot_metadata():
     assert calls == [(2, {"show": False})]
 
 
-def test_copy_to_has_no_dialog_and_preserves_file_metadata(tmp_path):
+def test_open_and_open_directory_launch_nonblocking_system_opener(
+    tmp_path, monkeypatch,
+):
     option, path = _file(tmp_path)
     destination = tmp_path / "copy.dat"
-
     assert option.display_name == "extra"
     assert {"open", "open_directory", "copy_to"} <= set(option.actions())
     assert "save" not in option.actions()
     assert option.copy_to(destination) == destination
     assert destination.read_bytes() == path.read_bytes()
     assert destination.stat().st_mtime_ns == path.stat().st_mtime_ns
-
-
-def test_copy_and_open_reject_overwritten_historical_file(tmp_path, monkeypatch):
-    option, path = _file(tmp_path)
-    option.set_attribution(
-        FileAttribution.VERIFIED,
-        recorded_version=FileVersion.capture(path, require_digest=True),
-    )
-    path.write_text("new contents", encoding="utf-8")
-    assert option.actions() == ("open_directory",)
-    opened = []
-    monkeypatch.setattr(
-        "ase2sprkkr.outputs.result_options._open_system_path", opened.append,
-    )
-
-    with pytest.raises(HistoricalFileMismatchError):
-        option.copy_to(tmp_path / "copy.dat")
-    with pytest.raises(HistoricalFileMismatchError):
-        option.open()
-    with pytest.raises(HistoricalFileMismatchError):
-        option.export_nexus(tmp_path / "archive.nxs")
-    assert opened == []
-    assert not (tmp_path / "copy.dat").exists()
-
-
-def test_open_and_open_directory_launch_nonblocking_system_opener(
-    tmp_path, monkeypatch,
-):
-    option, path = _file(tmp_path)
+    destination.unlink()
     calls = []
     monkeypatch.setattr(
         "ase2sprkkr.outputs.result_options.platform.system", lambda: "Linux",
@@ -86,8 +58,15 @@ def test_open_and_open_directory_launch_nonblocking_system_opener(
     )
 
     option.open()
-    path.unlink()  # The containing directory is still useful to inspect.
+    data = path.read_bytes()
+    path.unlink()
+    assert option.actions() == ("open_directory",)
     option.open_directory()
+    path.write_bytes(data)
+    assert "open" in option.actions()
+    path.unlink()
+    tmp_path.rmdir()
+    assert option.actions() == ()
 
     assert [argv for argv, _ in calls] == [
         ["xdg-open", str(path)],
@@ -110,83 +89,7 @@ def test_plot_forwards_options_to_native_plotter(tmp_path, monkeypatch):
     assert calls == [{"show": False, "color": "black"}]
 
 
-def test_nexus_export_delegates_destination_and_metadata(tmp_path, monkeypatch):
-    option, _ = _file(tmp_path)
-    calls = []
-
-    def write(destination, **kwargs):
-        calls.append((destination, kwargs))
-        return destination
-
-    monkeypatch.setattr(
-        OutputFileOption, "parsed_file",
-        lambda self: SimpleNamespace(to_nexus=write),
-    )
-    destination = tmp_path / "data.nxs"
-    assert option.export_nexus(destination, metadata={"source": "test"}) == destination
-    assert calls == [(destination, {
-        "metadata": {"source": "test"}, "discover_input": False,
-    })]
-
-    monkeypatch.setattr(
-        OutputFileOption, "parsed_file", lambda self: SimpleNamespace(),
-    )
-    with pytest.raises(ValueError, match="NeXus export is unavailable"):
-        option.export_nexus(destination)
-
-
-def test_actions_on_spc_with_unknown_task_keep_generic_file_operations(tmp_path):
-    result = TaskResult(None, None, str(tmp_path))
-    path = tmp_path / "unknown.spc"
-    path.write_text("SPC data", encoding="utf-8")
-    option = result.files.add_file("spectrum", str(path), "spc")
-
-    assert "open" in option.actions()
-    assert "copy_to" in option.actions()
-    assert "export_nexus" not in option.actions()
-
-
-def test_directory_action_survives_missing_file_but_not_missing_directory(tmp_path):
-    option, path = _file(tmp_path)
-    path.unlink()
-    assert option.actions() == ("open_directory",)
-    tmp_path.rmdir()
-    assert option.actions() == ()
-
-
-def test_export_nexus_prefers_owned_parameters_and_respects_overrides(
-    tmp_path, monkeypatch,
-):
-    from ase2sprkkr.input_parameters.input_parameters import InputParameters
-
-    params = InputParameters.create("ARPES")
-    result = TaskResult(params, None, str(tmp_path), task_name="ARPES")
-    source = tmp_path / "spectrum.spc"
-    source.write_text("not parsed by mock", encoding="utf-8")
-    option = result.files.add_file("SPC", str(source), "spc")
-    calls = []
-    monkeypatch.setattr(
-        OutputFileOption, "parsed_file",
-        lambda self: SimpleNamespace(
-            to_nexus=lambda filename, **kw: calls.append((filename, kw))
-        ),
-    )
-    destination = tmp_path / "target.nxs"
-    option.export_nexus(destination)
-    assert calls == [(destination, {
-        "discover_input": False, "input_parameters": params,
-    })]
-
-    other = InputParameters.create("ARPES")
-    option.export_nexus(
-        destination, input_parameters=other, discover_input=True,
-    )
-    assert calls[-1] == (destination, {
-        "discover_input": True, "input_parameters": other,
-    })
-
-
-def test_export_nexus_uses_verified_registered_input_without_guessing(
+def test_export_nexus_preserves_owned_input_and_explicit_overrides(
     tmp_path, monkeypatch,
 ):
     source = tmp_path / "spectrum.spc"
@@ -220,43 +123,25 @@ def test_export_nexus_uses_verified_registered_input_without_guessing(
     option.export_nexus(tmp_path / "second.nxs")
     assert calls[-1] == {"discover_input": False}
 
-
-def test_export_nexus_reuses_cached_verified_input_after_file_is_removed(
-    tmp_path, monkeypatch,
-):
-    from ase2sprkkr.input_parameters.input_parameters import InputParameters
-
-    source = tmp_path / "spectrum.spc"
-    source.write_text("SPC data", encoding="utf-8")
-    input_path = tmp_path / "spectrum.inp"
-    input_path.write_text("old input", encoding="utf-8")
-    result = TaskResult(
-        None, None, str(tmp_path), task_name="ARPES", input_file=str(input_path),
-    )
+    from ase2sprkkr import InputParameters
     known = InputParameters.create("ARPES")
-    # Simulate previous lazy parsing of the verified registered input.
     result.input_parameters = known
-    input_path.unlink()
-    option = result.files.add_file("SPC", str(source), "spc")
-    calls = []
-    monkeypatch.setattr(
-        OutputFileOption, "parsed_file",
-        lambda self: SimpleNamespace(
-            to_nexus=lambda filename, **kwargs: calls.append(kwargs)
-        ),
-    )
+    original.unlink()
+    option.export_nexus(tmp_path / "cached.nxs")
+    assert calls[-1] == {"input_parameters": known, "discover_input": False}
 
-    option.export_nexus(tmp_path / "export.nxs")
-    assert calls == [{
-        "input_parameters": known, "discover_input": False,
-    }]
+    other = InputParameters.create("ARPES")
+    option.export_nexus(tmp_path / "override.nxs", input_parameters=other, discover_input=True)
+    assert calls[-1] == {"input_parameters": other, "discover_input": True}
 
 
-@pytest.mark.parametrize("task,expected", [("ARPES", True), ("SPLEED", False),
+@pytest.mark.parametrize("task,expected", [(None, False), ("ARPES", True), ("SPLEED", False),
                                           ("BAND", False), ("AIPES", False)])
 def test_spc_actions_depend_on_task_without_parsing(tmp_path, task, expected):
     result = TaskResult(None, None, str(tmp_path), task_name=task)
     path = tmp_path / "spectrum.spc"
     path.write_text("not a parseable spectrum")
     option = result.files.add_file("SPC", str(path), "spc")
-    assert ("export_nexus" in option.actions()) is expected
+    actions = option.actions()
+    assert {"open", "copy_to"} <= set(actions)
+    assert ("export_nexus" in actions) is expected

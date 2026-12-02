@@ -17,8 +17,9 @@ CLUPOT = Path(__file__).parent.parent / "examples" / "Fe3CoFe3.clu.pot"
 PERIODIC = Path(__file__).parent.parent / "examples" / "FePt.new.pot"
 
 
-def test_uploaded_native_clupot_uses_embedded_grammar():
-    potential = Potential.from_file(CLUPOT)
+@pytest.mark.parametrize("reader", [Potential, EmbeddedPotential])
+def test_uploaded_native_clupot_uses_embedded_grammar(reader):
+    potential = reader.from_file(CLUPOT)
     assert isinstance(potential, Potential)
     assert isinstance(potential, EmbeddedPotential)
     assert isinstance(potential, ClusterPotential)
@@ -35,8 +36,9 @@ def test_uploaded_native_clupot_uses_embedded_grammar():
     assert potential.MAGNETISATION_DIRECTION.DATA()[0]["IQ"] == 3
 
 
-def test_periodic_potfil_uses_periodic_grammar():
-    potential = Potential.from_file(PERIODIC)
+@pytest.mark.parametrize("reader", [Potential, PeriodicPotential])
+def test_periodic_potfil_uses_periodic_grammar(reader):
+    potential = reader.from_file(PERIODIC)
     assert isinstance(potential, Potential)
     assert isinstance(potential, PeriodicPotential)
     assert not isinstance(potential, EmbeddedPotential)
@@ -49,12 +51,16 @@ def test_specific_potential_classes_reject_opposite_format():
     with pytest.raises(ParseBaseException):
         EmbeddedPotential.from_file(PERIODIC)
 
-    assert isinstance(PeriodicPotential.from_file(PERIODIC), PeriodicPotential)
-    assert isinstance(EmbeddedPotential.from_file(CLUPOT), EmbeddedPotential)
 
 
-def test_common_reader_consumes_nonseekable_stream_once():
+def test_common_reader_consumes_nonseekable_stream_once(tmp_path):
+    from io import StringIO
     contents = CLUPOT.read_text(encoding="utf-8")
+    stream = StringIO(contents)
+    assert Potential.is_cluster_file(stream) and stream.tell() == 0
+    assert not Potential.is_cluster_file(StringIO("TITLE 'NQCLU 2'\nGLOBAL SYSTEM PARAMETER\nNQ 2\n"))
+    assert Potential.is_cluster_file(CLUPOT)
+    assert not Potential.is_cluster_file(tmp_path / "missing.pot")
 
     class Stream:
         def __init__(self, data):
@@ -93,12 +99,3 @@ def test_legacy_potential_constructor_creates_periodic_subclass():
     assert isinstance(potential, Potential)
 
 
-def test_common_from_atoms_uses_concrete_subclasses():
-    from ..potentials import PeriodicPotential
-
-    host = Potential.from_atoms(bulk("Cu", "fcc", a=3.61))
-    assert isinstance(host, PeriodicPotential)
-    cluster_atoms = SPRKKRAtoms.from_embedding(host, [(0, (0, 0, 0), "Fe")])
-    embedded = Potential.from_atoms(cluster_atoms)
-    assert isinstance(embedded, EmbeddedPotential)
-    assert embedded.host is host

@@ -8,6 +8,8 @@ def test_capture_result_file_versions_uses_content_identity(tmp_path):
     path = tmp_path / "result.dat"
     path.write_bytes(b"result")
     result = TaskResult(None, None, tmp_path, task_name="DOS")
+    assert result.file_manifest is None
+    assert dict(capture_result_file_versions(result)) == {}
     result.files.add_file("DATA", str(path))
 
     versions = capture_result_file_versions(result)
@@ -17,13 +19,6 @@ def test_capture_result_file_versions_uses_content_identity(tmp_path):
     assert version.digest is not None
     assert version.available
     assert version.state() is FileState.CURRENT
-
-
-def test_capture_result_file_versions_ignores_non_path_outputs(tmp_path):
-    result = TaskResult(None, None, tmp_path, task_name="DOS")
-    assert result.file_manifest is None
-
-    assert dict(capture_result_file_versions(result)) == {}
 
 
 def test_historical_versions_survive_overwrite_without_loader_annotation(tmp_path):

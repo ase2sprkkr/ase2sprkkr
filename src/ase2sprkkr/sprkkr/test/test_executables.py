@@ -9,20 +9,14 @@ from ..executables import ExecutableDefinition, _ExecutableRegistry, executables
 
 def test_executable_definition_normalizes_reader_name_only():
     definition = ExecutableDefinition(
-        "CustomExecutable",
+        " CustomExecutable ",
         default_output_reader=" spec ",
         description="Custom executable",
     )
 
-    assert definition.name == "CustomExecutable"
+    assert definition.name == " CustomExecutable "
     assert definition.default_output_reader == "SPEC"
     assert definition.description == "Custom executable"
-
-
-def test_executable_definition_keeps_executable_name_exact():
-    definition = ExecutableDefinition(" custom ")
-
-    assert definition.name == " custom "
 
 
 @pytest.mark.parametrize(
@@ -46,23 +40,12 @@ def test_executable_registry_accepts_custom_definitions_at_construction():
 
     assert registry["custom"] is definition
     assert not hasattr(registry, "register")
-
-
-def test_executable_registry_rejects_non_definition_items():
     with pytest.raises(TypeError, match="ExecutableDefinition"):
         _ExecutableRegistry(("custom",))
-
-
-def test_executable_registry_rejects_duplicate_definitions():
     with pytest.raises(RegistryDefinitionError, match="Duplicate executable"):
-        _ExecutableRegistry(
-            (ExecutableDefinition("custom"), ExecutableDefinition("custom"))
-        )
-
-
-def test_executable_registry_reports_unknown_executable():
+        _ExecutableRegistry((definition, definition))
     with pytest.raises(RegistryEntryNotFound, match="unknown"):
-        executables["unknown"]
+        registry["unknown"]
 
 
 def test_builtin_executable_reader_defaults():
@@ -158,18 +141,11 @@ def test_non_enabled_tasks_do_not_inherit_embedding_from_executable(task_name):
     from ase2sprkkr.input_parameters.input_parameters import InputParameters
 
     parameters = InputParameters.create(task_name)
+    assert resolve_task_executable(parameters.task_definition, parameters) == parameters.task_definition.executable
     parameters.CONTROL.CLUTYPE = "embedded"
     assert "embedded" not in parameters.task_definition.supports
     with pytest.raises(ValueError, match="not enabled for embedded-cluster"):
         resolve_task_executable(parameters.task_definition, parameters)
-
-
-def test_normal_task_resolution_does_not_use_embedding_gate():
-    from ase2sprkkr.input_parameters.input_parameters import InputParameters
-
-    parameters = InputParameters.create("TORQUE")
-    assert "embedded" not in parameters.task_definition.supports
-    assert resolve_task_executable(parameters.task_definition, parameters) == "kkrgen"
 
 
 @pytest.mark.parametrize("source", ["potential", "path", "input"])

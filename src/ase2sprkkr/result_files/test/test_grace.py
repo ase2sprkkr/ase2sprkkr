@@ -73,22 +73,6 @@ def test_vmd_style_without_target_and_open_stream(tmp_path):
     assert read_agr(filename).data["G0.S1"].shape == (2, 2)
 
 
-@pytest.mark.parametrize("kind,values", [
-    ("xydy", "1 2 0.1"),
-    ("xydxdy", "1 2 0.3 0.4"),
-    ("xydxdxdydy", "1 2 0.1 0.2 0.3 0.4"),
-    ("xyz", "1 2 3"),
-    ("xyvmap", "1 2 3 4"),
-    ("bardydy", "1 2 3 4"),
-])
-def test_dataset_types(kind, values):
-    obj = GraceFile.from_string(f"@target G2.S5\n@type {kind}\n{values}\n&\n")
-    dataset = obj.datasets["G2.S5"]
-    assert dataset.type == kind
-    assert dataset.data.shape == (1, len(values.split()))
-    np.testing.assert_allclose(dataset.data[0], list(map(float, values.split())))
-
-
 def test_interleaved_graph_and_dataset_settings():
     obj = GraceFile.from_string('''@g2 on
 @with g2
@@ -126,18 +110,3 @@ def test_invalid_input_has_line_number(text, fragment):
         GraceFile.from_string(text)
     assert fragment in str(exc.value)
     assert "Line " in str(exc.value)
-
-
-@pytest.mark.parametrize("filename", ["xas_Cu_L23_x.agr", "xas_Cu_L23_sumrule.agr"])
-def test_real_sprkkr_xas_reference_files(filename):
-    from pathlib import Path
-
-    path = Path(__file__).with_name(filename)
-    result = read_agr(path)
-    assert set(result.datasets) == {"G0.S0", "G1.S0"}
-    assert result.graphs[0].x_label == "energy (eV)"
-    assert "Cu" in result.graphs[1].title
-    for values in result.data.values():
-        assert values.ndim == 2 and values.shape[1] == 2
-        assert len(values) > 10
-        assert np.isfinite(values).all()

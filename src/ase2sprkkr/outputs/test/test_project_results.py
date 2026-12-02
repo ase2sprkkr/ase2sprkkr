@@ -5,7 +5,7 @@ from ase2sprkkr.common.module_registry import RegistryEntryNotFound
 from kkrunner.files import FileManifest, FileEntry
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory, RunRecord
 from kkrunner.transports import LocalTransport
-from kkrunner import RunState
+from kkrunner import RunState, RunManager, RunStore
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
 from ase2sprkkr.outputs.project_results import ProjectResultUnavailableError, attach_project_run, _reader_for_record
 from ase2sprkkr.outputs.readers.bsf import BsfOutputReader
@@ -50,12 +50,28 @@ def _input_file(tmp_path, task):
     return path
 
 @pytest.mark.parametrize(('task', 'schema', 'reader_type', 'with_input'), (('BSFEK', 'BSF', BsfOutputReader, False), ('DOS', 'DOS', DosOutputReader, False), ('BSFEK', 'BSF', BsfOutputReader, True), ('DOS', 'DOS', DosOutputReader, True)), ids=('bsf-no-input', 'dos-no-input', 'bsf-input', 'dos-input'))
-def test_project_attach_uses_persisted_task_and_schema(tmp_path, task, schema, reader_type, with_input):
+def test_project_attach_uses_persisted_task_and_schema(tmp_path, monkeypatch, task, schema, reader_type, with_input):
     input_file = _input_file(tmp_path, task) if with_input else None
     record = _record(tmp_path, task, input_definition=schema.lower(), input_file=input_file)
-    reader = _reader_for_record(_Manager(record), record)
+    manager = _Manager(record)
+    reader = _reader_for_record(manager, record)
     assert isinstance(reader, reader_type)
     assert reader.task_name == task
+    executor = object()
+    attached = attach_project_run(manager, record.id, executor=executor)
+    assert attached.record == record and attached.executor is executor
+    from kkrunner import ExecutionOutcome
+    expected = object()
+    calls = []
+
+    def read(self, filename, error=None, **kwargs):
+        calls.append((filename, kwargs))
+        return expected
+
+    monkeypatch.setattr(reader_type, "read_from_file", read)
+    output = str(tmp_path / "run.out")
+    assert attached.process_result(ExecutionOutcome(output_file=output, return_code=0)) is expected
+    assert calls[0][0] == output and calls[0][1]["run_record"] == record
     parameters = reader.input_parameters
     if not with_input:
         assert parameters is None
@@ -64,60 +80,39 @@ def test_project_attach_uses_persisted_task_and_schema(tmp_path, task, schema, r
     assert parameters.definition_name == schema
     assert parameters.requested_task_name == task
     assert parameters.task_name == task
-
-def test_project_attach_does_not_parse_stale_input(tmp_path):
-    input_file = tmp_path / 'run.inp'
-    input_file.write_text('not valid SPR-KKR input')
-    record = _record(tmp_path, 'DOS', input_definition='dos', input_file=input_file)
-    reader = _reader_for_record(_Manager(record, input_current=False), record)
-    assert isinstance(reader, DosOutputReader)
+    input_file.write_text("not valid SPR-KKR input")
+    manager.input_current = False
+    reader = _reader_for_record(manager, record)
+    assert isinstance(reader, reader_type)
     assert reader.input_parameters is None
 
-def test_project_attach_rejects_unknown_task(tmp_path):
-    record = _record(tmp_path, 'UNKNOWN_TASK', input_definition='dos')
-    with pytest.raises(ProjectResultUnavailableError, match="unknown persisted task 'UNKNOWN_TASK'"):
+@pytest.mark.parametrize("task,schema,with_input,message", [
+    ("UNKNOWN_TASK", "dos", False, "unknown persisted task 'UNKNOWN_TASK'"),
+    ("DOS", "UNKNOWN_SCHEMA", True, "unknown persisted input definition 'UNKNOWN_SCHEMA'"),
+    ("SCF", "dos", True, "persisted task does not match historical input"),
+])
+def test_project_attach_rejects_invalid_identity(tmp_path, task, schema, with_input, message):
+    input_file = _input_file(tmp_path, "DOS") if with_input else None
+    record = _record(tmp_path, task, input_definition=schema, input_file=input_file)
+    with pytest.raises(ProjectResultUnavailableError, match=message):
         attach_project_run(_Manager(record), record.id)
 
-def test_project_attach_rejects_unknown_input_definition(tmp_path):
-    input_file = _input_file(tmp_path, 'DOS')
-    record = _record(tmp_path, 'DOS', input_definition='UNKNOWN_SCHEMA', input_file=input_file)
-    with pytest.raises(ProjectResultUnavailableError, match="unknown persisted input definition 'UNKNOWN_SCHEMA'"):
-        attach_project_run(_Manager(record), record.id)
 
-def test_project_attach_rejects_input_with_different_task(tmp_path):
-    input_file = _input_file(tmp_path, 'DOS')
-    record = _record(tmp_path, 'SCF', input_definition='dos', input_file=input_file)
-    with pytest.raises(ProjectResultUnavailableError, match='persisted task does not match historical input'):
-        attach_project_run(_Manager(record), record.id)
-
-def test_project_attach_does_not_hide_task_registry_programming_errors(monkeypatch, tmp_path):
-
+@pytest.mark.parametrize("error,expected", [
+    (KeyError("broken task definition"), KeyError),
+    (RegistryEntryNotFound("DOS"), ProjectResultUnavailableError),
+])
+def test_project_attach_translates_only_missing_task_entries(monkeypatch, tmp_path, error, expected):
     class BrokenRegistry:
-
         def __getitem__(self, name):
-            raise KeyError(f'broken task definition for {name}')
-    monkeypatch.setattr(InputParameters, 'task_registry', BrokenRegistry())
-    record = _record(tmp_path, 'DOS', input_definition='dos')
-    with pytest.raises(KeyError, match='broken task definition'):
+            raise error
+
+    monkeypatch.setattr(InputParameters, "task_registry", BrokenRegistry())
+    record = _record(tmp_path, "DOS", input_definition="dos")
+    with pytest.raises(expected) as caught:
         attach_project_run(_Manager(record), record.id)
-
-def test_project_attach_only_translates_missing_task_entries(monkeypatch, tmp_path):
-
-    class MissingRegistry:
-
-        def __getitem__(self, name):
-            raise RegistryEntryNotFound(name)
-    monkeypatch.setattr(InputParameters, 'task_registry', MissingRegistry())
-    record = _record(tmp_path, 'DOS', input_definition='dos')
-    with pytest.raises(ProjectResultUnavailableError):
-        attach_project_run(_Manager(record), record.id)
-
-def test_project_attach_passes_executor_to_manager(tmp_path):
-    record = _record(tmp_path, 'BSFEK', input_definition='bsf')
-    executor = object()
-    attached = attach_project_run(_Manager(record), record.id, executor=executor)
-    assert attached.executor is executor
-    assert callable(attached.process_result)
+    if expected is KeyError:
+        assert caught.value is error
 
 
 def test_load_historical_scf_with_missing_auxiliary_output(tmp_path, monkeypatch):
@@ -179,7 +174,7 @@ def test_load_historical_scf_with_missing_auxiliary_output(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("auxiliary_state", ("current", "overwritten", "missing", "unrecorded"))
-def test_historical_auxiliary_actions_require_original_file(tmp_path, auxiliary_state):
+def test_historical_auxiliary_actions_require_original_file(tmp_path, monkeypatch, auxiliary_state):
     """Use the real OUT reader and Grace parser across the persistence boundary."""
     from dataclasses import replace
     from pathlib import Path
@@ -230,12 +225,16 @@ def test_historical_auxiliary_actions_require_original_file(tmp_path, auxiliary_
         assert option.actions() == ("open_directory",)
         with pytest.raises(HistoricalFileMismatchError):
             option.parsed_file()
+        monkeypatch.setattr("ase2sprkkr.outputs.result_options._open_system_path",
+                            lambda *args: pytest.fail("invalid file opened"))
         with pytest.raises(HistoricalFileMismatchError):
             option.open()
         destination = tmp_path / "copied.agr"
         with pytest.raises(HistoricalFileMismatchError):
             option.copy_to(destination)
         assert not destination.exists()
+        with pytest.raises(HistoricalFileMismatchError):
+            option.export_nexus(tmp_path / "archive.nxs")
 
 
 def test_standalone_output_does_not_invent_an_exit_status():

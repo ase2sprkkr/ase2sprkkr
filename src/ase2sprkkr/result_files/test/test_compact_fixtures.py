@@ -46,7 +46,7 @@ def test_compact_bsf_parses_all_native_blocks(name, keyword, shape, raw_size):
     ),
 )
 def test_compact_arpes_parses_consistent_native_grid(
-    name, mode, np_points, nt_points, ne_points, columns,
+    tmp_path, name, mode, np_points, nt_points, ne_points, columns,
 ):
     result = ResultFile.from_file(DATA / name, unknown=False)
     assert result.KEYWORD() == "ARPES"
@@ -57,6 +57,10 @@ def test_compact_arpes_parses_consistent_native_grid(
     assert result.RAW_DATA().shape == (np_points * nt_points * ne_points, columns)
     assert np.isfinite(result.TOTAL()).all()
     assert np.isfinite(result.POLARIZATION()).all()
+    if mode == "kx_ky":
+        target = tmp_path / "arpes_kx_ky.png"
+        result.plot(filename=str(target), dpi=72)
+        assert target.stat().st_size > 0
 
 
 @pytest.mark.smoke

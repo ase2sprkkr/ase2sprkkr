@@ -137,38 +137,28 @@ class TestSPRKKRAtoms:
         # The second promotion scenario must start from pristine ASE atoms.
         unpromoted = atoms.copy()
         SPRKKRAtoms.promote_ase_atoms(atoms)
-        assert atoms.sites[1].site_type == atoms.sites[3].site_type
-        assert atoms.sites[1] is not atoms.sites[3]
+        def check(shared):
+            first, second = atoms.sites[1], atoms.sites[3]
+            assert first is not second
+            assert (first.site_type is second.site_type) == shared
 
+        check(True)
         atoms.symmetry = False
-        assert atoms.sites[1].site_type != atoms.sites[3].site_type
-        assert atoms.sites[1] is not atoms.sites[3]
-
+        check(False)
         atoms.symmetry = True
-        assert atoms.sites[1].site_type == atoms.sites[3].site_type
+        check(True)
         atoms.sites[3].site_type = atoms.sites[3].site_type.copy()
-        assert atoms.sites[1] is not atoms.sites[3]
-
         atoms.symmetry = True
-        assert atoms.sites[1].site_type != atoms.sites[3].site_type
-        assert atoms.sites[1] is not atoms.sites[3]
-
+        check(False)
         atoms.compute_sites_symmetry()
-        assert atoms.sites[1].site_type == atoms.sites[3].site_type
-        assert atoms.sites[1] is not atoms.sites[3]
-
+        check(True)
         atoms.symmetry = False
-        assert atoms.sites[1].site_type != atoms.sites[3].site_type
-        assert atoms.sites[1] is not atoms.sites[3]
-
+        check(False)
         atoms.sites[3].site_type = atoms.sites[1].site_type
         atoms.symmetry = False
-        assert atoms.sites[1].site_type == atoms.sites[3].site_type
-        assert atoms.sites[1] is not atoms.sites[3]
-
+        check(True)
         atoms.breaks_sites_symmetry()
-        assert atoms.sites[1].site_type != atoms.sites[3].site_type
-        assert atoms.sites[1] is not atoms.sites[3]
+        check(False)
 
         atoms = unpromoted
         SPRKKRAtoms.promote_ase_atoms(atoms, symmetry=False)

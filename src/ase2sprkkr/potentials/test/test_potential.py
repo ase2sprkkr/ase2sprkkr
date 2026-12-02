@@ -30,8 +30,10 @@ def _calculation_args(tmp_path, *, options):
 
 
 class TestPotential:
-    def test_grammar(self):
-        grammar = Potential.potential_definition.grammar()
+    @pytest.mark.parametrize("cluster", [False, True])
+    def test_grammar(self, cluster):
+        from ..definitions.cluster import cluster_definition
+        grammar = (cluster_definition if cluster else Potential.potential_definition).grammar()
 
         def check(expression, prefix=""):
             if "\n" in expression.whiteChars:
@@ -73,6 +75,20 @@ class TestPotential:
     def test_update_atoms_replaces_only_a_different_site_count(self):
         potential = Potential.from_file(EXAMPLES / "Au_single_type.pot")
         expected = potential.atoms
+        site = potential.atoms.sites[0]
+        atomic_type = site.atomic_type(0)
+        row = potential.TYPES.DATA()[0]
+        assert atomic_type.symbol == row["TXT"]
+        assert atomic_type.atomic_number == row["ZT"]
+        assert atomic_type.n_core == row["NCORT"]
+        assert atomic_type.n_valence == row["NVALT"]
+        assert atomic_type.n_semicore == row["NSEMCORSHLT"]
+        np.testing.assert_allclose(
+            site.site_type.mesh.to_tuple(), tuple(potential.MESH_INFORMATION.DATA()[0])
+        )
+        np.testing.assert_allclose(
+            site.site_type.reference_system.to_tuple(), tuple(potential["REFERENCE SYSTEM"].DATA()[0])
+        )
         target = Atoms(numbers=expected.numbers, positions=expected.positions)
         assert potential.update_atoms(target) is target
         np.testing.assert_allclose(target.positions, expected.positions)
@@ -234,19 +250,3 @@ class TestPotential:
             for atomic_type in site.occupation.atomic_types()
         )
 
-    def test_single_type(self):
-        potential = Potential.from_file(EXAMPLES / "Au_single_type.pot")
-        site = potential.atoms.sites[0]
-        atomic_type = site.atomic_type(0)
-        row = potential.TYPES.DATA()[0]
-        assert atomic_type.symbol == row["TXT"]
-        assert atomic_type.atomic_number == row["ZT"]
-        assert atomic_type.n_core == row["NCORT"]
-        assert atomic_type.n_valence == row["NVALT"]
-        assert atomic_type.n_semicore == row["NSEMCORSHLT"]
-        np.testing.assert_allclose(
-            site.site_type.mesh.to_tuple(), tuple(potential.MESH_INFORMATION.DATA()[0])
-        )
-        np.testing.assert_allclose(
-            site.site_type.reference_system.to_tuple(), tuple(potential["REFERENCE SYSTEM"].DATA()[0])
-        )

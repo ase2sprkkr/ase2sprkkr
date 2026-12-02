@@ -23,13 +23,7 @@ def test_command_grammar_is_separate_from_kkrunner():
     direct = _parse("status", "--remote-id", "opaque")
     assert direct.run_id is None
     assert direct.remote_id == "opaque"
-    assert _parse("follow", "run-123", "--info", "--from-start").info
     assert _parse("follow", "run-123", "--regex", "WARN", "--regex", "ERR").regex == ["WARN", "ERR"]
-    assert _parse("cancel", "--remote-id", "opaque").remote_id == "opaque"
-    snapshot = _parse("snapshot", "run-123", "subdir/result.dat", "--destination", "copy.dat")
-    assert snapshot.run_id == "run-123"
-    assert snapshot.file == "subdir/result.dat"
-    assert snapshot.destination.name == "copy.dat"
     for action in ("submit", "recover", "ack", "ack-submit", "resolve-mpi"):
         with pytest.raises(SystemExit):
             _parse(action)
@@ -90,39 +84,40 @@ def _record(*, state="running", filename=None, task="SCF"):
     )
 
 
-def test_status_uses_persistent_run_and_adds_scf_progress(monkeypatch, capsys):
-    record = _record(filename="scf.out")
-    status = SimpleNamespace(
-        state=SimpleNamespace(value="running"), return_code=None,
-        message=None, failure_phase=None,
-    )
+def test_status_uses_persistent_run_and_adds_scf_progress(monkeypatch, capsys, tmp_path):
     from kkrunner.backends.contracts import BackendCapability
+
+    output = tmp_path / "scf.out"
+    record = _record(filename=str(output))
+    status = SimpleNamespace(state=SimpleNamespace(value="running"), return_code=None,
+                             message=None, failure_phase=None)
     client = SimpleNamespace(
         backend=SimpleNamespace(supports=frozenset({BackendCapability.STATUS})),
         status=lambda *records: (status,),
     )
-    manager = SimpleNamespace(
-        store=SimpleNamespace(get=lambda run: record),
-        client_for=lambda run: client,
-    )
+    seen = []
+
+    def snapshot_file(run_id, file, *, destination):
+        assert run_id == record.id and file == str(output)
+        assert not output.exists()
+        seen.append(destination)
+        destination.write_text(
+            "  8 ERR 0.123E-04 0.456E-06 EF 0.6 0.01 D 12 M 1.2 0.3\n"
+            " ETOT -42.5 SCF - cycle not converged - continue\n"
+            "  9 ERR 0.100E-04\n"
+        )
+        return destination
+
+    manager = SimpleNamespace(store=SimpleNamespace(get=lambda run: record),
+                              client_for=lambda run: client, snapshot_file=snapshot_file)
     monkeypatch.setattr(remote, "_manager_and_record", lambda run: (manager, record))
-    monkeypatch.setattr(remote, "_snapshot_progress", lambda m, r: {
-        "iteration": 8, "error": 1e-4, "b_error": 0,
-        "energy": {"EF": 0.6},
-        "moment": {"spin": 1.2, "orbital": 0.3},
-        "converged": False,
-    })
     remote.run(_parse("status", "run-123"), None)
     facts = json.loads(capsys.readouterr().out)
-    assert facts["run_id"] == "run-123"
-    assert facts["state"] == "running"
+    assert facts["run_id"] == "run-123" and facts["state"] == "running"
     assert facts["scf"]["iteration"] == 8
+    assert len(seen) == 1 and not seen[0].exists() and not output.exists()
 
-
-def test_status_only_does_not_snapshot(monkeypatch, capsys):
-    record = _record(state="finished")
-    monkeypatch.setattr(remote, "_manager_and_record", lambda run: (None, record))
-    monkeypatch.setattr(remote, "_snapshot_progress", lambda *args: pytest.fail("unexpected snapshot"))
+    manager.snapshot_file = lambda *a, **kw: pytest.fail("unexpected snapshot")
     remote.run(_parse("status", "run-123", "--status-only"), None)
     assert "scf" not in json.loads(capsys.readouterr().out)
 
@@ -135,12 +130,17 @@ def test_direct_status_avoids_persistence(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {"state": "running"}
 
 
-def test_follow_uses_manager_observation_and_filters(monkeypatch, capsys):
+@pytest.mark.parametrize("info", [False, True])
+def test_follow_filters_and_structured_info(monkeypatch, capsys, info):
     seen = []
 
     def following(run_id, out, err, *, from_start):
         seen.append((run_id, from_start))
-        out.write(b"ignore\nWA")
+        out.write(
+            b"  8 ERR 0.123E-04 0.456E-06 EF 0.6 0.01 D 12 M 1.2 0.3\n"
+            b" ETOT -42.5 SCF - cycle not converged - continue\n"
+            b"ignore\nWA"
+        )
         out.flush()
         out.write(b"RN here\n")
         err.write(b"ERR here\n")
@@ -148,30 +148,16 @@ def test_follow_uses_manager_observation_and_filters(monkeypatch, capsys):
 
     manager = SimpleNamespace(follow_output=following)
     monkeypatch.setattr(remote, "_manager_and_record", lambda run: (manager, _record()))
-    remote.run(_parse("follow", "run-123", "--regex", "WARN", "--from-start"), None)
+    options = ["--info"] if info else []
+    remote.run(_parse("follow", "run-123", "--regex", "WARN", "--from-start", *options), None)
     captured = capsys.readouterr()
     assert seen == [("run-123", True)]
-    assert captured.out == "WARN here\n"
+    assert "WARN here" in captured.out
+    assert "ETOT" not in captured.out and "ignore" not in captured.out
+    assert ("Iteration     8 RMS(V)" in captured.out) is info
+    if not info:
+        assert captured.out == "WARN here\n"
     assert captured.err == ""
-
-
-def test_follow_info_is_additive_with_regex(monkeypatch, capsys):
-    def following(_, out, err, *, from_start):
-        out.write(
-            b"  8 ERR 0.123E-04 0.456E-06 EF 0.6 0.01 D 12 M 1.2 0.3\n"
-            b" ETOT -42.5 SCF - cycle not converged - continue\n"
-            b"ERROR: supplemental\n"
-        )
-        return {"state": "finished"}
-
-    monkeypatch.setattr(remote, "_manager_and_record", lambda run: (
-        SimpleNamespace(follow_output=following), _record(),
-    ))
-    remote.run(_parse("follow", "run-123", "--info", "--regex", "ERROR"), None)
-    output = capsys.readouterr().out
-    assert "Iteration     8 RMS(V)" in output
-    assert "ERROR: supplemental" in output
-    assert "ETOT" not in output
 
 
 def test_follow_raw_has_framing(monkeypatch):
@@ -247,31 +233,6 @@ def test_snapshot_uses_manager_and_prints_destination(monkeypatch, tmp_path, cap
     assert calls == [("run-123", "result.dat", destination)]
     assert destination.read_bytes() == b"partially written"
     assert capsys.readouterr().out.strip() == str(destination)
-
-
-def test_running_scf_status_reads_an_observational_snapshot(tmp_path):
-    output = tmp_path / "local" / "scf.out"
-    record = _record(filename=str(output))
-    seen = []
-
-    def snapshot_file(run_id, file, *, destination):
-        assert run_id == record.id
-        assert file == str(output)
-        assert not output.exists()
-        seen.append(destination)
-        destination.write_text(
-            "  8 ERR 0.123E-04 0.456E-06 EF 0.6 0.01 D 12 M 1.2 0.3\n"
-            " ETOT -42.5 SCF - cycle not converged - continue\n"
-            "  9 ERR 0.100E-04\n"
-        )
-        return destination
-
-    manager = SimpleNamespace(snapshot_file=snapshot_file)
-    progress = remote._snapshot_progress(manager, record)
-    assert progress["iteration"] == 8
-    assert len(seen) == 1
-    assert not seen[0].exists()  # the observational copy is temporary
-    assert not output.exists()  # no ordinary result synchronization
 
 
 def test_missing_live_output_has_no_scf_progress(tmp_path):

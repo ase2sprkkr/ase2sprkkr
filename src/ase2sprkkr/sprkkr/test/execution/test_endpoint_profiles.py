@@ -5,7 +5,6 @@ from dataclasses import replace
 import pytest
 
 from kkrunner.client import EndpointClient
-from kkrunner.client.pool import ClientPool
 from kkrunner.transports import LocalTransport, SshTransport
 from kkrunner.execution import MpiSpec
 
@@ -22,7 +21,10 @@ def test_local_profile_uses_direct_backend_and_reuses_client():
     assert isinstance(client, EndpointClient)
     assert client.transport == LocalTransport()
     assert client.backend.name == "direct"
-    assert client_from_profile(replace(profile, mpi=8)) is client
+    unused = replace(profile, mpi=8, host="unused", ssh_options=("-p", "2222"),
+                     ssh_zstd=True, psij_backend="unused", psij_url="unused")
+    assert unused.transport == profile.transport and unused.backend_config == profile.backend_config
+    assert client_from_profile(unused) is client
 
 
 def test_backend_selection_is_independent_of_ssh_transport():
@@ -39,17 +41,19 @@ def test_backend_selection_is_independent_of_ssh_transport():
     assert client.transport.python_command == ("python3", "-I")
     assert client.backend.name == "direct"
 
-    managed = create_client_from_profile(replace(profile, backend="kkrunner"))
+    from kkrunner.backends import SupervisedBackend
+
+    managed = create_client_from_profile(replace(profile, backend=None))
+    assert isinstance(managed.backend, SupervisedBackend)
     assert managed.backend.name == "kkrunner"
     assert managed.transport == client.transport
 
 
-def test_ssh_default_is_managed_and_legacy_psij_is_supported():
-    ssh = SPRKKRProfile(executor="ssh", host="example.org")
-    assert ssh.backend_config.name == "kkrunner"
-    psij = SPRKKRProfile(executor="psij", psij_backend="slurm")
-    assert psij.backend_config.name == "psij"
-    assert psij.backend_config.options == (("executor_name", "slurm"), ("url", None))
+def test_legacy_psij_profile_selects_slurm():
+    psij = SPRKKRProfile(executor="psij")
+    client = create_client_from_profile(psij)
+    assert client.backend.name == "psij"
+    assert client.backend.options == {"executor_name": "slurm", "url": None}
 
 
 def test_staging_is_per_run_not_client_identity(tmp_path):
@@ -57,7 +61,9 @@ def test_staging_is_per_run_not_client_identity(tmp_path):
         executor="ssh", host="example.org",
         local_root=tmp_path, remote_root="/scratch/a", input_sync="missing",
     )
-    b = replace(a, remote_root="/scratch/b", input_sync="always")
+    b = replace(a, local_root=tmp_path / "different", remote_root="/scratch/b", input_sync="always", mpi=64)
+    assert a.transport == b.transport and a.backend_config == b.backend_config
+    assert a.launch_parameters != b.launch_parameters
     assert client_from_profile(a) is client_from_profile(b)
     with (tmp_path / "in.inp").open("w") as input_file:
         spec = a.create_execution("kkrscf", input_file, tmp_path / "out", tmp_path)
@@ -91,13 +97,3 @@ def test_invalid_ssh_profile_rejected():
         SPRKKRProfile(
             executor="ssh", host="example.org", remote_command=("custom-agent",)
         ).transport
-
-
-def test_client_pool_discard_and_recreate():
-    pool = ClientPool()
-    profile = SPRKKRProfile()
-    key = (profile.transport, profile.backend_config)
-    first = pool.for_config(*key)
-    assert pool.for_config(*key) is first
-    assert pool.discard(key) is first
-    assert pool.for_config(*key) is not first

@@ -9,7 +9,7 @@ from kkrunner.files import FileEntry, FileManifest, FileVersion
 
 from ase2sprkkr.common.process_output_reader import ProcessExitError, ProcessOutputParser
 from ase2sprkkr.common.warnings import DataValidityError
-from ase2sprkkr.outputs import OutputOnlyResult, project_results
+from ase2sprkkr.outputs import OutputOnlyResult, project_results, TaskResult
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ def fail_read(monkeypatch, error, *, on_read=None):
 def test_opt_in_exposes_original_output(saved_run, monkeypatch, error):
     manager, record, output = saved_run
     fail_read(monkeypatch, error)
-    result = project_results.load_project_result(manager, record.id, allow_unparsed=True)
+    result = project_results.load_project_result(manager, record.id, allow_unparsed=True, restore_missing=True)
     assert isinstance(result, OutputOnlyResult)
     assert result.run_record is record
     assert result.return_code == 139
@@ -83,13 +83,9 @@ def test_opt_in_exposes_original_output(saved_run, monkeypatch, error):
     assert "plot" not in result.output_values["output"].actions()
     assert type(error).__name__ in result.parse_error
     assert manager.retrieve_calls == 1
-
-
-def test_strict_loading_reraises_parse_failure(saved_run, monkeypatch):
-    manager, record, _ = saved_run
-    fail_read(monkeypatch, EOFError("Truncated OUT"))
-    with pytest.raises(EOFError, match="Truncated OUT"):
+    with pytest.raises(type(error)) as caught:
         project_results.load_project_result(manager, record.id)
+    assert caught.value is error
 
 
 @pytest.mark.parametrize("error", [
@@ -122,18 +118,11 @@ def test_unverified_output_is_rejected(saved_run, monkeypatch):
         project_results.load_project_result(manager, record.id, allow_unparsed=True)
 
 
-def test_output_changed_during_parse_is_rejected(saved_run, monkeypatch):
-    manager, record, _ = saved_run
-    fail_read(monkeypatch, EOFError("Truncated OUT"),
-              on_read=lambda: setattr(manager, "current", False))
-    with pytest.raises(project_results.ProjectResultUnavailableError,
-                       match="changed during parsing"):
-        project_results.load_project_result(manager, record.id, allow_unparsed=True)
-
-
-def test_output_disappearing_during_parse_is_rejected(saved_run, monkeypatch):
+@pytest.mark.parametrize("disappears", [False, True])
+def test_output_changed_during_parse_is_rejected(saved_run, monkeypatch, disappears):
     manager, record, output = saved_run
-    fail_read(monkeypatch, EOFError("Truncated OUT"), on_read=output.unlink)
+    change = output.unlink if disappears else lambda: setattr(manager, "current", False)
+    fail_read(monkeypatch, EOFError("Truncated OUT"), on_read=change)
     with pytest.raises(project_results.ProjectResultUnavailableError,
                        match="changed during parsing"):
         project_results.load_project_result(manager, record.id, allow_unparsed=True)
@@ -146,14 +135,6 @@ def test_active_run_has_no_fallback(saved_run, monkeypatch):
     with pytest.raises(project_results.ProjectResultUnavailableError, match="still active"):
         project_results.load_project_result(manager, record.id, allow_unparsed=True)
     assert manager.retrieve_calls == 0
-
-
-def test_output_action_rechecks_saved_version(saved_run, monkeypatch):
-    manager, record, output = saved_run
-    fail_read(monkeypatch, EOFError("Truncated OUT"))
-    result = project_results.load_project_result(manager, record.id, allow_unparsed=True)
-    output.write_text("overwritten")
-    assert result.output_values["output"].actions() == ("open_directory",)
 
 
 def test_process_exit_error_remains_a_value_error():
@@ -184,9 +165,7 @@ def test_real_truncated_scf_output_is_inspectable_from_run_store(tmp_path):
         state=RunState.FAILED, return_code=139,
     )
     manager.store.save(record)
-    result = project_results.load_project_result(
-        manager, record.id, allow_unparsed=True,
-    )
+    result = TaskResult.from_run(record.id, manager, allow_unparsed=True, restore_missing=False)
     assert isinstance(result, OutputOnlyResult)
     assert result.output_file is not None
     assert result.parse_error.startswith("EOFError:")

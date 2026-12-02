@@ -142,6 +142,7 @@ class TestSites:
         assert occupation["Na"] == pytest.approx(0.6)
         assert occupation[new_type] == pytest.approx(0.4)
         occupation.check()
+        assert {t.symbol: x for t, x in occupation.to_tuple()} == pytest.approx({"Na": .6, "Cl": .4})
 
         occupation.set(MappingProxyType({"Na": 0.25, "Cl": 0.75}))
         assert str(atoms.symbols) == "Cl"
@@ -149,6 +150,10 @@ class TestSites:
         occupation.set([("Na", 0.75), ("Cl", 0.25)])
         assert str(atoms.symbols) == "Na"
         assert occupation.to_dict() == {"Na": 0.75, "Cl": 0.25}
+        invalid = Occupation(occupation)
+        invalid._occupation[invalid.atomic_type("Na")] = .3
+        with pytest.raises(ValueError, match="equal to one"):
+            invalid.check()
 
     def test_occupancy_is_keyed_by_spacegroup_kind(self):
         atoms = SPRKKRAtoms("Na2")

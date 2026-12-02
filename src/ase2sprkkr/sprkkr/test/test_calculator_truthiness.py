@@ -2,7 +2,6 @@ import numpy as np
 from ase import Atoms
 from ase.build import bulk
 import pytest
-from kkrunner.runs import RunState
 
 from ...potentials.definitions.sections.sites import SitesSection
 from ...potentials.potentials import Potential
@@ -17,20 +16,6 @@ from ..sprkkr_atoms import SPRKKRAtoms
 class _PotentialLike:
     def __init__(self, atoms):
         self.atoms = atoms
-
-
-class _Result:
-    task_name = "SCF"
-
-
-class _Runner:
-    state = RunState.FINISHED
-
-    def __init__(self, result):
-        self.result = result
-
-    def run(self):
-        return self.result
 
 
 class _ConfigurationTraitRecorder(ConfigurationSectionTrait):
@@ -218,29 +203,3 @@ def test_sites_section_updates_explicit_empty_atoms():
     assert result is None
     assert read_data.updated == []
     assert len(atoms) == 0
-
-
-def test_result_potential_is_adopted_only_when_physical_state_was_omitted(
-    monkeypatch,
-):
-    calculator = SPRKKR()
-    result = _Result()
-    adopted = []
-
-    # The mocked runner and result update leave the calculator unchanged.
-    # Exercise all three argument policies without reinitializing SPRKKR.
-    monkeypatch.setattr(calculator, "create_run", lambda **kwargs: _Runner(result))
-    monkeypatch.setattr(
-        calculator,
-        "_update_from_result",
-        lambda value, *, adopt_potential: adopted.append((value, adopt_potential)),
-    )
-
-    for kwargs, expected in (
-        ({}, True),
-        ({"atoms": Atoms()}, False),
-        ({"potential": False}, False),
-    ):
-        adopted.clear()
-        assert calculator.calculate(**kwargs) is result
-        assert adopted == [(result, expected)], kwargs

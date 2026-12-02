@@ -24,10 +24,11 @@ def complete(n):
     )
 
 
-def test_native_xas_progress_is_chunk_safe_and_counts_only_completed_energies():
+def test_native_xas_progress_is_chunk_safe_and_counts_only_completed_energies(capsys):
+    from ase2sprkkr.outputs.progress import ProgressInfo
     events = []
     parser = XasProgressParser(
-        on_info=lambda **event: events.append(event), total_points=180
+        on_info=lambda **event: events.append(event), total_points=180, print_info=True
     )
     source = (
         "          RATE-FILE :  ( 7) Fe_Cu_L23.rat\n"
@@ -56,6 +57,11 @@ def test_native_xas_progress_is_chunk_safe_and_counts_only_completed_energies():
         "XAS spectrum calculated: 180 energy points"
     )
     assert parser.completed_points == 180
+    assert [e["data"] for e in events if e["kind"] == "progress"] == [
+        ProgressInfo(n, 180, unit="energies") for n in (0, 1, 179, 180)
+    ]
+    assert capsys.readouterr().out.splitlines() == [line for event in events
+        if (line := parser.format_info(**event)) is not None]
 
 
 def test_format_widths_touch_without_whitespace_and_unknown_total():
@@ -131,18 +137,6 @@ def test_full_output_reader_observes_lines_consumed_by_files_parser(
     assert result.output_lines[-1] == "finished in subroutine <XRAYSPEC>"
 
 
-def test_native_info_print_uses_same_formatter_as_callbacks(capsys):
-    events = []
-    parser = XasProgressParser(
-        print_info=True, on_info=lambda **event: events.append(event)
-    )
-    parser.feed("RATE-FILE :  ( 7) Fe_L23.rat\n" + loop(1))
-    assert capsys.readouterr().out.splitlines() == [
-        line for event in events
-        if (line := parser.format_info(**event)) is not None
-    ]
-
-
 def test_registered_xas_reader_and_input_energy_mesh():
     assert reader_registry.class_for_task_name("XAS") is XasOutputReader
 
@@ -154,17 +148,3 @@ def test_registered_xas_reader_and_input_energy_mesh():
     assert xas_total_points_from_parameters(parameters([])) is None
     assert xas_total_points_from_parameters(None) is None
 
-def test_task_independent_xas_progress_counts_completed_energies_only():
-    from ase2sprkkr.outputs.progress import ProgressInfo
-
-    events = []
-    parser = XasProgressParser(on_info=lambda **e: events.append(e), total_points=10)
-    parser.feed(loop(1) + loop(4))
-    assert [e["data"] for e in events if e["kind"] == "progress"] == [
-        ProgressInfo(0, 10, unit="energies"),
-        ProgressInfo(3, 10, unit="energies"),
-    ]
-    parser.feed(complete(10))
-    assert [e["data"] for e in events if e["kind"] == "progress"][-1] == (
-        ProgressInfo(10, 10, unit="energies")
-    )

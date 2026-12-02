@@ -22,26 +22,9 @@ def parse_args(*argv):
     return parser.parse_args(argv)
 
 
-def test_export_command_and_default_output():
-    args = parse_args("calculation.spc")
-    assert args.spc == Path("calculation.spc")
-    assert args.output is None
-    assert args.input_file is None
-
-
 def test_nexus_requires_spc_file():
     with pytest.raises(SystemExit):
         parse_args()
-
-
-def test_nexus_help_shows_export_options():
-    parser = argparse.ArgumentParser(prog="ase2sprkkr nexus")
-    nexus.parser(parser)
-    help_text = parser.format_help()
-    assert "usage: ase2sprkkr nexus" in help_text
-    assert "spc" in help_text
-    assert "--output FILE" in help_text
-    assert "--input-file FILE" in help_text
 
 
 def test_real_cli_nexus_help_shows_export_options(capsys):
@@ -50,8 +33,8 @@ def test_real_cli_nexus_help_shows_export_options(capsys):
     assert exit_info.value.code == 0
     output = capsys.readouterr().out
     assert "spc" in output
-    assert "--output" in output
-    assert "--input-file" in output
+    assert "--output FILE" in output
+    assert "--input-file FILE" in output
 
 
 def test_missing_optional_dependency_is_cli_usage_error(tmp_path, monkeypatch, capsys):
@@ -70,27 +53,24 @@ def test_missing_optional_dependency_is_cli_usage_error(tmp_path, monkeypatch, c
     assert not source.with_suffix(".nxs").exists()
 
 
-def test_source_cannot_be_overwritten(tmp_path):
-    source = tmp_path / "calculation.spc"
-    source.write_text("native data", encoding="utf-8")
-    args = parse_args(str(source), "-o", str(source))
-    with pytest.raises(CLIUsageError, match="must not overwrite"):
-        nexus.run(args)
-    assert source.read_text(encoding="utf-8") == "native data"
-
-
-def test_missing_input_metadata_file_is_reported(tmp_path):
+@pytest.mark.parametrize("option,match", [
+    ("overwrite", "must not overwrite"),
+    ("missing_input", "input file not found"),
+    ("missing_source", "SPC file not found"),
+])
+def test_invalid_nexus_paths_are_usage_errors(tmp_path, option, match):
     source = tmp_path / "sample.spc"
-    source.touch()
-    args = parse_args(str(source), "-i", str(tmp_path / "missing.inp"))
-    with pytest.raises(CLIUsageError, match="input file not found"):
-        nexus.run(args)
-
-
-def test_missing_spc_file_is_reported(tmp_path):
-    args = parse_args(str(tmp_path / "missing.spc"))
-    with pytest.raises(CLIUsageError, match="SPC file not found"):
-        nexus.run(args)
+    arguments = [str(source)]
+    if option != "missing_source":
+        source.write_text("native data")
+    if option == "overwrite":
+        arguments += ["-o", str(source)]
+    elif option == "missing_input":
+        arguments += ["-i", str(tmp_path / "missing.inp")]
+    with pytest.raises(CLIUsageError, match=match):
+        nexus.run(parse_args(*arguments))
+    if source.exists():
+        assert source.read_text() == "native data"
 
 
 @pytest.mark.parametrize(

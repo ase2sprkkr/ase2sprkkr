@@ -25,15 +25,11 @@ def test_symbol_number_and_valence_do_not_require_mendeleev(monkeypatch):
     assert nickel.atomic_number == 28
     assert nickel.n_valence == 10
     assert AtomicType(28).symbol == "Ni"
-
-
-def test_mendeleev_property_remains_optional(monkeypatch):
-    _block_mendeleev_import(monkeypatch)
     from ase2sprkkr.physics.atomic_data import mendeleev_element
 
     mendeleev_element.cache_clear()
     with pytest.raises(ImportError, match=r"ase2sprkkr\[mendeleev\]"):
-        _ = AtomicType("Ni").mendeleev
+        _ = nickel.mendeleev
 
 
 def test_mendeleev_provider_rejects_vacuum():

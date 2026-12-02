@@ -16,18 +16,6 @@ def _args(*argv):
     return parser.parse_args(argv)
 
 
-def test_cli_accepts_execution_profile_project_id_and_submit_only():
-    project_id = uuid4().hex
-    args = _args(
-        "sample.pot", "--profile", "cluster", "--project-id", project_id,
-        "--submit-only", "--directory", "work",
-    )
-    assert args.profile == "cluster"
-    assert args.project_id == project_id
-    assert args.submit_only
-    assert args.directory == "work"
-
-
 def test_cli_profile_is_independent_of_global_python_profiler(monkeypatch):
     from ase2sprkkr_cli.main import run as dispatch
 
@@ -42,11 +30,6 @@ def test_cli_profile_is_independent_of_global_python_profiler(monkeypatch):
 def test_submit_only_needs_project_before_loading_calculation():
     with pytest.raises(CLIUsageError, match="requires --project-id"):
         command.run(_args("missing.pot", "--submit-only"), None)
-
-
-def test_invalid_project_id_has_helpful_error():
-    with pytest.raises(CLIUsageError, match="Invalid project ID"):
-        command._project_manager("not-a-uuid")
 
 
 def test_project_id_resolves_existing_application_project(monkeypatch, tmp_path):
@@ -64,6 +47,8 @@ def test_project_id_resolves_existing_application_project(monkeypatch, tmp_path)
 
     with pytest.raises(CLIUsageError, match="does not exist"):
         command._project_manager(uuid4().hex)
+    with pytest.raises(CLIUsageError, match="Invalid project ID"):
+        command._project_manager("not-a-uuid")
 
 
 def _fake_calculator(monkeypatch, *, backend="managed", state=None):
@@ -99,69 +84,52 @@ def _fake_calculator(monkeypatch, *, backend="managed", state=None):
     return calls
 
 
-def test_project_submit_only_uses_profile_and_project_directory(monkeypatch, capsys):
-    calls = _fake_calculator(monkeypatch)
-    project_id = uuid4().hex
-    manager = SimpleNamespace(project_id=project_id)
-    project = SimpleNamespace(directory="/project/work")
-    monkeypatch.setattr(command, "_project_manager", lambda identity: (manager, project))
-
-    command.run(
-        _args("sample.pot", "--profile", "cluster", "--project-id", project_id, "--submit-only"),
-        None,
-    )
-    assert calls[0] == ("profile", "cluster")
-    assert calls[1][0] == "create"
-    assert calls[1][1]["project"] is manager
-    assert calls[1][1]["directory"] == "/project/work"
-    assert [c[0] for c in calls[2:]] == ["submit"]
-    assert "Run ID: run-123" in capsys.readouterr().out
-
-
-def test_project_waits_and_explicit_directory_overrides_project(monkeypatch, capsys):
-    calls = _fake_calculator(monkeypatch)
-    monkeypatch.setattr(command, "_project_manager", lambda _: (
-        object(), SimpleNamespace(directory="/project/work"),
-    ))
-    command.run(
-        _args("sample.pot", "--project-id", uuid4().hex, "--directory", "/another"),
-        None,
-    )
-    assert calls[1][1]["directory"] == "/another"
-    assert [c[0] for c in calls[2:]] == ["submit", "wait"]
-    assert "Run ID: run-123" in capsys.readouterr().out
-
-
-def test_submit_only_rejects_direct_backend_and_closes_unstarted_runner(monkeypatch):
-    calls = _fake_calculator(monkeypatch, backend="direct")
-    monkeypatch.setattr(command, "_project_manager", lambda _: (
-        object(), SimpleNamespace(directory=None),
-    ))
-    with pytest.raises(CLIUsageError, match="managed backend"):
-        command.run(_args("sample.pot", "--project-id", uuid4().hex, "--submit-only"), None)
-    assert calls[-1] == ("close",)
-    assert all(c[0] != "submit" for c in calls)
-
-
-def test_normal_run_remains_untracked(monkeypatch):
-    calls = _fake_calculator(monkeypatch)
-    assert command.run(_args("sample.pot", "--profile", "local"), None) == "result"
-    assert calls[0] == ("profile", "local")
-    assert calls[1][0] == "calculate"
-    assert "project" not in calls[1][1]
-
-
-def test_persistent_run_reports_nonfinished_state(monkeypatch):
+@pytest.mark.parametrize("case", ["submit", "wait", "direct", "untracked", "failed"])
+def test_project_execution_contract(monkeypatch, capsys, case):
     from ase.calculators.calculator import CalculationFailed
     from kkrunner import RunState
 
-    calls = _fake_calculator(monkeypatch, state=RunState.FAILED)
-    monkeypatch.setattr(command, "_project_manager", lambda _: (
-        object(), SimpleNamespace(directory=None),
-    ))
-    with pytest.raises(CalculationFailed, match="calculation failed"):
-        command.run(_args("sample.pot", "--project-id", uuid4().hex), None)
-    assert [c[0] for c in calls[1:]] == ["create", "submit", "wait"]
+    calls = _fake_calculator(monkeypatch, backend="direct" if case == "direct" else "managed",
+                             state=RunState.FAILED if case == "failed" else None)
+    project_id = uuid4().hex
+    manager = SimpleNamespace(project_id=project_id)
+    project = SimpleNamespace(directory="/project/work")
+
+    def resolve(identity):
+        assert case != "untracked" and identity == project_id
+        return manager, project
+
+    monkeypatch.setattr(command, "_project_manager", resolve)
+    args = ["sample.pot", "--profile", "cluster"]
+    if case != "untracked":
+        args += ["--project-id", project_id]
+    if case in ("submit", "direct"):
+        args += ["--submit-only"]
+    if case == "wait":
+        args += ["--directory", "/another"]
+    if case == "direct":
+        with pytest.raises(CLIUsageError, match="managed backend"):
+            command.run(_args(*args), None)
+    elif case == "failed":
+        with pytest.raises(CalculationFailed, match="calculation failed"):
+            command.run(_args(*args), None)
+    else:
+        result = command.run(_args(*args), None)
+        assert result == (None if case == "submit" else "result")
+
+    assert calls[0] == ("profile", "cluster")
+    if case == "untracked":
+        assert calls[1][0] == "calculate" and "project" not in calls[1][1]
+        assert len(calls) == 2
+        return
+    assert calls[1][0] == "create" and calls[1][1]["project"] is manager
+    assert calls[1][1]["directory"] == ("/another" if case == "wait" else "/project/work")
+    assert [c[0] for c in calls[2:]] == {
+        "submit": ["submit"], "direct": ["close"],
+        "wait": ["submit", "wait"], "failed": ["submit", "wait"],
+    }[case]
+    if case != "direct":
+        assert "Run ID: run-123" in capsys.readouterr().out
 
 
 def test_global_profiler_has_distinct_option_name(capsys):

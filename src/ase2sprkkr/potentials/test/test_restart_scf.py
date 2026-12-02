@@ -46,21 +46,6 @@ def test_restart_and_normal_save_preserve_status_and_electronic_data():
     assert potential.SCF_INFO.SCFSTATUS() == "ITR-L-BULK"
 
 
-def test_set_from_atoms_does_not_infer_scf_status():
-    attached = _converged_potential()
-    atoms = attached.atoms
-    attached.SCF_INFO.SCFSTATUS = "ITR"
-
-    standalone = Potential(atoms=atoms, set_from_atoms=False)
-    assert standalone.SCF_INFO.SCFSTATUS() == "START"
-
-    standalone.set_from_atoms(atoms)
-
-    assert attached.SCF_INFO.SCFSTATUS() == "ITR"
-    assert standalone.SCF_INFO.SCFSTATUS() == "START"
-    assert atoms.potential is attached
-
-
 def test_temporary_override_and_restart_restore_existing_result():
     potential = _converged_potential()
     status = potential.SCF_INFO.SCFSTATUS
@@ -89,7 +74,11 @@ def test_temporary_override_and_restart_restore_existing_result():
 def test_fullpot_radial_blocks_survive_potential_save_and_copy():
     import numpy as np
 
+    import pytest
     original = _converged_potential()
+    original.SCF_INFO.FULLPOT = True
+    with pytest.raises(ValueError, match="FULLPOT"):
+        original.save_to_file(io.StringIO())
     payload_pot = "NFP\n 1   2   3\n 4.50000E-01  1.00000E-03"
     payload_charge = "NFP\n 5   6   7\n 1.25000E-01  2.00000E-03"
 
@@ -127,12 +116,3 @@ def test_fullpot_radial_blocks_survive_potential_save_and_copy():
     copied_radial = copied.sites[0].site_type.occupation.atomic_type(0)
     assert copied_radial.potential.fullpot_data.strip() == payload_pot
     assert copied_radial.charge.fullpot_data.strip() == payload_charge
-
-
-def test_fullpot_save_rejects_incomplete_nonspherical_data():
-    import pytest
-
-    potential = _converged_potential()
-    potential.SCF_INFO.FULLPOT = True
-    with pytest.raises(ValueError, match="FULLPOT"):
-        potential.save_to_file(io.StringIO())

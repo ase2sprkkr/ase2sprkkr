@@ -3,6 +3,7 @@ from shutil import copyfile
 from types import SimpleNamespace
 
 import pytest
+from ase import Atoms
 from ase.build import bulk
 from ase.calculators.calculator import CalculationFailed, PropertyNotImplementedError
 from kkrunner.runs import RunState
@@ -89,13 +90,15 @@ def test_calculate_runs_and_updates_state(monkeypatch, scf_result):
     assert callback_state == [(result, energy, new_potential)]
 
 
-def test_calculate_does_not_adopt_potential_when_explicit_atoms_are_used(monkeypatch, scf_result):
+@pytest.mark.parametrize("options", [{"atoms": bulk("Al")}, {"atoms": Atoms()}, {"potential": False}])
+def test_calculate_does_not_adopt_potential_when_explicit_atoms_are_used(monkeypatch, scf_result, options):
     calculator = SPRKKR(atoms=bulk('Al'), mpi=False, empty_spheres=False)
     old_potential = calculator.potential
     result = scf_result
     runner = _Runner(result)
     monkeypatch.setattr(calculator, 'create_run', lambda **kwargs: runner)
-    calculator.calculate(atoms=bulk('Al'))
+    assert calculator.calculate(**options) is result
+    assert runner.ran
     assert calculator._potential is old_potential
 
 

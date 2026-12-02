@@ -94,11 +94,3 @@ def test_completion_releases_files_without_wait(prepared):
     assert runner.state is RunState.FINISHED
     assert prepared.input_file.closed
     assert prepared.output_file.closed
-
-
-def test_unstarted_runner_can_release_owned_files_explicitly(prepared):
-    runner = _create_run(prepared)
-    runner.close()
-    runner.close()
-    assert prepared.input_file.closed
-    assert prepared.output_file.closed

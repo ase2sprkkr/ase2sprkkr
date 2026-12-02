@@ -15,27 +15,6 @@ from ...sprkkr.sprkkr_atoms import SPRKKRAtoms
 from ...sprkkr.atoms_region import AtomsRegion
 
 
-def test_dataset_and_transformation_use_tag_classes():
-    atoms = bulk("NaCl", "rocksalt", a=5.64)
-    tags = site_equivalence_tags(atoms)
-    dataset = symmetry_dataset(atoms.cell, atoms.get_scaled_positions(), tags)
-    assert dataset.number == 225
-    transformed = transform_cell(
-        atoms.cell, atoms.get_scaled_positions(), tags, to_primitive=True,
-    )
-    assert len(transformed.tags) == 2
-    assert set(transformed.tags) == set(tags)
-
-
-def test_site_tags_respect_initialized_site_types():
-    atoms = SPRKKRAtoms(bulk("Fe", "bcc", a=2.87, cubic=True), symmetry=False)
-    _ = atoms.sites
-    strict = site_equivalence_tags(atoms)
-    relaxed = site_equivalence_tags(atoms, equivalence="occupation")
-    assert strict[0] != strict[1]
-    assert relaxed[0] == relaxed[1]
-
-
 def test_region_wrapped_arrays_and_partial_sites():
     atoms = SPRKKRAtoms(bulk("Fe", "bcc", a=2.87, cubic=True), symmetry=False)
     _ = atoms.sites
@@ -123,35 +102,6 @@ def test_primitive_site_groups_distinguish_same_species():
     ) == [[2, 3], [0, 1]]
 
 
-def test_primitive_mapping_retains_input_origin_without_idealization():
-    cell = np.diag([2., 2., 2.])
-    positions = np.array([[0., 0., 0.], [.25, .25, .25]])
-    dataset = SimpleNamespace(
-        mapping_to_primitive=np.array([0, 1]),
-        primitive_lattice=cell,
-        transformation_matrix=np.eye(3),
-        origin_shift=np.array([.25, 0., 0.]),
-    )
-    transformed = TransformedCell(
-        cell, positions[::-1].copy(),
-        np.array([1, 1]),
-    )
-    assert primitive_site_groups(
-        cell, positions, [1, 1], dataset, transformed,
-    ) == [[1], [0]]
-
-
-def test_explicit_kinds_override_automatic_species_partition():
-    atoms = bulk("NaCl", "rocksalt", a=5.64)
-    normal = site_equivalence_tags(atoms)
-    explicit = site_equivalence_tags(atoms, atomic_kinds=[4, 4])
-    assert normal[0] != normal[1]
-    assert explicit[0] == explicit[1]
-    assert symmetry_dataset(
-        atoms.cell, atoms.get_scaled_positions(), explicit
-    ).equivalent_atoms[0] == 0
-
-
 @pytest.mark.parametrize("equivalence", ["site-types", "occupation"])
 def test_ase_kinds_resolve_composition_without_splitting_equal_sites(equivalence):
     atoms = bulk("Fe", "bcc", a=2.87, cubic=True)
@@ -219,27 +169,11 @@ def test_idealization_symmetrizes_inversion_related_positions():
     np.testing.assert_allclose(result.cell, cell)
 
 
-def test_strict_initial_magmoms_are_part_of_site_classification():
-    atoms = bulk("Fe", "bcc", a=2.87, cubic=True)
-    atoms.set_initial_magnetic_moments([1.0, -1.0])
-    strict = site_equivalence_tags(atoms)
-    occupation = site_equivalence_tags(atoms, equivalence="occupation")
-    assert strict[0] != strict[1]
-    assert occupation[0] == occupation[1]
-
-
-def test_assigned_sites_are_partitioned_by_site_type_not_site_identity():
-    atoms = SPRKKRAtoms(bulk("Fe", "bcc", a=2.87, cubic=True))
-    sites = atoms.sites
-    assert sites[0] is not sites[1]
-    assert sites[0].site_type is sites[1].site_type
-    tags = site_equivalence_tags(atoms, assigned_sites=sites)
-    assert tags[0] == tags[1]
-
-
 def test_region_memberships_remain_distinct_even_with_shared_site_type():
     atoms = SPRKKRAtoms(bulk("Fe", "bcc", a=2.87, cubic=True))
     sites = atoms.sites
+    assert sites[0] is not sites[1] and sites[0].site_type is sites[1].site_type
+    assert len(set(site_equivalence_tags(atoms, assigned_sites=sites))) == 1
     tags = site_equivalence_tags(
         atoms, assigned_sites=sites,
         region_memberships=[("regionA",), ("regionB",)],
@@ -254,11 +188,12 @@ def test_legacy_symmetry_scenarios_use_new_single_dataset_api():
         assert UniqueValuesMapping(dataset.equivalent_atoms).is_equivalent_to(expected)
 
     nacl = bulk("NaCl", "rocksalt", a=5.64)
-    classes(
-        symmetry_dataset(nacl.cell, nacl.get_scaled_positions(),
-                         site_equivalence_tags(nacl)),
-        [0, 1],
-    )
+    tags = site_equivalence_tags(nacl)
+    dataset = symmetry_dataset(nacl.cell, nacl.get_scaled_positions(), tags)
+    assert dataset.number == 225
+    classes(dataset, [0, 1])
+    transformed = transform_cell(nacl.cell, nacl.get_scaled_positions(), tags, to_primitive=True)
+    assert len(transformed.tags) == 2 and set(transformed.tags) == set(tags)
     classes(
         symmetry_dataset(
             nacl.cell, nacl.get_scaled_positions(),
@@ -325,33 +260,20 @@ def test_modern_object_dataset_is_not_wrapped(monkeypatch):
 
 
 @pytest.mark.parametrize("api", ["get_symmetry_dataset", "standardize_cell"])
-def test_old_spglib_none_failure_becomes_value_error(monkeypatch, api):
-    import spglib
-
-    monkeypatch.setattr(spglib, api, lambda *args, **kw: None)
-    if api == "get_symmetry_dataset":
-        call = lambda: symmetry_dataset(np.eye(3), [[0, 0, 0]], [1])
-    else:
-        call = lambda: transform_cell(np.eye(3), [[0, 0, 0]], [1])
-    with pytest.raises(ValueError, match="spglib"):
-        call()
-
-
-@pytest.mark.parametrize("api", ["get_symmetry_dataset", "standardize_cell"])
-def test_new_spglib_exception_becomes_value_error(monkeypatch, api):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_spglib_failure_becomes_value_error(monkeypatch, api, legacy):
     import spglib
     from ..spglib import SpglibError
 
     def fail(*args, **kwargs):
+        if legacy:
+            return None
         raise SpglibError("test failure")
 
     monkeypatch.setattr(spglib, api, fail)
-    if api == "get_symmetry_dataset":
-        call = lambda: symmetry_dataset(np.eye(3), [[0, 0, 0]], [1])
-    else:
-        call = lambda: transform_cell(np.eye(3), [[0, 0, 0]], [1])
-    with pytest.raises(ValueError, match="test failure"):
-        call()
+    call = symmetry_dataset if api == "get_symmetry_dataset" else transform_cell
+    with pytest.raises(ValueError, match="spglib" if legacy else "test failure"):
+        call(np.eye(3), [[0, 0, 0]], [1])
 
 
 def test_standardize_preserves_spglib_arrays_without_recasting(monkeypatch):

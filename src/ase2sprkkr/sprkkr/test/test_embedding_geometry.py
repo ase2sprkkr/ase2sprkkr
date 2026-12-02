@@ -41,24 +41,26 @@ def test_cubic_orbit_and_unique_bulk_sites():
     assert set(symmetry.expand_symmetry([HostSite(0, (1, 0, 0)),
                                         HostSite(0, (0, 1, 0))])) == expected
     assert symmetry.equivalent_sites(HostSite(0, (0, 0, 0))) == (HostSite(0, (0, 0, 0)),)
+    rotated = next(op for op in symmetry.operations
+                   if not np.allclose(op.rotation, np.eye(3)))
+    shift = np.array([0.04, 0.02, 0.01])
+    result = symmetry.transform_displacement(shift, rotated)
+    np.testing.assert_allclose(result, shift @ rotated.rotation)
+    assert np.isclose(np.linalg.norm(result), np.linalg.norm(shift))
+    with pytest.raises(ValueError, match="does not belong"):
+        symmetry.transform_displacement(shift, object())
 
 
-def test_inversion_can_change_both_host_basis_site_and_cell():
-    host = Atoms("Cu2", scaled_positions=[[0.25, 0, 0], [0.75, 0, 0]],
-                 cell=[2, 3, 4], pbc=True)
-    symmetry = EmbeddingSymmetry(host, (0., 0., 0.))
-    inversion = next(op for op in symmetry.operations
-                     if np.allclose(op.rotation, -np.eye(3)))
-    assert symmetry.map_site(HostSite(0, (0, 0, 0)), inversion) == HostSite(1, (-1, 0, 0))
-
-
-def test_cesium_chloride_has_nontrivial_cell_image_even_without_site_swap():
-    host = Atoms("CsCl", scaled_positions=[[0, 0, 0], [0.5, 0.5, 0.5]],
-                 cell=[2, 2, 2], pbc=True)
-    symmetry = EmbeddingSymmetry(host, HostSite(0, (0, 0, 0)))
-    inversion = next(op for op in symmetry.operations
-                     if np.allclose(op.rotation, -np.eye(3)))
-    assert symmetry.map_site(HostSite(1, (1, 0, 0)), inversion) == HostSite(1, (-2, -1, -1))
+@pytest.mark.parametrize("host,center,site,expected", [
+    (Atoms("Cu2", scaled_positions=[[.25, 0, 0], [.75, 0, 0]], cell=[2, 3, 4], pbc=True),
+     (0., 0., 0.), HostSite(0, (0, 0, 0)), HostSite(1, (-1, 0, 0))),
+    (Atoms("CsCl", scaled_positions=[[0, 0, 0], [.5, .5, .5]], cell=[2, 2, 2], pbc=True),
+     HostSite(0, (0, 0, 0)), HostSite(1, (1, 0, 0)), HostSite(1, (-2, -1, -1))),
+])
+def test_inversion_maps_basis_site_and_cell_image(host, center, site, expected):
+    symmetry = EmbeddingSymmetry(host, center)
+    inversion = next(op for op in symmetry.operations if np.allclose(op.rotation, -np.eye(3)))
+    assert symmetry.map_site(site, inversion) == expected
 
 
 def test_cartesian_centre_must_be_fixed_in_real_space():
@@ -68,18 +70,6 @@ def test_cartesian_centre_must_be_fixed_in_real_space():
     assert len(symmetry.operations) == 1
     site = HostSite(0, (1, 0, 0))
     assert symmetry.equivalent_sites(site) == (site,)
-
-
-def test_displacement_rotates_and_is_not_made_periodic():
-    symmetry = EmbeddingSymmetry(cubic(), HostSite(0, (0, 0, 0)))
-    rotated = next(op for op in symmetry.operations
-                   if not np.allclose(op.rotation, np.eye(3)))
-    shift = np.array([0.04, 0.02, 0.01])
-    result = symmetry.transform_displacement(shift, rotated)
-    np.testing.assert_allclose(result, shift @ rotated.rotation)
-    assert np.isclose(np.linalg.norm(result), np.linalg.norm(shift))
-    with pytest.raises(ValueError, match="does not belong"):
-        symmetry.transform_displacement(shift, object())
 
 
 def test_2d_symmetry_only_repeats_in_plane_and_preserves_normal():
@@ -99,13 +89,11 @@ def test_2d_symmetry_only_repeats_in_plane_and_preserves_normal():
     images = symmetry.equivalent_sites(native)
     assert len(images) == 4
     assert all(s.translations(host)[4] == 2 for s in images)
-
-
-def test_2d_flat_cell_with_zero_third_lattice_vector():
-    host = Atoms("Cu", positions=[[0, 0, 0]],
-                 cell=[[2, 0, 0], [0, 2, 0], [0, 0, 0]], pbc=(True, True, False))
-    symmetry = EmbeddingSymmetry(host, HostSite(0, (0, 0)))
-    assert len(symmetry.equivalent_sites(HostSite(0, (1, 0)))) == 4
+    for height in (0, 10):
+        flat = Atoms("Cu", positions=[[0, 0, 0]], cell=[2, 2, height], pbc=(True, True, False))
+        assert len(EmbeddingSymmetry(flat, HostSite(0, (0, 0))).equivalent_sites(HostSite(0, (1, 0)))) == 4
+        region = embedding_sites_within_radius(flat, (0., 0., 0.), 2.01)
+        assert len(region) == 5 and all(len(s.cell_index) == 2 for s in region)
 
 
 def test_radius_and_coordination_shells_for_cubic_host():
@@ -119,14 +107,6 @@ def test_radius_and_coordination_shells_for_cubic_host():
     # Multiple centres are the union, not a sphere around their centroid.
     both = embedding_sites_within_radius(host, [center, HostSite(0, (2, 0, 0))], 0.01)
     assert set(both) == {center, HostSite(0, (2, 0, 0))}
-
-
-def test_2d_radius_never_enumerates_third_dimension():
-    host = Atoms("Cu", positions=[[0, 0, 0]],
-                 cell=[2, 2, 10], pbc=(True, True, False))
-    result = embedding_sites_within_radius(host, (0., 0., 0.), 2.01)
-    assert len(result) == 5
-    assert all(len(s.cell_index) == 2 for s in result)
 
 
 def test_empty_or_invalid_region_and_duplicates():

@@ -26,23 +26,6 @@ def _calculator(tmp_path, atoms, *, output_file="default.out"):
     )
 
 
-def test_save_input_without_output_has_stable_four_item_result(tmp_path, li_bulk):
-    calculator = _calculator(tmp_path, li_bulk)
-    defaults = calculator.input_parameters
-    original_potfil = defaults.CONTROL.POTFIL.result
-
-    input_parameters, input_file, potential_file, output_file = calculator.save_input(
-        output_file=False
-    )
-
-    assert input_parameters is not defaults
-    assert defaults.CONTROL.POTFIL.result == original_potfil
-    assert Path(input_file).is_file()
-    assert Path(potential_file).is_file()
-    assert output_file is None
-    assert not (tmp_path / "default.out").exists()
-
-
 @pytest.fixture
 def lightweight_serialization(monkeypatch):
     """Preserve real file setup, avoiding unrelated POT/IPD serialization."""
@@ -62,10 +45,11 @@ def lightweight_serialization(monkeypatch):
     assert sorted(calls) == ["input", "potential"]
 
 
+@pytest.mark.parametrize("configured", [False, True])
 def test_create_run_preserves_explicitly_disabled_output(
-    tmp_path, monkeypatch, li_bulk, lightweight_serialization
+    tmp_path, monkeypatch, li_bulk, lightweight_serialization, configured,
 ):
-    calculator = _calculator(tmp_path, li_bulk)
+    calculator = _calculator(tmp_path, li_bulk, output_file=False if configured else "default.out")
     captured = {}
     runner = object()
 
@@ -76,40 +60,29 @@ def test_create_run_preserves_explicitly_disabled_output(
 
     monkeypatch.setattr(PreparedCalculation, "create_run", create_run)
 
-    assert calculator.create_run(output_file=False) is runner
+    options = {} if configured else {"output_file": False}
+    assert calculator.create_run(**options) is runner
 
     assert captured["output_file"] is None
     assert not (tmp_path / "default.out").exists()
 
 
-def test_create_run_respects_calculator_level_disabled_output(
-    tmp_path, monkeypatch, li_bulk, lightweight_serialization
-):
-    calculator = _calculator(tmp_path, li_bulk, output_file=False)
-    captured = {}
-    runner = object()
-
-    def create_run(prepared, **kwargs):
-        captured["output_file"] = prepared.output_file
-        prepared.close()
-        return runner
-
-    monkeypatch.setattr(PreparedCalculation, "create_run", create_run)
-
-    assert calculator.create_run() is runner
-    assert captured["output_file"] is None
-
-
 def test_relative_input_parameter_file_is_resolved_against_work_directory(tmp_path, li_bulk):
     source = _calculator(tmp_path, li_bulk)
-    _, input_name, potential_name, _ = source.save_input(
+    defaults = source.input_parameters
+    original_potfil = defaults.CONTROL.POTFIL.result
+    parameters, input_name, potential_name, output_name = source.save_input(
         input_file="source.inp",
         potential_file="source.pot",
         output_file=False,
     )
 
-    assert Path(input_name) == tmp_path / "source.inp"
-    assert Path(potential_name) == tmp_path / "source.pot"
+    assert parameters is not defaults
+    assert defaults.CONTROL.POTFIL.result == original_potfil
+    assert Path(input_name) == tmp_path / "source.inp" and Path(input_name).is_file()
+    assert Path(potential_name) == tmp_path / "source.pot" and Path(potential_name).is_file()
+    assert output_name is None
+    assert not (tmp_path / "default.out").exists()
 
     calculator = SPRKKR(
         directory=tmp_path,
@@ -138,7 +111,8 @@ def test_save_input_rejects_temporary_work_directory(tmp_path, li_bulk):
 
 
 def test_return_files_requires_persistent_potential_path(tmp_path, li_bulk):
-    calculator = _calculator(tmp_path, li_bulk)
+    calculator = SPRKKR(atoms=li_bulk.copy(), directory=tmp_path, input_file=True,
+                        potential_file=True, empty_spheres=False, mpi=False)
 
     with pytest.raises(ValueError, match="temporary POTFIL"):
         calculator.save_input(

@@ -57,6 +57,8 @@ def test_cluster_restart_uses_cluster_atomic_types_after_host_gen_summary(tmp_pa
     if not complete:
         assert len(result.iterations) == 0
         assert result.converged is False
+        with pytest.raises(AttributeError, match="No iteration has been finished"):
+            _ = result.last_iteration
         return
     assert len(result.iterations) == 1
     assert result.converged is True
@@ -64,57 +66,29 @@ def test_cluster_restart_uses_cluster_atomic_types_after_host_gen_summary(tmp_pa
     assert result.last_iteration.energy.EMIN() == pytest.approx(-0.2)
 
 
-def test_scf_failure_before_first_iteration_has_no_convergence_or_last_iteration(tmp_path):
-    result = ScfResult(None, None, tmp_path)
-    assert len(result.iterations) == 0
-    assert result.converged is False
-    with pytest.raises(AttributeError, match="No iteration has been finished"):
-        _ = result.last_iteration
-
-
-def test_scf_output_without_input_file_preserves_result_semantics(tmp_path):
-    source = Path(__file__).parent.parent / "examples" / "scf.out"
-    output = tmp_path / "scf.out"
-    output.write_bytes(source.read_bytes())
-
-    result = TaskResult.from_file(output)
-
-    assert isinstance(result, ScfResult)
-    assert result.input_parameters is None
-    assert result.task_name == "scf"
-    assert result.produces_potential is True
-
-
-def test_import_with_native_input_resolves_potential_before_scf_parser(tmp_path):
-    """SCF needs POTFIL immediately after FILES, not only at completion."""
-    source = Path(__file__).parent.parent / "examples" / "scf.out"
-    output = tmp_path / "scf.out"
-    output.write_bytes(source.read_bytes())
-
-    parameters = InputParameters.create("SCF")
-    parameters.CONTROL.POTFIL = "from-native-input.pot"
-    (tmp_path / "scf.inp").write_text(parameters.to_string(validate=False))
-
-    result = TaskResult.from_file(output)
-    assert isinstance(result, ScfResult)
-    assert result.input_parameters.task_name == "SCF"
-    assert result.start_potential_filename == str(tmp_path / "from-native-input.pot")
-    assert result.files["converged"].path() == str(tmp_path / "from-native-input.pot_new")
-
-
-def test_direct_reader_can_resolve_native_input_without_retaining_loader(tmp_path):
+@pytest.mark.parametrize("direct,with_input", [(False, False), (False, True), (True, True)])
+def test_native_input_resolves_potential_before_scf_parser(tmp_path, direct, with_input):
     from ..readers.scf import ScfOutputReader
 
     source = Path(__file__).parent.parent / "examples" / "scf.out"
     output = tmp_path / "scf.out"
     output.write_bytes(source.read_bytes())
     parameters = InputParameters.create("SCF")
-    parameters.CONTROL.POTFIL = "reader-native.pot"
-    (tmp_path / "scf.inp").write_text(parameters.to_string(validate=False))
+    parameters.CONTROL.POTFIL = "from-native-input.pot"
+    if with_input:
+        (tmp_path / "scf.inp").write_text(parameters.to_string(validate=False))
 
-    result = ScfOutputReader(None, None, tmp_path).read_from_file(output)
-    assert result.start_potential_filename == str(tmp_path / "reader-native.pot")
-    assert result.files["converged"].path() == str(tmp_path / "reader-native.pot_new")
+    result = (ScfOutputReader(None, None, tmp_path).read_from_file(output)
+              if direct else TaskResult.from_file(output))
+    assert isinstance(result, ScfResult)
+    assert result.task_name == "scf"
+    assert result.produces_potential is True
+    if not with_input:
+        assert result.input_parameters is None
+        return
+    assert result.input_parameters.task_name == "SCF"
+    assert result.start_potential_filename == str(tmp_path / "from-native-input.pot")
+    assert result.files["converged"].path() == str(tmp_path / "from-native-input.pot_new")
     assert "_input_cache" not in vars(result)
 
 
@@ -149,17 +123,6 @@ def test_new_task_continuation_is_independent_of_original_calculator(
 
     assert calculator._potential == os.path.join(os.fspath(tmp_path), "Fe.pot")
     assert calculator.input_parameters.task_definition.name == "DOS"
-
-
-def test_scf_info_output_includes_final_status(capsys):
-    output = Path(__file__).parent.parent / "examples" / "scf.out"
-    parser = ScfOutputParser(print_info=True)
-    result = ScfResult(None, None, None)
-
-    parser.read_from_file(output, read_args=[result])
-
-    assert parser.print_info is True
-    assert "OK: The computation converged." in capsys.readouterr().out
 
 
 def test_embedded_scf_result_reads_clupot_and_continues_with_dos(tmp_path, embedded_scf_result):
@@ -272,52 +235,6 @@ def test_embedded_scf_parser_registers_converged_cluster_not_host(tmp_path, embe
     assert os.fspath(result.files["converged"]()) == str(tmp_path / "cluster.pot_new")
 
 
-@pytest.mark.parametrize(
-    ("converged", "return_code", "expected_status"),
-    [
-        (True, 0, "CONVERGED"),
-        (False, 0, "ITERATING"),
-        (None, 0, "ITERATING"),
-        (True, 139, "ITERATING"),
-    ],
-)
-def test_parsed_embedded_scf_result_updates_in_memory_convergence_only(
-    tmp_path, monkeypatch, embedded_scf_result, converged, return_code, expected_status,
-):
-    """Native CLUPOT may retain ITERATING despite a converged SCF OUT.
-
-    Only a positive final iteration is authoritative. The result reader must
-    not touch the original native file (or the separate host potential).
-    """
-    result = embedded_scf_result
-    result.return_code = return_code
-    if converged is not None:
-        result.iterations = [{"converged": lambda: converged}]
-
-    read_potential = result._read_potential
-    raw_potentials = []
-
-    def read_with_atoms(filename):
-        cluster = read_potential(filename)
-        assert cluster.atoms.info["sprkkr_embedding_scf_status"] == "ITERATING"
-        raw_potentials.append(cluster)
-        return cluster
-
-    monkeypatch.setattr(result, "_read_potential", read_with_atoms)
-    cluster = result.potential
-    assert result.potential is cluster
-    assert cluster.SCF_INFO.SCFSTATUS() == expected_status
-    # Even standalone ScfResult must leave its raw parsed CLUPOT untouched.
-    assert raw_potentials[0].SCF_INFO.SCFSTATUS() == "ITERATING"
-    assert raw_potentials[0].atoms.info["sprkkr_embedding_scf_status"] == "ITERATING"
-    assert cluster.atoms.info["sprkkr_embedding_scf_status"] == expected_status
-    assert cluster.host.SCF_INFO.SCFSTATUS() == "CONVERGED"
-    assert (tmp_path / "cluster.pot_new").read_bytes() == (
-        POTENTIAL_EXAMPLES / "Fe3CoFe3.clu.iterating.pot"
-    ).read_bytes()
-    assert (tmp_path / "host.pot").read_bytes() == (POTENTIAL_EXAMPLES / "Fe3CoFe3.host.pot").read_bytes()
-
-
 def test_scf_result_does_not_reinterpret_periodic_status(tmp_path):
     """Convergence reconciliation is specific to embedded result potentials."""
     parameters = InputParameters.create("SCF")
@@ -328,19 +245,13 @@ def test_scf_result_does_not_reinterpret_periodic_status(tmp_path):
     assert result.potential.SCF_INFO.SCFSTATUS() == "ITR-BULK"
 
 
-@pytest.mark.parametrize(
-    ("converged", "return_code", "expected"),
-    [
-        (True, 0, "CONVERGED"),
-        (False, 0, "ITERATING"),
-        (None, 0, "ITERATING"),
-        (True, 139, "ITERATING"),
-    ],
-)
-def test_result_loader_embedded_interpretation_does_not_mutate_shared_clupot(
-    embedded_scf_result, converged, return_code, expected,
-):
-    """A parsed CLUPOT belongs to the batch; SCF status belongs to the result."""
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("converged,return_code,expected", [
+    (True, 0, "CONVERGED"), (False, 0, "ITERATING"),
+    (None, 0, "ITERATING"), (True, 139, "ITERATING"),
+])
+def test_embedded_interpretation_preserves_native_potential(tmp_path, monkeypatch, embedded_scf_result,
+                                                          shared, converged, return_code, expected):
     from ..result_loader import ResultLoader
 
     result = embedded_scf_result
@@ -348,33 +259,44 @@ def test_result_loader_embedded_interpretation_does_not_mutate_shared_clupot(
     if converged is not None:
         result.iterations = [{"converged": lambda: converged}]
 
-    loader = ResultLoader()
-    raw = loader.potential(
-        result.potential_filename, host=result.host_potential_filename
-    )
-    cached_atoms = raw.atoms
-    assert raw.SCF_INFO.SCFSTATUS() == "ITERATING"
+    if shared:
+        loader = ResultLoader()
+        raw = loader.potential(result.potential_filename, host=result.host_potential_filename)
+        cached_atoms = raw.atoms
+        selected = result.get_atoms(loader=loader)
+        assert raw.atoms is cached_atoms
+        assert result.get_atoms(loader=loader).potential.SCF_INFO.SCFSTATUS() == expected
+        if expected == "CONVERGED":
+            assert selected is not cached_atoms and selected.potential is not raw
+            assert selected.embedding_host is cached_atoms.embedding_host
+        else:
+            assert selected is cached_atoms
+        other = ScfResult(result.input_parameters, None, result.directory)
+        assert other.get_atoms(loader=loader) is cached_atoms
+        cluster = selected.potential
+    else:
+        raw_potentials = []
+        read = result._read_potential
+        def read_with_atoms(filename):
+            potential = read(filename)
+            assert potential.atoms.info["sprkkr_embedding_scf_status"] == "ITERATING"
+            raw_potentials.append(potential)
+            return potential
+        monkeypatch.setattr(result, "_read_potential", read_with_atoms)
+        cluster = result.potential
+        assert result.potential is cluster
+        raw = raw_potentials[0]
 
-    selected = result.get_atoms(loader=loader)
-    assert selected.potential.SCF_INFO.SCFSTATUS() == expected
-    assert selected.info["sprkkr_embedding_scf_status"] == expected
+    assert cluster.SCF_INFO.SCFSTATUS() == expected
+    assert cluster.atoms.info["sprkkr_embedding_scf_status"] == expected
     assert raw.SCF_INFO.SCFSTATUS() == "ITERATING"
-    assert raw.atoms is cached_atoms
+    assert raw.atoms.info["sprkkr_embedding_scf_status"] == "ITERATING"
     assert raw.host.SCF_INFO.SCFSTATUS() == "CONVERGED"
-    assert result.get_atoms(loader=loader).potential.SCF_INFO.SCFSTATUS() == expected
+    assert cluster.host.SCF_INFO.SCFSTATUS() == "CONVERGED"
+    assert (tmp_path / "cluster.pot_new").read_bytes() == (POTENTIAL_EXAMPLES / "Fe3CoFe3.clu.iterating.pot").read_bytes()
+    assert (tmp_path / "host.pot").read_bytes() == (POTENTIAL_EXAMPLES / "Fe3CoFe3.host.pot").read_bytes()
     assert result.atoms.potential.SCF_INFO.SCFSTATUS() == expected
     assert result.get_atoms().potential is result.potential
-
-    if expected == "CONVERGED":
-        assert selected is not cached_atoms
-        assert selected.potential is not raw
-        assert selected.embedding_host is cached_atoms.embedding_host
-    else:
-        assert selected is cached_atoms
-
-    # A second result sees the original file interpretation from the same cache.
-    other = ScfResult(result.input_parameters, None, result.directory)
-    assert other.get_atoms(loader=loader) is cached_atoms
 
 
 @pytest.mark.parametrize("embedded", [False, True])

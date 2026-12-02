@@ -1,7 +1,5 @@
 """Finalize task output exactly once, preserving error precedence."""
 
-from types import SimpleNamespace
-
 import pytest
 
 from ..task_result import KkrOutputReader
@@ -37,12 +35,13 @@ def _reader():
     return _Reader(None, None, None)
 
 
-def test_nonzero_exit_finalizes_only_once_even_if_parser_accepts_it():
+@pytest.mark.parametrize("code", [7, None])
+def test_exit_finalizes_only_once_without_inventing_status(code):
     reader = _reader()
     result = _Result()
-    assert reader.complete_result(result, "stdout", "stderr", 7) is result
-    assert reader.parser.calls == [("stdout", "stderr", 7)]
-    assert result.completions == [("stderr", 7)]
+    assert reader.complete_result(result, "stdout", "stderr", code) is result
+    assert reader.parser.calls == [("stdout", "stderr", code)]
+    assert result.completions == [("stderr", code)]
 
 
 def test_successful_run_with_parser_exception_does_not_finalize():
@@ -74,10 +73,3 @@ def test_process_failure_preserves_error_precedence(parser_raises):
         assert exc.value is parse_error
     assert reader.parser.calls == [(None, "stderr", 2)]
     assert result.completions == []
-
-def test_unknown_status_does_not_turn_into_success():
-    reader = _reader()
-    result = _Result()
-    assert reader.complete_result(result, "stdout", "stderr", None) is result
-    assert result.completions == [("stderr", None)]
-    assert reader.parser.calls == [("stdout", "stderr", None)]

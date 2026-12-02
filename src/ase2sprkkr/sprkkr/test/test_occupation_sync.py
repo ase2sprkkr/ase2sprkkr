@@ -2,11 +2,26 @@ import numpy as np
 from ase.build import bulk
 
 from ..sprkkr_atoms import SPRKKRAtoms
+from ..sites import SiteType
 
 
 def _kind_occupancy(atoms, index=0):
     kind = int(atoms.arrays["spacegroup_kinds"][index])
     return atoms.info["occupancy"][str(kind)]
+
+
+def _assert_canonical_occupation(atoms, index=0):
+    site = atoms.sites[index]
+    kinds = atoms.arrays["spacegroup_kinds"]
+    kind = int(kinds[index])
+    expected = site.occupation.to_dict(True)
+
+    assert atoms.numbers[index] == site.occupation.primary_atomic_number
+    assert atoms.info["occupancy"][str(kind)] == expected
+
+    reconstructed = SiteType.creator(atoms)(index)
+    assert reconstructed.occupation.to_dict(True) == expected
+    assert reconstructed.occupation.primary_atomic_number == atoms.numbers[index]
 
 
 def test_occupation_mutations_keep_ase_state_synchronized():
@@ -16,27 +31,35 @@ def test_occupation_mutations_keep_ase_state_synchronized():
     site.occupation = {"Na": 0.6, "K": 0.4}
     assert atoms.symbols[0] == "Na"
     assert _kind_occupancy(atoms) == {"Na": 0.6, "K": 0.4}
+    _assert_canonical_occupation(atoms)
 
     site.occupation.set({"Na": 0.7, "K": 0.3})
     assert atoms.symbols[0] == "Na"
     assert _kind_occupancy(atoms) == {"Na": 0.7, "K": 0.3}
+    _assert_canonical_occupation(atoms)
 
     site.occupation.replace_type("Na", "Cl")
     assert atoms.symbols[0] == "Cl"
     assert _kind_occupancy(atoms) == {"Cl": 0.7, "K": 0.3}
+    _assert_canonical_occupation(atoms)
 
     site.occupation["Cl"] = 0.0
+    _assert_canonical_occupation(atoms)
+    assert _kind_occupancy(atoms) == {"Cl": 0.0, "K": 1.0}
     site.occupation.clean()
     assert atoms.symbols[0] == "K"
     assert _kind_occupancy(atoms) == {"K": 1.0}
+    _assert_canonical_occupation(atoms)
 
     site.occupation.add("Na", 0.25)
     assert atoms.symbols[0] == "K"
     assert _kind_occupancy(atoms) == {"K": 0.75, "Na": 0.25}
+    _assert_canonical_occupation(atoms)
 
     del site.occupation["K"]
     assert atoms.symbols[0] == "Na"
     assert _kind_occupancy(atoms) == {"Na": 0.25, "X": 0.75}
+    _assert_canonical_occupation(atoms)
 
 
 def test_site_type_occupation_update_is_incremental(monkeypatch):
@@ -81,6 +104,7 @@ def test_site_type_update_rebuilds_missing_kind_mapping(monkeypatch):
     assert called == [{"if_required": True}]
     assert atoms.symbols[0] == "Cl"
     assert _kind_occupancy(atoms) == {"Cl": 1.0}
+    _assert_canonical_occupation(atoms)
 
 
 def test_occupation_reader_uses_spacegroup_kind_not_atom_index():

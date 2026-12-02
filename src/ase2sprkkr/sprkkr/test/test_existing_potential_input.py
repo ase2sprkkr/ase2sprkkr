@@ -23,7 +23,7 @@ def embedded_potential_files(tmp_path):
     return host, cluster
 
 
-def test_embedded_input_loads_and_declares_both_potentials(tmp_path, embedded_potential_files):
+def test_embedded_input_loads_and_declares_both_potentials(tmp_path, embedded_potential_files, monkeypatch):
     params = InputParameters.for_task("DOS")
     params.CONTROL.CLUTYPE = "embedded"
     params.CONTROL.POTFIL = "host.pot"
@@ -45,16 +45,21 @@ def test_embedded_input_loads_and_declares_both_potentials(tmp_path, embedded_po
     assert str(tmp_path / "cluster.pot") in tuple(map(str, inputs))
     assert source.potential.atoms.embedding_host is not None
 
-    (tmp_path / "host.pot").write_text("overwritten")
+    from ase2sprkkr.potentials.cluster_potentials import EmbeddedPotential
+
+    host, cluster = embedded_potential_files
+    parse = EmbeddedPotential.from_file
+
+    def parse_and_replace_host(*args, **kwargs):
+        parsed = parse(*args, **kwargs)
+        host.write_text("host overwritten while loading cluster")
+        return parsed
+
+    monkeypatch.setattr(EmbeddedPotential, "from_file", parse_and_replace_host)
+    with pytest.raises(ValueError, match="changed while being loaded"):
+        load_existing_potential_input(params, tmp_path)
     assert not source.versions[0].is_current()
-
-
-def test_existing_input_requires_both_embedded_files(tmp_path):
-    params = InputParameters.for_task("SCF")
-    params.CONTROL.CLUTYPE = "embedded"
-    params.CONTROL.POTFIL = "host.pot"
-    params.CONTROL.POTFIL_CLU = "cluster.pot"
-    (tmp_path / "host.pot").write_text("unimportant")
+    cluster.unlink()
     with pytest.raises(ValueError, match="POTFIL_CLU"):
         existing_potential_files(params, tmp_path)
 
@@ -86,27 +91,3 @@ def test_existing_source_loading_is_not_task_applicability_validation(tmp_path, 
             input_file="unsupported.inp", empty_spheres=False,
         )
     assert not (tmp_path / "unsupported.inp").exists()
-
-
-def test_source_loading_rejects_potential_changed_during_parse(
-    tmp_path, embedded_potential_files, monkeypatch,
-):
-    """Loading must not attach structure parsed from an earlier file version."""
-    from ase2sprkkr.potentials.cluster_potentials import EmbeddedPotential
-
-    host, _cluster = embedded_potential_files
-    parameters = InputParameters.for_task("DOS")
-    parameters.CONTROL.CLUTYPE = "embedded"
-    parameters.CONTROL.POTFIL = "host.pot"
-    parameters.CONTROL.POTFIL_CLU = "cluster.pot"
-
-    parse = EmbeddedPotential.from_file
-
-    def parse_and_replace_host(*args, **kwargs):
-        parsed = parse(*args, **kwargs)
-        host.write_text("host overwritten while loading cluster")
-        return parsed
-
-    monkeypatch.setattr(EmbeddedPotential, "from_file", parse_and_replace_host)
-    with pytest.raises(ValueError, match="changed while being loaded"):
-        load_existing_potential_input(parameters, tmp_path)

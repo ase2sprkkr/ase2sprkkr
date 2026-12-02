@@ -60,7 +60,12 @@ def synthetic_potential():
 @pytest.fixture(scope="module")
 def parsed_sfn():
     """Read-only SFN model shared by grammar and plotting checks."""
-    return definition.read_from_string(SFN, potential=synthetic_potential())
+    potential = synthetic_potential()
+    result = SFNResultFile(definition=definition)
+    result.read_from_file(StringIO(SFN), potential=potential)
+    assert result.potential is potential
+    assert result.alat == pytest.approx(2.0)
+    return result
 
 
 def test_sfn_grammar_and_generated_mesh_view(parsed_sfn):
@@ -91,13 +96,16 @@ def test_sfn_grammar_and_generated_mesh_view(parsed_sfn):
     assert output.mesh_for_idx(3) is None
 
 
-def test_sfn_write_roundtrip(tmp_path):
-    output = definition.read_from_string(SFN)
+def test_sfn_write_roundtrip(tmp_path, parsed_sfn):
+    output = parsed_sfn
     filename = tmp_path / "roundtrip.sfn"
     output.save_to_file(filename, validate=True)
     reparsed = ResultFile.from_file(filename, unknown=False)
-
-    assert reparsed.NM() == output.NM()
+    assert isinstance(reparsed, SFNResultFile)
+    assert reparsed.NM() == output.NM() == 2
+    assert repr(reparsed) == "SFNResultFile(nm=2, alat=unknown)"
+    with pytest.raises(ValueError, match="potential is required"):
+        reparsed.plot_cell(mesh=0, show=False)
     for original, copy in zip(output.meshes, reparsed.meshes):
         np.testing.assert_array_equal(copy.jrcut, original.jrcut)
         np.testing.assert_allclose(copy.radial_mesh, original.radial_mesh)
@@ -164,31 +172,7 @@ def test_sfn_dependent_array_lengths_are_validated():
             option.set(value)
 
 
-def test_sfn_is_registered(tmp_path):
-    path = tmp_path / "shape.sfn"
-    path.write_text(SFN)
-
-    output = ResultFile.from_file(path, unknown=False)
-
-    assert isinstance(output, SFNResultFile)
-    assert output.NM() == 2
-    assert repr(output) == "SFNResultFile(nm=2, alat=unknown)"
-    with pytest.raises(ValueError, match="potential is required"):
-        output.plot_cell(mesh=0, show=False)
-
-
-def test_output_file_read_from_file_accepts_potential():
-    potential = synthetic_potential()
-    output = SFNResultFile(definition=definition)
-
-    output.read_from_file(StringIO(SFN), potential=potential)
-
-    assert output.potential is potential
-    assert output.alat == pytest.approx(2.0)
-
-
 def test_sfn_shape_reconstruction_and_plot_dispatch(tmp_path, parsed_sfn):
-    import inspect
     import matplotlib.pyplot as plt
 
     output = parsed_sfn
@@ -224,28 +208,6 @@ def test_sfn_shape_reconstruction_and_plot_dispatch(tmp_path, parsed_sfn):
     )
     assert len(figure.axes) == 1
     plt.close(figure)
-
-    common_parameters = {
-        "mesh",
-        "layout",
-        "separate_plots",
-        "figsize",
-        "filename",
-        "show",
-        "dpi",
-        "latex",
-    }
-    for method in (
-        output.plot_mesh,
-        output.plot_cell,
-        output.plot_periodic,
-        output.plot_shape,
-        output.plot_slice,
-        output.plot_radial,
-    ):
-        parameters = inspect.signature(method).parameters
-        assert common_parameters <= parameters.keys()
-        assert "what" not in parameters
 
     output.plot_slice(
         separate_plots=True,

@@ -106,13 +106,22 @@ def test_real_parser_multi_azimuth_slider_draws_all_four_panels(multi_azimuth_sp
 
 def test_multi_azimuth_static_slice_count(multi_azimuth_spc):
     spc = multi_azimuth_spc
-    try:
-        spc.plot(show=False, live=False, azimuths=2)
-        fig = plt.gcf()
-        assert len(_artists(fig)) == 8
-        assert not hasattr(fig, "_ase2sprkkr_controls")
-    finally:
-        plt.close("all")
+    for options, indices in (
+        ({}, [0]),
+        ({"azimuths": 2}, [0, 2]),
+        ({"azimuths": [15., 45.], "phi_range": (15., 45.)}, [0, 2]),
+    ):
+        try:
+            spc.plot(show=False, live=False, **options)
+            fig = plt.gcf()
+            panels = _artists(fig)
+            assert len(panels) == 4 * len(indices)
+            assert not hasattr(fig, "_ase2sprkkr_controls")
+            # Each selected azimuth has its own total intensity panel.
+            totals = [ax.lines[0].get_ydata() for ax in panels[::4]]
+            np.testing.assert_allclose(totals, [spc.TOTAL()[:, i, 0] for i in indices])
+        finally:
+            plt.close("all")
 
 
 

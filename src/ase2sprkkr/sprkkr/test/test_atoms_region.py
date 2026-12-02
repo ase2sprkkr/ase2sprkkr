@@ -7,8 +7,8 @@ from ..spacegroup_info import RegionSpacegroupInfo
 
 class TestAtomsRegion:
     def test_slice_setter_invalidates_cached_membership(self):
-        atoms = Atoms("HHeLi")
-        region = AtomsRegion("test", slice(0, 2), np.eye(3))
+        atoms = Atoms("HHeLi", cell=np.diag([2., 3., 4.]), pbc=[True, False, True])
+        region = AtomsRegion("test", slice(0, 2), np.diag([5., 6., 7.]), [False, True, False])
         region.set_atoms(atoms, add=False)
 
         np.testing.assert_array_equal(region.ids, [0, 1])
@@ -18,44 +18,11 @@ class TestAtomsRegion:
 
         np.testing.assert_array_equal(region.ids, [1, 2])
         assert region.set_of_ids == {1, 2}
-
-    def test_create_atoms_returns_region_atoms(self):
-        atoms = Atoms(
-            "HHeLi",
-            cell=np.diag([2.0, 3.0, 4.0]),
-            pbc=[True, False, True],
-        )
-        region = AtomsRegion(
-            "test",
-            slice(1, 3),
-            np.diag([5.0, 6.0, 7.0]),
-            [False, True, False],
-        )
-        region.set_atoms(atoms, add=False)
-
         created = region.create_atoms()
-
         assert isinstance(created, Atoms)
         assert created.get_chemical_symbols() == ["He", "Li"]
         np.testing.assert_allclose(created.cell, region.cell)
         np.testing.assert_array_equal(created.pbc, region.pbc)
-
-    def test_spacegroup_info_uses_region_api(self):
-        expected = object()
-
-        class SpacegroupInfo:
-            def info_for_region(inner_self, region):
-                inner_self.region = region
-                return expected
-
-        class Parent:
-            spacegroup_info = SpacegroupInfo()
-
-        region = AtomsRegion("test", slice(None), np.eye(3))
-        region.atoms = Parent()
-
-        assert region.spacegroup_info is expected
-        assert region.atoms.spacegroup_info.region is region
 
     def test_region_spacegroup_dataset_recomputes_through_parent(self):
         expected = object()
@@ -66,6 +33,7 @@ class TestAtomsRegion:
                 inner_self.calls = 0
 
             def info_for_region(inner_self, region):
+                inner_self.region = region
                 if inner_self.region_info is None:
                     inner_self.region_info = RegionSpacegroupInfo(inner_self, region)
                 return inner_self.region_info
@@ -82,6 +50,8 @@ class TestAtomsRegion:
         region.atoms = Parent()
 
         assert region.spacegroup_info.dataset is expected
+        assert region.spacegroup_info is region.atoms.spacegroup_info.region_info
+        assert region.atoms.spacegroup_info.region is region
         assert region.atoms.spacegroup_info.calls == 1
 
     def test_copy_for_atoms_preserves_incomplete_cell_and_pbc(self):

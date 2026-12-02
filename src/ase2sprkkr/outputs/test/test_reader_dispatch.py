@@ -18,20 +18,6 @@ def _reader_package(tmp_path, monkeypatch, name, modules):
     return importlib.import_module(name)
 
 
-def test_missing_task_reader_uses_default_reader():
-    assert (
-        reader_registry.class_for_task_name("definitely_missing_reader")
-        is DefaultOutputReader
-    )
-
-
-def test_reader_registry_loads_expected_reader_class():
-    reader = reader_registry["SCF"]
-
-    assert reader.__name__ == "ScfOutputReader"
-    assert reader.__module__ == "ase2sprkkr.outputs.readers.scf"
-
-
 def test_reader_registry_detection_stays_lazy_until_class_lookup(
     tmp_path, monkeypatch,
 ):
@@ -64,52 +50,26 @@ def test_reader_registry_detection_stays_lazy_until_class_lookup(
     assert reader.__name__ == "AlphaOutputReader"
 
 
-def test_legacy_output_detection_is_owned_by_reader(tmp_path, monkeypatch):
+@pytest.mark.parametrize("match_result", ["True", "OutputMatch.MAYBE"])
+def test_ambiguous_legacy_output_detection_is_rejected(tmp_path, monkeypatch, match_result):
     package = _reader_package(
         tmp_path,
         monkeypatch,
-        "_ase2sprkkr_reader_registry_detect_legacy",
-        {
-            "alpha": (
-                "from ase2sprkkr.outputs.task_result import KkrOutputReader\n"
-                "class AlphaOutputReader(KkrOutputReader):\n"
-                "    @classmethod\n"
-                "    def matches_output(cls, output):\n"
-                "        return b'legacy alpha' in output\n"
-            ),
-            "beta": (
-                "from ase2sprkkr.outputs.task_result import KkrOutputReader\n"
-                "class BetaOutputReader(KkrOutputReader):\n"
-                "    pass\n"
-            ),
-        },
-    )
-    registry = OutputReaderRegistry(package)
-    output = tmp_path / "legacy.out"
-    output.write_bytes(b" TASK = NONE\nlegacy alpha\n")
-
-    assert registry.detect(output) == "ALPHA"
-
-
-def test_ambiguous_legacy_output_detection_is_rejected(tmp_path, monkeypatch):
-    package = _reader_package(
-        tmp_path,
-        monkeypatch,
-        "_ase2sprkkr_reader_registry_detect_ambiguous",
+        "_ase2sprkkr_reader_registry_detect_ambiguous_" + ("strong" if match_result == "True" else "weak"),
         {
             name: (
-                "from ase2sprkkr.outputs.task_result import KkrOutputReader\n"
+                "from ase2sprkkr.outputs.task_result import KkrOutputReader, OutputMatch\n"
                 f"class {name.title()}OutputReader(KkrOutputReader):\n"
                 "    @classmethod\n"
                 "    def matches_output(cls, output):\n"
-                "        return True\n"
+                f"        return {match_result}\n"
             )
             for name in ("alpha", "beta")
         },
     )
     registry = OutputReaderRegistry(package)
     output = tmp_path / "ambiguous.out"
-    output.write_bytes(b"legacy output\n")
+    output.write_bytes(b"legacy output\n" if match_result == "True" else b"TASK = NONE\n")
 
     with pytest.raises(RegistryDefinitionError, match="multiple task-specific readers"):
         registry.detect(output)
@@ -138,6 +98,9 @@ def test_possible_legacy_match_yields_to_definite_match(tmp_path, monkeypatch):
     registry = OutputReaderRegistry(package)
 
     output = tmp_path / "legacy.out"
+    output.write_bytes(b"TASK = NONE\nstrong\n")
+    assert registry.detect(output) == "BETA"
+
     output.write_bytes(b"TASK = NONE\nweak\n")
     assert registry.detect(output) == "ALPHA"
 
@@ -146,28 +109,6 @@ def test_possible_legacy_match_yields_to_definite_match(tmp_path, monkeypatch):
 
     output.write_bytes(b"TASK = BETA\nweak\n")
     assert registry.detect(output) == "BETA"
-
-
-def test_ambiguous_possible_legacy_matches_are_rejected(tmp_path, monkeypatch):
-    package = _reader_package(
-        tmp_path, monkeypatch, "_ase2sprkkr_reader_weak_ambiguity",
-        {
-            name: (
-                "from ase2sprkkr.outputs.task_result import KkrOutputReader, OutputMatch\n"
-                f"class {name.title()}OutputReader(KkrOutputReader):\n"
-                "    @classmethod\n"
-                "    def matches_output(cls, output):\n"
-                "        return OutputMatch.MAYBE\n"
-            )
-            for name in ("alpha", "beta")
-        },
-    )
-    registry = OutputReaderRegistry(package)
-    output = tmp_path / "legacy.out"
-    output.write_bytes(b"TASK = NONE\n")
-
-    with pytest.raises(RegistryDefinitionError, match="multiple task-specific readers"):
-        registry.detect(output)
 
 
 def test_tentative_dos_can_be_overridden_by_matching_native_inp(tmp_path):
@@ -182,6 +123,8 @@ def test_tentative_dos_can_be_overridden_by_matching_native_inp(tmp_path):
         b" DOS : Fe2_SPLEED_SPLEED.dos\n\n"
     )
 
+    assert reader_registry.detect(output) == "SPLEED"
+    output.write_bytes(b"TASK = NONE\nunrecognized legacy output\n")
     assert reader_registry.detect(output) == "SPLEED"
 
     # A definite native fingerprint wins even if the paired INP disagrees.
@@ -218,16 +161,6 @@ def test_only_explicitly_task_marked_matching_input_is_considered(tmp_path):
     assert reader_registry.detect(output) == "DOS"
 
 
-def test_task_from_paired_input_when_stdout_has_no_fingerprint(tmp_path):
-    from ase2sprkkr import InputParameters
-
-    output = tmp_path / "spectroscopy.out"
-    inp = tmp_path / "spectroscopy.inp"
-    inp.write_text(InputParameters.create("SPLEED").to_string(validate=False))
-    output.write_bytes(b"TASK = NONE\nunrecognized legacy output\n")
-    assert reader_registry.detect(output) == "SPLEED"
-
-
 def test_builtin_legacy_output_fingerprints(tmp_path):
     jxc = tmp_path / "jxc.out"
     jxc.write_bytes(
@@ -248,10 +181,16 @@ def test_builtin_legacy_output_fingerprints(tmp_path):
         b"********************\nSpin polarised LEED\n********************\n"
     )
     assert reader_registry.detect(spleed) == "SPLEED"
+    from ..readers.spleed import SpleedOutputReader, SpleedOutputParser
+    reader = reader_registry.class_for_task_name("SPLEED")
+    assert reader is SpleedOutputReader and reader.parser_class is SpleedOutputParser
+    assert reader.matches_output(spleed.read_bytes()) is True
+    assert reader.matches_output(b" * KKRSPEC VERSION 9.7 *\nTASK = NONE\n") is False
 
     unrelated = tmp_path / "unrelated.out"
     unrelated.write_bytes(b"DOS: not part of a FILES section\n")
     assert reader_registry.detect(unrelated) is None
+    assert reader_registry.class_for_task_name("definitely_missing_reader") is DefaultOutputReader
 
 
 @pytest.mark.parametrize(
@@ -268,28 +207,15 @@ def test_reader_registry_rejects_invalid_module_exports(
         tmp_path,
         monkeypatch,
         f"_ase2sprkkr_reader_registry_invalid_{case}",
-        {"broken": module_source},
+        {"broken": module_source, "missing_dependency": "import _ase2sprkkr_missing_reader_dependency\n"},
     )
     registry = OutputReaderRegistry(package)
 
     with pytest.raises(RegistryDefinitionError, match=diagnostic):
         registry.class_for_task_name("BROKEN")
-
-
-def test_reader_dependency_errors_remain_visible(tmp_path, monkeypatch):
-    missing_dependency = "_ase2sprkkr_missing_reader_dependency"
-    package = _reader_package(
-        tmp_path,
-        monkeypatch,
-        "_ase2sprkkr_reader_registry_dependency",
-        {"broken": f"import {missing_dependency}\n"},
-    )
-    registry = OutputReaderRegistry(package)
-
-    with pytest.raises(ModuleNotFoundError) as exc_info:
-        registry.class_for_task_name("BROKEN")
-
-    assert exc_info.value.name == missing_dependency
+    with pytest.raises(ModuleNotFoundError) as caught:
+        registry.class_for_task_name("MISSING_DEPENDENCY")
+    assert caught.value.name == "_ase2sprkkr_missing_reader_dependency"
 
 
 @pytest.mark.parametrize("task", ("PLOT2DPOT", "PLOT2DRHO", "PLOTSFN", "SCF"))

@@ -2,6 +2,7 @@
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 
 from ase2sprkkr.result_files import GraceFile, read_agr
@@ -20,6 +21,11 @@ def test_real_xas_plot_preserves_panels(tmp_path, filename):
     source = Path(__file__).with_name(filename)
     output = tmp_path / (source.stem + ".png")
     document = read_agr(source)
+    assert set(document.datasets) == {"G0.S0", "G1.S0"}
+    assert "Cu" in document.graphs[1].title
+    for values in document.data.values():
+        assert values.ndim == 2 and values.shape[1] == 2
+        assert len(values) > 10 and np.isfinite(values).all()
     fig = document.plot(filename=output, dpi=75)
     try:
         assert output.stat().st_size > 0
@@ -50,9 +56,12 @@ def test_real_xas_plot_preserves_panels(tmp_path, filename):
 ])
 def test_dataset_plot_types(kind, values):
     document = GraceFile.from_string(f"@target G0.S0\n@type {kind}\n{values}\n&\n")
+    dataset = document.datasets["G0.S0"]
+    assert dataset.type == kind and dataset.data.shape == (1, len(values.split()))
+    np.testing.assert_allclose(dataset.data[0], list(map(float, values.split())))
     fig, ax = plt.subplots()
     try:
-        assert document.graphs[0].datasets[0].plot(ax) is not None
+        assert dataset.plot(ax) is not None
     finally:
         plt.close(fig)
 

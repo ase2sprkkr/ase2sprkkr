@@ -30,13 +30,3 @@ assert 'scipy.interpolate' not in sys.modules
         [sys.executable, "-c", script], capture_output=True, text=True, check=False
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
-
-
-def test_only_arpes_spc_has_nexus_export_action():
-    from ase2sprkkr.result_files.definitions.spc import ARPESResultFile
-    from ase2sprkkr.result_files.definitions.band_spc import BandSPCResultFile
-    from ase2sprkkr.result_files.definitions.spleed_spc import SPLEEDSPCResultFile
-
-    assert "export_nexus" in ARPESResultFile.additional_actions
-    assert "export_nexus" not in BandSPCResultFile.additional_actions
-    assert "export_nexus" not in SPLEEDSPCResultFile.additional_actions

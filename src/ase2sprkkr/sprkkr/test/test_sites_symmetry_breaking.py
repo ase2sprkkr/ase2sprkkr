@@ -10,6 +10,8 @@ only affect the individual site — the other sites keep the original
 shared SiteType.
 """
 
+from operator import delitem, setitem
+
 import numpy as np
 import pytest
 
@@ -17,6 +19,7 @@ from ..moments import Moments
 from ..radial import RadialPotential
 from ..radial_meshes import ExponentialMesh
 from ..sprkkr_atoms import SPRKKRAtoms
+from ..reference_systems import ReferenceSystem
 
 
 @pytest.fixture(scope="module")
@@ -51,200 +54,75 @@ def test_remesh_rejects_shared_site_then_changes_only_detached_site(shared_sites
     assert site1.site_type.mesh is original
 
 
-class TestSymmetryCheckOccupation:
-    def test_setter_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        assert site0.occupation.primary_symbol == "Na"
-        assert site0.occupation["Na"] == pytest.approx(1.0)
-        assert len(site0.occupation) == 1
-        assert len(list(site0.occupation)) == 1
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.occupation = {"Fe": 1.0}
-        site0.break_symmetry()
-        site0.occupation = {"Fe": 1.0}
-        assert site0.occupation.primary_symbol == "Fe"
-        assert site1.occupation.primary_symbol == "Na"
+@pytest.mark.parametrize("operation,initial,expected", [
+    (lambda s: setattr(s, "occupation", {"Fe": 1.0}), {"Na": 1.0}, {"Fe": 1.0}),
+    (lambda s: setitem(s.occupation, "Na", .7), {"Na": .6, "Fe": .4}, {"Na": .7, "Fe": .3}),
+    (lambda s: s.occupation.add("Fe", .3), {"Na": 1.0}, {"Na": .7, "Fe": .3}),
+    (lambda s: s.occupation.set({"Fe": .6, "Ni": .4}), {"Na": 1.0}, {"Fe": .6, "Ni": .4}),
+    (lambda s: delitem(s.occupation, "Fe"), {"Na": .6, "Fe": .4}, {"Na": 1.0}),
+    (lambda s: s.occupation.clean(), {"Na": 1.0, "Fe": 0.0}, {"Na": 1.0}),
+    (lambda s: s.occupation.replace_type("Na", "Fe"), {"Na": 1.0}, {"Fe": 1.0}),
+], ids=["setter", "setitem", "add", "set", "delete", "clean", "replace"])
+def test_occupation_mutation_requires_detachment(shared_sites, operation, initial, expected):
+    _, site0, site1 = shared_sites
+    site0.break_symmetry()
+    site0.occupation.set(initial)
+    site1.site_type = site0.site_type
 
-    def test_setitem_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.occupation["Na"] = 0.5
-        site0.break_symmetry()
-        site0.occupation.add("Fe", 0.4)
-        site0.occupation["Na"] = 0.7
-        assert site0.occupation["Na"] + site0.occupation["Fe"] == pytest.approx(1.0)
-        assert site1.occupation["Na"] == pytest.approx(1.0)
+    def occupation(site):
+        assert len(list(site.occupation)) == len(site.occupation)
+        return site.occupation.as_dict
 
-    def test_add_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.occupation.add("Fe", 0.3)
-        site0.break_symmetry()
-        site0.occupation.add("Fe", 0.3)
-        assert len(site0.occupation) == 2
-        assert len(site1.occupation) == 1
-
-    def test_set_method_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.occupation.set({"Fe": 0.6, "Ni": 0.4})
-        site0.break_symmetry()
-        site0.occupation.set({"Fe": 0.6, "Ni": 0.4})
-        assert site0.occupation.primary_symbol == "Fe"
-        assert site1.occupation.primary_symbol == "Na"
-
-    def test_delitem_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        site0.break_symmetry()
-        site0.occupation.set({"Na": 0.6, "Fe": 0.4})
-        site1.site_type = site0.site_type
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            del site0.occupation["Fe"]
-        site0.break_symmetry()
-        del site0.occupation["Fe"]
-
-        with pytest.raises(KeyError):
-            _ = site0.occupation["Fe"]
-        assert len(site1.occupation) == 2
-
-    def test_clean_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        site0.break_symmetry()
-        site0.occupation.set({"Na": 1.0, "Fe": 0.0})
-        site1.site_type = site0.site_type
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.occupation.clean()
-        site0.break_symmetry()
-        site0.occupation.clean()
-        assert len(site0.occupation) == 1
-        assert len(site1.occupation) == 2
-
-    def test_replace_type_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.occupation.replace_type("Na", "Fe")
-        site0.break_symmetry()
-        site0.occupation.replace_type("Na", "Fe")
-        assert site0.occupation.primary_symbol == "Fe"
-        assert site1.occupation.primary_symbol == "Na"
+    assert occupation(site0) == pytest.approx(initial)
+    with pytest.raises(RuntimeError, match="break_symmetry"):
+        operation(site0)
+    assert occupation(site0) == occupation(site1) == pytest.approx(initial)
+    site0.break_symmetry()
+    operation(site0)
+    assert occupation(site0) == pytest.approx(expected)
+    assert occupation(site1) == pytest.approx(initial)
 
 
-class TestSymmetryCheckPotential:
-    @staticmethod
-    def _pot(mesh, factor=1.0):
-        value = np.zeros((2, len(mesh.coors)))
-        value[0] = mesh.coors * factor
-        value[1] = mesh.coors * factor * 0.5
-        return RadialPotential(value, mesh, 11)
-
-    def test_setter_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        mesh = ExponentialMesh(1.0, 0.005, None, None, 200, None)
-        potential1 = self._pot(mesh, 1.0)
-        potential2 = self._pot(mesh, 2.0)
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.potential = self._pot(mesh)
-        site0.break_symmetry()
-        site0.potential = potential1
-        site1.site_type = site0.site_type
-        site0.break_symmetry()
-        site0.potential = potential2
-
-        assert site0.potential(1.0)[0] == pytest.approx(2.0)
-        assert site1.potential(1.0)[0] == pytest.approx(1.0)
-
-    def test_inplace_mutation_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        mesh = ExponentialMesh(1.0, 0.005, None, None, 200, None)
-        site0.break_symmetry()
-        site0.potential = self._pot(mesh, 1.0)
-        site1.site_type = site0.site_type
-        assert site0.potential is not None
-        assert site0.potential.mesh is not None
-        original_bt = site0.potential.bt.copy()
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.potential.bt = original_bt * 2
-        site0.break_symmetry()
-        site0.potential.bt = original_bt * 2
-        np.testing.assert_allclose(site0.potential.bt, original_bt * 2)
-        np.testing.assert_allclose(site1.potential.bt, original_bt)
+def _potential(mesh, factor):
+    return RadialPotential(np.array([mesh.coors, mesh.coors * .5]) * factor, mesh, 11)
 
 
-class TestSymmetryCheckMesh:
-    def test_setter_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        original_mesh = site0.site_type.mesh
-        assert site0.mesh.r1 == original_mesh.r1
-        assert site0.mesh.dx == original_mesh.dx
-        new_mesh = ExponentialMesh(0.5, 0.005, None, None, 200, None)
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.mesh = new_mesh
-        site0.break_symmetry()
-        site0.mesh = new_mesh
-        assert site0.mesh._get_target() is new_mesh
-        assert site1.site_type.mesh is original_mesh
+@pytest.mark.parametrize("attribute,field,initial,replacement", [
+    ("mesh", "r1", lambda: ExponentialMesh(1.0, .005, None, None, 200, None),
+     lambda: ExponentialMesh(.5, .005, None, None, 200, None)),
+    ("potential", "bt", lambda: _potential(ExponentialMesh(1., .005, None, None, 200, None), 1.),
+     lambda: _potential(ExponentialMesh(1., .005, None, None, 200, None), 2.)),
+    ("moments", "smt", lambda: Moments(1., 2., 3., 4., 5.),
+     lambda: Moments(9., 9., 9., 9., 9.)),
+    ("reference_system", "vref", lambda: ReferenceSystem(0., 0.),
+     lambda: ReferenceSystem(1., 0.)),
+], ids=["mesh", "potential", "moments", "reference"])
+@pytest.mark.parametrize("inplace", [False, True])
+def test_site_property_mutation_requires_detachment(shared_sites, attribute, field, initial, replacement, inplace):
+    _, site0, site1 = shared_sites
+    site0.break_symmetry()
+    if attribute == "potential":
+        site0.mesh = ExponentialMesh(1., .005, None, None, 200, None)
+        old_value, new = _potential(site0.site_type.mesh, 1.), _potential(site0.site_type.mesh, 2.)
+    else:
+        old_value, new = initial(), replacement()
+    setattr(site0, attribute, old_value)
+    site1.site_type = site0.site_type
+    before = np.array(getattr(getattr(site0, attribute), field), copy=True)
+    expected = getattr(new, field)
 
-    def test_inplace_mutation_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        original_r1 = site0.site_type.mesh.r1
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.mesh.r1 = original_r1 * 2
-        site0.break_symmetry()
-        site0.mesh.r1 = original_r1 * 2
-        assert site0.mesh.r1 == pytest.approx(original_r1 * 2)
-        assert site1.site_type.mesh.r1 == pytest.approx(original_r1)
+    def mutate():
+        if inplace:
+            setattr(getattr(site0, attribute), field, expected)
+        else:
+            setattr(site0, attribute, new)
 
-
-class TestSymmetryCheckMoments:
-    @staticmethod
-    def _setup_with_moments(shared_sites):
-        atoms, site0, site1 = shared_sites
-        site0.break_symmetry()
-        site0.moments = Moments(1.0, 2.0, 3.0, 4.0, 5.0)
-        site1.site_type = site0.site_type
-        return atoms, site0, site1
-
-    def test_setter_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = self._setup_with_moments(shared_sites)
-        assert site0.moments.smt == pytest.approx(3.0)
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.moments = Moments(9.0, 9.0, 9.0, 9.0, 9.0)
-        site0.break_symmetry()
-        site0.moments = Moments(9.0, 9.0, 9.0, 9.0, 9.0)
-        assert site0.moments.smt == pytest.approx(9.0)
-        assert site1.moments.smt == pytest.approx(3.0)
-
-    def test_inplace_mutation_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = self._setup_with_moments(shared_sites)
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.moments.smt = 99.0
-        site0.break_symmetry()
-        site0.moments.smt = 99.0
-        assert site0.moments.smt == pytest.approx(99.0)
-        assert site1.moments.smt == pytest.approx(3.0)
-
-
-class TestSymmetryCheckReferenceSystem:
-    def test_setter_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        from ..reference_systems import ReferenceSystem
-
-        _, site0, site1 = shared_sites
-        original_vref = site0.site_type.reference_system.vref
-        assert site0.reference_system.vref == pytest.approx(original_vref)
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.reference_system = ReferenceSystem(original_vref + 1.0, 0.0)
-        site0.break_symmetry()
-        site0.reference_system = ReferenceSystem(original_vref + 1.0, 0.0)
-        assert site0.reference_system.vref == pytest.approx(original_vref + 1.0)
-        assert site1.site_type.reference_system.vref == pytest.approx(original_vref)
-
-    def test_inplace_mutation_rejects_shared_then_works_after_break_symmetry(self, shared_sites):
-        _, site0, site1 = shared_sites
-        original_vref = site0.site_type.reference_system.vref
-        with pytest.raises(RuntimeError, match="break_symmetry"):
-            site0.reference_system.vref = original_vref + 5.0
-        site0.break_symmetry()
-        site0.reference_system.vref = original_vref + 5.0
-        assert site0.reference_system.vref == pytest.approx(original_vref + 5.0)
-        assert site1.site_type.reference_system.vref == pytest.approx(original_vref)
-
+    with pytest.raises(RuntimeError, match="break_symmetry"):
+        mutate()
+    np.testing.assert_array_equal(getattr(getattr(site0, attribute), field), before)
+    site0.break_symmetry()
+    mutate()
+    np.testing.assert_allclose(getattr(getattr(site0, attribute), field), expected)
+    np.testing.assert_array_equal(getattr(getattr(site1, attribute), field), before)
+    if not inplace and attribute == "mesh":
+        assert site0.site_type.mesh is new

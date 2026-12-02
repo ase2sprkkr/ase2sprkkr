@@ -9,13 +9,19 @@ def test_native_spc_definitions_are_distinct():
     assert names["spc"].extension == "spc"
     assert "spleed_intensity" not in names
     assert "out" not in result_file_definition_registry.by_extension()
-    assert len(result_file_definition_registry.by_extension()["spc"]) == 3
+    grouped = result_file_definition_registry.by_extension()["spc"]
+    assert len(grouped) == 3
+    assert all(any(item is names[key] for item in grouped) for key in ("spc", "band_spc", "spleed_spc"))
+    assert names["dat"] is names["jxc"]
+    for key in ("spc", "band_spc", "spleed_spc"):
+        assert ("export_nexus" in names[key].result_class.additional_actions) == (key == "spc")
 
 def test_band_and_spleed_results_register_typed_spectra(tmp_path):
     from ase2sprkkr.outputs.readers.spec import SpecResult
     (tmp_path / "Fe_data.spc").write_text("dummy")
     for task, kind in (("BAND", "band_spc"), ("SPLEED", "spleed_spc")):
         result = SpecResult(None, None, tmp_path, output_file="Fe_SPEC.out", task_name=task)
+        assert result.spc_filenames == (str(tmp_path / "Fe_data.spc"),)
         assert result.output_values["SPC"].file_type == kind
 
 
@@ -70,40 +76,11 @@ def test_band_plot_uses_one_scatter_plot_and_correct_k_axis(monkeypatch):
         assert "E" in axes.labels[1][1]
         assert options["filename"] == "band.png"
         assert options["show"] is False
-
-
-def test_band_plot_can_skip_fermi_line(monkeypatch):
-    from contextlib import contextmanager
-    from types import SimpleNamespace
-    import numpy as np
-    from ase2sprkkr.result_files.definitions import band_spc
-
-    class FakeAxis:
-        def __init__(self):
-            self.lines = []
-            self.points = []
-        def scatter(self, x, y, **kwargs):
-            self.points.append((x, y, kwargs))
-        def axhline(self, *args, **kwargs):
-            self.lines.append(args)
-        def set_xlabel(self, label):
-            pass
-        def set_ylabel(self, label):
-            pass
-
-    axis = FakeAxis()
-    @contextmanager
-    def fake_single_plot(**kwargs):
-        yield axis, {}
-    monkeypatch.setattr(band_spc, "single_plot", fake_single_plot)
-    fake = SimpleNamespace(
-        NT=lambda: 1,
-        RAW_DATA=lambda: np.array([[0.0, 0.0, 0.0, 0.0]]),
-    )
-    band_spc.BandSPCResultFile.plot(fake, axis=axis, show_fermi=False, s=3)
-    assert len(axis.points) == 1
-    assert axis.points[0][2]["s"] == 3
-    assert axis.lines == []
+        axes.points.clear()
+        axes.lines.clear()
+        band_spc.BandSPCResultFile.plot(fake, axis=axes, show_fermi=False, s=3)
+        assert len(axes.points) == 1 and axes.points[0][2]["s"] == 3
+        assert axes.lines == []
 
 
 def test_spc_one_row_retains_two_dimensions():
@@ -112,16 +89,6 @@ def test_spc_one_row_retains_two_dimensions():
     f = d.read_from_dict({"RAW_DATA": np.array([[11., 45., .2, .1, .1, .2, .3]])})
     assert f.RAW_DATA().shape == (1, 7)
     assert f.ENERGY()[0] == 11.
-
-def test_spc_discovery_without_existing_spec_log(tmp_path):
-    from ase2sprkkr.outputs.readers.spec import SpecResult
-    spc = tmp_path / "Fe_data.spc"
-    spc.write_text("placeholder")
-    result = SpecResult(
-        None, None, tmp_path, output_file="Fe_SPEC.out", task_name="SPLEED"
-    )
-    assert result.spc_filenames == (str(spc),)
-    assert result.output_values["SPC"].file_type == "spleed_spc"
 
 def test_band_four_columns_and_complex_components():
     import numpy as np

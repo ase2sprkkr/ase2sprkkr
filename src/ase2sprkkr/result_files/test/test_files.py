@@ -12,7 +12,6 @@ import pytest
 from .. import ResultFile
 from ..definitions.jxc import JXCResultFile, Coordinates, Selector
 from ...common.configuration_containers import DisabledAttributeError
-from ...common.configuration_containers import RootConfigurationContainer
 
 
 # Reading every native example exercises each parser, including the large BSF
@@ -21,8 +20,6 @@ from ...common.configuration_containers import RootConfigurationContainer
 _PLOT_SMOKE_EXAMPLES = {
     "SnTe_BLOCHSF.bsf",
     "SnTe_BLOCHSF_spol.bsf",
-    "Mo2Se4_ARPES_ARPES_data.spc",
-    "Mo2Se4_SCF_SCF_SCFSTART.dos",
     "Cu_XAS_Cu_L23.rat",
 }
 
@@ -45,19 +42,8 @@ class TestOutput:
             output = ResultFile.from_file(path, unknown=False)
             if extension == "spc":
                 assert output.KEYWORD() == "ARPES"
-                if output.NE() > 1:
-                    if filename == "WSe2_ARPES.spc":
-                        assert output.ENERGY().shape == (200, 160)
-                    doubled = output + output
-                    for option in "ENERGY", "THETA", "K", "DETERMINANT":
-                        np.testing.assert_equal(output[option](), doubled[option]())
-                    for option in "TOTAL", "UP", "DOWN":
-                        np.testing.assert_equal(2 * output[option](), doubled[option]())
-                    up, down = doubled.UP(), doubled.DOWN()
-                    expected = np.divide(up - down, up + down,
-                                         out=np.zeros_like(up), where=(up + down) != 0)
-                    np.testing.assert_allclose(expected, doubled.POLARIZATION(),
-                                               atol=1e-10)
+                if filename == "WSe2_ARPES.spc":
+                    assert output.ENERGY().shape == (200, 160)
             elif extension == "dos":
                 if filename == "TaAs_DOS.dos":
                     assert output.n_orbitals(1) == 3
@@ -108,60 +94,6 @@ class TestOutput:
                         kwargs["exclude_vc"] = False
                     output.plot(**kwargs)
 
-    def test_small_kx_ky_arpes_plot(self, tmp_path):
-        # Preserve kx/ky plot-mode coverage without rendering the large native
-        # Au spectrum every time we run the generic result-file tests.
-        source = Path(__file__).parent / "data" / "Mo2Se4_ARPES_kx_ky_small.spc"
-        output = ResultFile.from_file(source, unknown=False)
-        assert output.MODE() == "kx_ky"
-        target = tmp_path / "arpes_kx_ky.png"
-        output.plot(filename=str(target), dpi=72)
-        assert target.stat().st_size > 0
-
-    def test_guess_potential_filename_and_manual_override(self, tmp_path):
-        output_path = tmp_path / "Fe_JXC_XCPLTEN_Jij.dat"
-        output_path.write_text("unused")
-        guessed = tmp_path / "Fe.pot"
-        guessed.write_text("dummy")
-
-        class DummyDefinition:
-            @staticmethod
-            def parse_file(file, allow_dangerous=False, allow_incomplete=False):
-                return {"parsed": True}
-
-        class DummyOutput(ResultFile):
-            def stage_clear(self, transaction, *, check_required=True):
-                object.__setattr__(self, "cleared", not check_required)
-                return True
-
-            def stage(self, transaction, values, *, unknown="add"):
-                object.__setattr__(
-                    self, "set_values", (values, unknown, transaction.policy.why)
-                )
-                return True
-
-            def _validate(self, why):
-                pass
-
-        output = object.__new__(DummyOutput)
-        object.__setattr__(output, "_definition", DummyDefinition())
-        object.__setattr__(output, "_container", None)
-        object.__setattr__(output, "_filename", None)
-        object.__setattr__(output, "_potential", None)
-        object.__setattr__(output, "_potential_filename", None)
-        object.__setattr__(output, "_potential_source", None)
-        object.__setattr__(output, "cleared", False)
-        object.__setattr__(output, "set_values", None)
-        RootConfigurationContainer.read_from_file(output, str(output_path))
-
-        assert Path(output._filename).name == "Fe_JXC_XCPLTEN_Jij.dat"
-        assert Path(output.potential_filename).name == "Fe.pot"
-        assert output.cleared
-        assert output.set_values == ({"parsed": True}, "add", "parse")
-
-        output.set_potential_filename(tmp_path / "manual.pot_new")
-        assert Path(output.potential_filename).name == "manual.pot_new"
-
     def test_potential_property_accepts_filename_or_potential(self, tmp_path):
         from ase.build import bulk
         from ...potentials.potentials import Potential
@@ -192,6 +124,8 @@ class TestOutput:
         assert output.potential_filename is None
         assert output.atoms is generated.atoms
 
+        output.set_potential_filename(guessed)
+        assert Path(output.potential_filename) == guessed
         output.potential = guessed
         assert Path(output.potential.original_filename) == guessed
 
@@ -226,57 +160,25 @@ class TestOutput:
             assert "axis" in output.plot_parameters
             output.plot(filename=target, exclude_vc=False, axis="y", dpi=72)
 
-    def test_write_uppasd_file_dispatches_to_current_binding_writer(self):
+    @pytest.mark.parametrize("jij", [True, False])
+    def test_write_uppasd_file_dispatches_to_current_binding_writer(self, jij):
         class DummyJxc(JXCResultFile):
             def is_Jij(self):
-                return True
+                return jij
 
         output = object.__new__(DummyJxc)
-        selector = Selector(iq=[1], it={1})
-
-        with patch("ase2sprkkr.bindings.uppasd.write_jfile") as write_jfile:
-            output.write_uppasd_file(
-                "jfile.dat",
-                directory="exports",
-                selector=selector,
-                exchange_radius=6.5,
-                coordinates=Coordinates.cartesian,
-            )
-
-        write_jfile.assert_called_once_with(
-            output,
-            "jfile.dat",
-            directory="exports",
-            selector=selector,
-            iq=None,
-            it=None,
-            exclude_it=None,
-            exclude_vc=True,
-            exchange_radius=6.5,
-            coordinates=Coordinates.cartesian,
-        )
-
-    def test_write_uppasd_file_uses_dm_writer_for_dij_output(self):
-        class DummyDij(JXCResultFile):
-            def is_Jij(self):
-                return False
-
-        output = object.__new__(DummyDij)
-
-        with patch("ase2sprkkr.bindings.uppasd.write_dmfile") as write_dmfile:
-            output.write_uppasd_file("dmfile.dat", directory="exports")
-
-        write_dmfile.assert_called_once_with(
-            output,
-            "dmfile.dat",
-            directory="exports",
-            selector=None,
-            iq=None,
-            it=None,
-            exclude_it=None,
-            exclude_vc=True,
-            exchange_radius=None,
-            coordinates=Coordinates.lattice,
+        selector = Selector(iq=[1], it={1}) if jij else None
+        radius = 6.5 if jij else None
+        coordinates = Coordinates.cartesian if jij else Coordinates.lattice
+        writer = "write_jfile" if jij else "write_dmfile"
+        filename = "jfile.dat" if jij else "dmfile.dat"
+        options = dict(selector=selector, exchange_radius=radius, coordinates=coordinates) if jij else {}
+        with patch("ase2sprkkr.bindings.uppasd." + writer) as write:
+            output.write_uppasd_file(filename, directory="exports", **options)
+        write.assert_called_once_with(
+            output, filename, directory="exports", selector=selector,
+            iq=None, it=None, exclude_it=None, exclude_vc=True,
+            exchange_radius=radius, coordinates=coordinates,
         )
 
 

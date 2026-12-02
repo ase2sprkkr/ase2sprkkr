@@ -106,15 +106,9 @@ def test_grace_plot_cli_and_dataset_selection(tmp_path, capsys):
     assert png.exists() and png.stat().st_size > 0
     parsed = GraceFile.from_file(source)
     assert set(parsed.datasets) == {"G0.S0", "G0.S1"}
-
-
-def test_grace_plot_cli_rejects_unknown_set(tmp_path):
-    source = tmp_path / "empty.agr"
-    source.write_text("@target G0.S0\n@type xy\n0 1\n&\n")
     _, args = parse_args(str(source), "-v", "G1.S0", "-o", str(tmp_path / "bad.png"))
     with pytest.raises(ValueError, match="Unknown Grace dataset"):
         plot.run(args, {"debug": False})
-
 
 
 @pytest.fixture
@@ -131,7 +125,11 @@ def window_titles(monkeypatch):
                         lambda self: getattr(self, "_test_window_title", f"Figure {self.num}"))
 
 
-def test_plot_windows_identify_each_source_file_and_show_together(monkeypatch, window_titles):
+@pytest.mark.parametrize("paths,expected", [
+    (["first.dos", "second.dos"], ["first.dos", "second.dos", "second.dos — SPIN UP"]),
+    (["one/Fe.dos", "two/Fe.dos"], ["one/Fe.dos", "two/Fe.dos"]),
+])
+def test_plot_windows_identify_each_source_file_and_show_together(monkeypatch, window_titles, paths, expected):
     import matplotlib.pyplot as plt
     from ase2sprkkr import result_files
 
@@ -164,45 +162,12 @@ def test_plot_windows_identify_each_source_file_and_show_together(monkeypatch, w
     )
 
     try:
-        _, args = parse_args("first.dos", "second.dos")
+        _, args = parse_args(*paths)
         plot.run(args, {"debug": False})
 
-        assert [path for path, _ in rendered] == ["first.dos", "second.dos"]
+        assert [path for path, _ in rendered] == paths
         assert len(shown) == 1
-        assert [title for _, title in shown[0]] == [
-            "first.dos", "second.dos", "second.dos — SPIN UP",
-        ]
-    finally:
-        plt.close("all")
-
-
-def test_plot_windows_disambiguate_identical_basenames(monkeypatch, window_titles):
-    import matplotlib.pyplot as plt
-    from ase2sprkkr import result_files
-
-    plt.close("all")
-    titles = []
-
-    class DummyFile:
-        def plot(self, *, show=None, **kwargs):
-            assert show is False
-            plt.figure()
-
-    monkeypatch.setattr(
-        result_files, "read_plottable_file",
-        lambda path, **kwargs: DummyFile(),
-    )
-    monkeypatch.setattr(
-        plt, "show",
-        lambda: titles.extend(
-            plt.figure(number).canvas.manager.get_window_title()
-            for number in plt.get_fignums()
-        ),
-    )
-    try:
-        _, args = parse_args("one/Fe.dos", "two/Fe.dos")
-        plot.run(args, {"debug": False})
-        assert titles == ["one/Fe.dos", "two/Fe.dos"]
+        assert [title for _, title in shown[0]] == expected
     finally:
         plt.close("all")
 

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from ase2sprkkr.outputs.readers.jxc import (
-    JxcOutputParser, JxcOutputFileInfo, JxcProgressParser,
+    JxcOutputParser, JxcOutputFileInfo, JxcProgressParser, JxcPairCountInfo,
 )
 
 
@@ -39,12 +39,15 @@ def test_native_jxc_filename_branches(name, kind):
 def test_native_jxc_curie_and_pair_count():
     events = []
     parser = JxcProgressParser(on_info=lambda **e: events.append(e))
-    parser.feed("     number of TAU(I,J)'s to be calculated:   16\n")
+    parser.feed("     number of TAU(I,J)'s to be calculated:   ")
+    assert not events
+    parser.feed("16\n")
     parser.feed("     Curie temperature within mean field")
     parser.feed(" approximation  T_C =    123.4 K\n")
     assert [e["kind"] for e in events] == [
         "jxc_pair_count", "jxc_curie_temperature",
     ]
+    assert events[0]["data"] == JxcPairCountInfo(16)
     assert events[-1]["data"].temperature_kelvin == 123.4
 
 

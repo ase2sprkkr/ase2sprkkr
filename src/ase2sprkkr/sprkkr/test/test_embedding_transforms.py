@@ -19,6 +19,12 @@ def cluster():
 
 def test_change_host_lattice_preserves_embedding_displacement_and_source():
     c = cluster()
+    old_positions = c.positions.copy()
+    with pytest.raises(ValueError, match="site count"):
+        rebase_embedded_host(c, Atoms("Cu", cell=[2, 2, 4], pbc=True))
+    np.testing.assert_array_equal(c.positions, old_positions)
+    allowed, reason = embedded_host_transform_capability(c, "rotate")
+    assert not allowed and "mapping" in reason
     h = c.embedding_host.copy()
     h.set_cell([4, 2, 4], scale_atoms=True)
     result = rebase_embedded_host(c, h)
@@ -28,6 +34,7 @@ def test_change_host_lattice_preserves_embedding_displacement_and_source():
                                   c.arrays["sprkkr_embedding"])
     np.testing.assert_allclose(c.embedding_host.cell, np.diag([2, 2, 4]))
     assert result.info["sprkkr_embedding_scf_status"] == "START"
+    np.testing.assert_array_equal(c.positions, old_positions)
 
 
 def test_repeat_host_remaps_negative_cell_indices_without_replicating_cluster():
@@ -40,16 +47,3 @@ def test_repeat_host_remaps_negative_cell_indices_without_replicating_cluster():
                                   [[-1, 0, 0], [1, -1, 0]])
     np.testing.assert_allclose(result.sites[0].embedding.displacement,
                                c.sites[0].embedding.displacement)
-
-
-def test_reject_wrong_host_count_without_mutation():
-    c = cluster()
-    old_positions = c.positions.copy()
-    with pytest.raises(ValueError, match="site count"):
-        rebase_embedded_host(c, Atoms("Cu", cell=[2, 2, 4], pbc=True))
-    np.testing.assert_array_equal(c.positions, old_positions)
-
-
-def test_disable_miller_rotation_until_site_mapping_exists():
-    allowed, reason = embedded_host_transform_capability(cluster(), "rotate")
-    assert not allowed and "mapping" in reason

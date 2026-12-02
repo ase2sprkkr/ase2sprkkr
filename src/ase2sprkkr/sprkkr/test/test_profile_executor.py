@@ -11,6 +11,8 @@ from ase2sprkkr.sprkkr.profile import (
     SPRKKRProfile, executor_from_profile, resolve_sprkkr_profile,
 )
 from kkrunner.client import EndpointClient
+from kkrunner.backends.config import BackendConfig
+from kkrunner.execution import MpiSpec
 from kkrunner.transports import LocalTransport, SshTransport
 
 
@@ -26,7 +28,7 @@ def test_named_ssh_profile_resolves_client_and_staging(monkeypatch):
     configuration.profiles.set({
         "cluster": {
             "executor": "ssh", "host": "user@cluster",
-            "backend": "psij", "psij_backend": "slurm",
+            "backend": "psij", "psij_backend": "slurm", "psij_url": "local://slurm",
             "local_root": "/home/user/work",
             "remote_root": "/scratch/user/work",
             "ssh_options": ["-p", "2222"], "ssh_zstd": True,
@@ -49,37 +51,21 @@ def test_named_ssh_profile_resolves_client_and_staging(monkeypatch):
 
     client = executor_from_profile(profile)
     assert isinstance(client, EndpointClient)
-    assert isinstance(client.transport, SshTransport)
-    assert client.backend.name == "psij"
-
-
-def test_local_profile_uses_direct_client():
-    client = executor_from_profile(SPRKKRProfile())
-    assert isinstance(client, EndpointClient)
-    assert isinstance(client.transport, LocalTransport)
-    assert client.backend.name == "direct"
-
-
-def test_ssh_profile_does_not_embed_staging_into_transport(tmp_path):
-    profile = SPRKKRProfile(
-        executor="ssh", host="user@cluster",
-        local_root="/home/user/work", remote_root="/scratch/user/work",
-        ssh_options=("-p", "2222"), ssh_zstd=True,
-        input_sync="missing", output_sync="always",
-    )
-    client = executor_from_profile(profile)
     assert client.transport == SshTransport(
-        "user@cluster", options=("-p", "2222"), zstd=True
+        host="user@cluster", options=("-p", "2222"), zstd=True, python_command=("python3",),
     )
+    assert profile.backend_config == BackendConfig(
+        "psij", {"executor_name": "slurm", "url": "local://slurm"},
+    )
+    assert client.backend.name == "psij"
+    assert client.backend.options == {"executor_name": "slurm", "url": "local://slurm"}
     input_file = SimpleNamespace(name="/home/user/work/test.inp")
-    spec = profile.create_execution(
-        "kkrscf", input_file, "/home/user/work/out",
-        "/home/user/work", mpi_supported=True,
-    )
-    assert spec.staging.local_root == "/home/user/work"
-    assert spec.staging.remote_root == "/scratch/user/work"
-    assert spec.staging.input_sync == "missing"
-    assert spec.staging.output_sync == "always"
+    spec = profile.create_execution("kkrscf", input_file, "/home/user/work/out",
+                                    "/home/user/work", mpi_supported=True)
+    assert spec.staging.local_root == profile.local_root
+    assert spec.staging.remote_root == profile.remote_root
+    assert spec.staging.input_sync == profile.input_sync
+    assert spec.staging.output_sync == profile.output_sync
 
 
 def test_ssh_profile_requires_host():
@@ -115,3 +101,6 @@ def test_mpi_intent_does_not_change_pooled_client(tmp_path):
     )
     assert spec.mpi.required
     assert spec.mpi.process_count == 8
+    serial = profile.create_execution("kkrscf", path, tmp_path / "run.out", tmp_path, mpi_supported=False)
+    assert serial.mpi == MpiSpec()
+    assert serial.mpi_argv is None
