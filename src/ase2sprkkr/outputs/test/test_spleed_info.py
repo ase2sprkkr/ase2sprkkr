@@ -75,18 +75,6 @@ def test_spleed_rejects_unformatted_numeric_tables_and_does_not_invent_finish():
                    for e in events)
 
 
-def test_native_rotation_diagram_first_column_is_energy():
-    events = []
-    parser = SpleedProgressParser(on_info=lambda **event: events.append(event))
-    parser.feed(diagram([(45., 0.5)]).replace("i(e)-diagram", "rotation diagram"))
-    point = next(e for e in events if e["kind"] == "spleed_point")
-    assert point["data"].diagram == "rotation diagram"
-    description = parser.format_info(**point)
-    assert "rotation diagram" in description
-    # SPLOUT writes ENERGY in the first column even for TYP=1/2.
-    assert "E = 45 eV" in description
-
-
 def native_record(values, exponent="E"):
     """SPLOUT FORMAT 99004 / 99005 in SPR-KKR 9.7."""
     return "  ".join(f"{value:12.5E}".replace("E", exponent) for value in values)
@@ -104,19 +92,25 @@ def test_native_splout_branches_2_6_7_columns():
 
     assert [len(row) for row in (row2, row6, row7)] == [26, 82, 96]
 
-    for row, expected in ((row2, [11., 0.25]),
-                          (row6, [12., 0.8]),
-                          (row7, [13., 0.9])):
+    for row, expected, title in (
+        (row2, [11., 0.25], ""),
+        (row6, [12., 0.8], ""),
+        (row7, [13., 0.9], ""),
+        (native_record([45., .5]), [45., .5], "rotation diagram"),
+    ):
         # NOUT1 headers do not appear on WRITE(*) stdout.
         spectrum = SpecOutputParser.parse_spleed_intensity([row])
         np.testing.assert_allclose(spectrum.RAW_DATA(), [expected])
         events = []
         parser = SpleedProgressParser(on_info=lambda **event: events.append(event))
-        parser.feed(row + "\nnext section\n")
+        parser.feed((title + "\n" if title else "") + row + "\nnext section\n")
         point = next(e["data"] for e in events if e["kind"] == "spleed_point")
         assert point.energy_ev == expected[0]
         assert point.intensity == expected[1]
-        assert point.diagram == "spectral output"
+        assert point.diagram == (title or "spectral output")
+        if title:
+            description = parser.format_info(kind="spleed_point", data=point)
+            assert title in description and "E = 45 eV" in description
 
     assert SpecOutputParser.parse_spleed_diagram_row(" 2.0 3.0") is None
 

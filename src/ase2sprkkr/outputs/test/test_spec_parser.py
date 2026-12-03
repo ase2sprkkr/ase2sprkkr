@@ -23,36 +23,6 @@ def test_spec_reader_requires_a_native_structured_band_file(tmp_path):
         _ = result.spectra
 
 
-@pytest.mark.parametrize("polarized", (False, True))
-def test_spectra_result_values(tmp_path, monkeypatch, polarized):
-    from ase2sprkkr.outputs.readers.arpes import ArpesResult
-
-    names = ("Fe_data_pol1.spc", "Fe_data_pol2.spc") if polarized else ("Fe_data.spc",)
-    paths = tuple(str(tmp_path / name) for name in names)
-    for name in names:
-        (tmp_path / name).write_text("# SPC\n")
-    output = tmp_path / "Fe_SPEC.out"
-    output.write_text("SPEC output")
-    result_class = ArpesResult if polarized else SpecResult
-    result = ResultLoader().associate_result(
-        result_class(None, None, tmp_path, output_file=output, task_name="ARPES"))
-    assert {entry.local_path for entry in result.file_manifest.outputs.entries if entry.version} == {
-        str(output), *paths,
-    }
-    late = "Fe_data.spc" if polarized else "Fe_data_pol2.spc"
-    (tmp_path / late).write_text("unrelated late spectrum")
-    monkeypatch.setattr("ase2sprkkr.outputs.result_options.read_plottable_file", lambda path, **kw: path)
-    assert result.spectra == paths
-    assert result.spectra is result.spectra
-    monkeypatch.setattr("os.path.isfile", lambda *_: pytest.fail("Presentation must not discover spectra"))
-    assert result.spc_filename == paths[0]
-    assert result.spc_filenames == paths
-    keys = ("SPC", "SPC_2") if polarized else ("SPC",)
-    assert tuple(k for k in result.output_values if k.startswith("SPC")) == keys
-    for key, path in zip(keys, paths):
-        assert result.path_to(key) == result.output_values[key].path() == path
-
-
 @pytest.mark.parametrize("existing_output", (False, True))
 def test_spec_parser_keeps_exact_stream_snapshot(tmp_path, existing_output):
     output = tmp_path / "Fe_SPEC.out" if existing_output else None

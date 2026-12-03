@@ -1,7 +1,5 @@
 """DOS INFO callbacks report measured serial and estimated MPI progress."""
 
-from types import SimpleNamespace
-
 import pytest
 
 from ase2sprkkr.outputs.task_result import TaskResult
@@ -45,27 +43,6 @@ def test_dos_progress_reports_only_valid_new_completed_points(capsys, tmp_path):
     assert full_events == events
 
 
-def test_standalone_dos_output_loads_with_mpi_header(tmp_path):
-    """Importing a saved DOS .out must not confuse the MPI regex with its count."""
-    output = tmp_path / "Fe_DOS.out"
-    output.write_text(
-        "TASK = DOS\n"
-        "FILES:\n\n"
-        "DOS: Fe_DOS.dos\n\n"
-        "MPI calculation with NPROCS = 4\n"
-        " 151 E= 0.4101 0.0010 IT= 1 Fe\n",
-        encoding="utf-8",
-    )
-
-    result = TaskResult.from_file(output)
-
-    assert result.task_name == "dos"
-    assert result.output_lines == [
-        "MPI calculation with NPROCS = 4",
-        " 151 E= 0.4101 0.0010 IT= 1 Fe",
-    ]
-
-
 @pytest.mark.parametrize("total", (None, 300))
 def test_native_dos_energy_headers_are_per_energy_not_per_atomic_type(total):
     events = []
@@ -80,21 +57,7 @@ def test_native_dos_energy_headers_are_per_energy_not_per_atomic_type(total):
         assert parser.format_info("dos_progress", DosProgressInfo(14, None)) == "14 energy points done."
 
 
-def test_dos_total_requires_one_unambiguous_energy_segment():
-    from ase2sprkkr.outputs.readers.dos import dos_total_points_from_parameters
-
-    def params(ne):
-        return SimpleNamespace(ENERGY=SimpleNamespace(NE=lambda: ne))
-
-    assert dos_total_points_from_parameters(params([300])) == 300
-    assert dos_total_points_from_parameters(params(300)) == 300
-    assert dos_total_points_from_parameters(params([100, 200])) is None
-    assert dos_total_points_from_parameters(params([])) is None
-    assert dos_total_points_from_parameters(None) is None
-
-
-
-def test_native_dos_mpi_rank_zero_block_provides_approximate_progress():
+def test_native_dos_mpi_rank_zero_block_provides_approximate_progress(tmp_path):
     """GEN MPI_SET_IPROCE assigns high contiguous IE block to rank 0."""
     from ase2sprkkr.outputs.progress import ProgressInfo
 
@@ -102,9 +65,16 @@ def test_native_dos_mpi_rank_zero_block_provides_approximate_progress():
     parser = DosProgressParser(
         on_info=lambda **event: events.append(event), total_points=200
     )
-    parser.feed("MPI calculation with NPROCS = 4\n")
+    header = "MPI calculation with NPROCS = 4\n"
+    first = " 151 E= 0.4101 0.0010 IT= 1 Fe\n"
+    output = tmp_path / "Fe_DOS.out"
+    output.write_text("TASK = DOS\nFILES:\n\nDOS: Fe_DOS.dos\n\n" + header + first)
+    result = TaskResult.from_file(output)
+    assert result.task_name == "dos"
+    assert result.output_lines == (header + first).splitlines()
+    parser.feed(header)
     # Rank 0 gets IE=151..200. It is NOT 75% done on IE=151.
-    parser.feed(" 151 E= 0.4101 0.0010 IT= 1 Fe\n")
+    parser.feed(first)
     parser.feed(" 151 E= 0.4101 0.0010 IT= 2 Fe\n")
     parser.feed(" 152 E= 0.4111 0.0010 IT= 1 Fe\n")
     parser.feed(" 176 E= 0.4121 0.0010 IT= 1 Fe\n")

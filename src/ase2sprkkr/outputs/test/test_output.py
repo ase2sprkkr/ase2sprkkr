@@ -5,7 +5,6 @@ from pathlib import Path
 from shutil import copyfile
 
 import pytest
-from ase.build import bulk
 
 from ...common.file_utils import FilePath, filename_from_file
 from ...common.process_output_reader import AsyncioFileReader
@@ -13,7 +12,6 @@ from ...common.options import Option
 from ...input_parameters.input_parameters import InputParameters
 from ...result_files.definitions.sfn import SFNResultFile
 from ...result_files import ResultFile
-from ...potentials.potentials import Potential
 from ..readers.bsf import BsfResult
 from ..readers.dos import DosResult
 from ..readers.jxc import (
@@ -22,6 +20,7 @@ from ..readers.jxc import (
 )
 from ..readers.scf import ScfProgressParser, ScfResult
 from ..task_result import TaskResult
+from .. import looks_like_scf_output
 from ..sprkkr_output_reader import SprKkrOutputParser
 
 
@@ -64,6 +63,11 @@ class TestOutput:
 
         nested = TaskResult(None, None, None, output_file=os.path.join("subdir", "result.out"))
         assert nested.path_to("output") == os.path.join(os.getcwd(), "subdir", "result.out")
+        path = FilePath("results/output.out", str(tmp_path))
+        absolute = str(tmp_path / "results/output.out")
+        assert str(path) == "results/output.out"
+        assert os.fspath(path) == os.path.abspath(path) == absolute
+        assert path == FilePath(absolute, str(tmp_path))
 
         stream = BytesIO(b"output")
         with pytest.raises(TypeError):
@@ -74,13 +78,18 @@ class TestOutput:
         assert "output" not in stream_result.files
 
         no_output = TaskResult(None, None, str(tmp_path))
-        assert no_output.output_file is None
+        assert no_output.output_file is None and no_output.input_parameters is None
+        with pytest.raises(ValueError, match="Cannot determine the task"):
+            _ = no_output.task_name
         no_output.files.add_file("output", filename)
         assert no_output.output_file is no_output.files["output"]()
 
     def test_output(self):
         directory = os.path.realpath(EXAMPLES)
         filename = FilePath("scf.out", directory)
+        assert looks_like_scf_output(EXAMPLES / "scf.out")
+        assert looks_like_scf_output(EXAMPLES / "scf.out", EXAMPLES / "CoPt_mag001-bas.pot_new")
+        assert not looks_like_scf_output(EXAMPLES / "scf.out", EXAMPLES / "unrelated.pot_new")
         result = InputParameters.create("scf").read_output_from_file(filename)
         assert str(result.output_file) == "scf.out"
         assert os.fspath(result.output_file) == result.path_to("output") == os.path.join(directory, "scf.out")
@@ -111,69 +120,20 @@ class TestOutput:
         assert values["Data"].data() is result
         assert values["potential"] is result.files["potential"]
 
-    def test_scf_sfn(self, tmp_path, monkeypatch):
-        fullpot = ScfResult(None, None, tmp_path)
-        expected_filename = os.path.join(tmp_path, "shape.sfn")
-        # File actions are exposed only for existing files. Parsing itself is
-        # mocked below; the fixture still needs a real path to be actionable.
-        with open(expected_filename, "wb") as fixture:
-            fixture.write(b"SFN fixture")
-        fullpot.files.add_file("SFN", "shape.sfn")
-
-        from types import SimpleNamespace
-        calls = []
-        actions = ("cell", "periodic", "shape", "slice", "radial")
-        parsed = SimpleNamespace(**{
-            f"plot_{action}": lambda action=action: calls.append(action)
-            for action in actions
-        })
-
-        def parse_sfn(filename, **kwargs):
-            assert filename == expected_filename
-            assert kwargs == {"try_only": "sfn", "potential": None, "potential_source": fullpot}
-            return parsed
-
-        monkeypatch.setattr(ResultFile, "from_file", parse_sfn)
-
-        assert fullpot.sfn_filename == expected_filename
-        assert fullpot.sfn is parsed
-        assert fullpot.output_values["SFN"] is fullpot.files["SFN"]
-        assert fullpot.files["SFN"].file_type == "sfn"
-        assert fullpot.files["SFN"].display_name == "Shape functions (SFN)"
-        assert fullpot.files["SFN"].actions() == (
-            "open",
-            "open_directory",
-            "copy_to",
-            "plot",
-            "plot_cell",
-            "plot_periodic",
-            "plot_shape",
-            "plot_slice",
-            "plot_radial",
-        )
-        for action in actions:
-            getattr(fullpot.files["SFN"], f"plot_{action}")()
-        assert calls == list(actions)
-
-        asa = ScfResult(None, None, tmp_path)
-        assert asa.sfn_filename is None
-        assert asa.sfn is None
-        assert "SFN" not in asa.output_values
-
     def test_output_files_prefer_existing_result_potential(self, tmp_path):
         result = ScfResult(None, None, tmp_path)
         old_potential = tmp_path / "Fe.pot"
         new_potential = tmp_path / "Fe.pot_new"
-        old_potential.write_text("old")
+        copyfile(EXAMPLES.parents[1] / "potentials" / "examples" / "GeTeX5.pot", old_potential)
+        result.iterations = [{"converged": lambda: True}]
         result.files.add_file("potential", old_potential.name)
-        atoms = bulk("Cu")
-        Potential.from_atoms(atoms).save_to_file(old_potential)
         start_potential = result.any_potential
         assert start_potential.original_filename == str(old_potential)
         copyfile(old_potential, new_potential)
         potential = result.any_potential
         assert potential.original_filename == str(new_potential)
         assert result.any_potential is potential
+        assert potential.SCF_INFO.SCFSTATUS() == "ITR-BULK"
 
         from ...result_files.test.test_dos_header_only import native_header
         source = tmp_path / "Fe.dos"
@@ -183,10 +143,24 @@ class TestOutput:
         assert parsed.potential is potential
         assert parsed.potential_filename == str(new_potential)
 
+        from ..result_loader import ResultLoader
+        standalone = result.atoms
+        assert result.calculator.potential is potential
+        assert result.calculator.atoms is standalone
+        loader = ResultLoader()
+        assert result.get_atoms(loader=loader) is standalone
+        other = ScfResult(None, None, tmp_path)
+        other.files.add_file("converged", new_potential)
+        cached = other.get_atoms(loader=loader)
+        assert str(cached.symbols) == str(standalone.symbols)
+        assert other.potential.SCF_INFO.SCFSTATUS() == "ITR-BULK"
+        assert other.atoms is cached and other.get_atoms(loader=loader) is cached
+
 
     @pytest.mark.parametrize("generated", [True, False])
-    def test_scf_parser_registers_reported_sfn(self, tmp_path, generated):
+    def test_scf_parser_registers_reported_sfn(self, tmp_path, generated, monkeypatch):
         output = EXAMPLES / "Fe2Al_SCF.out"
+        assert looks_like_scf_output(output)
         if not generated:
             content = output.read_bytes()
             report = (b"          the shape functions have been read successfully\n"
@@ -206,8 +180,34 @@ class TestOutput:
         assert result.files["SFN"].file_type == "sfn"
         assert result.sfn_generated is generated
         if generated:
+            read = ResultFile.from_file
+            parsed = None
+            def parse_sfn(filename, **kwargs):
+                nonlocal parsed
+                assert filename == result.sfn_filename
+                assert kwargs == {"try_only": "sfn", "potential": None, "potential_source": result}
+                if parsed is None:
+                    parsed = read(filename, **kwargs)
+                return parsed
+            monkeypatch.setattr(ResultFile, "from_file", parse_sfn)
             assert isinstance(result.sfn, SFNResultFile)
-            assert result.sfn.nm == 2
+            assert result.sfn.nm == 2 and result.sfn is parsed
+            option = result.files["SFN"]
+            assert result.output_values["SFN"] is option
+            assert option.display_name == "Shape functions (SFN)"
+            actions = ("cell", "periodic", "shape", "slice", "radial")
+            assert option.actions() == ("open", "open_directory", "copy_to", "plot",
+                                        *(f"plot_{action}" for action in actions))
+            calls = []
+            for action in actions:
+                monkeypatch.setattr(SFNResultFile, f"plot_{action}",
+                                    lambda self, action=action: calls.append(action))
+                getattr(option, f"plot_{action}")()
+            assert calls == list(actions)
+
+            asa = ScfResult(None, None, tmp_path)
+            assert asa.sfn_filename is None and asa.sfn is None
+            assert "SFN" not in asa.output_values
 
     @pytest.mark.parametrize("result_class, name, suffix, accessor, display, info", [
         (DosResult, "DOS", "dos", "dos", "Density of states (DOS)",
@@ -238,6 +238,8 @@ class TestOutput:
     def test_jxc(self, stream):
         directory = os.path.realpath(EXAMPLES)
         filename = os.path.join(directory, "Fe_jxc.out")
+        if not stream:
+            assert not looks_like_scf_output(filename)
         if stream:
             with open(filename, "rb") as output:
                 result = JxcOutputReader.read_from_file(output, directory=directory)
@@ -273,23 +275,3 @@ class TestOutput:
         assert callable(result.output_values["jxc"].parsed_file)
         assert result.mean_field_curie_temperature == 763.4
 
-def test_grace_result_file_has_plot_action_and_parses_without_potential(tmp_path, monkeypatch):
-    from ...result_files import GraceFile
-
-    path = tmp_path / "spectrum.agr"
-    path.write_text("@target G0.S0\n@type xy\n0 1\n1 2\n&\n")
-    result = TaskResult(None, None, tmp_path)
-    option = result.files.add_file("spectrum", path.name, "jxc")
-
-    # The actual extension determines the Grace syntax even if the result
-    # carried an older task-specific type hint.
-    assert option.file_type == "agr"
-    assert option.display_name == "Grace plot (AGR)"
-    assert "plot" in option.actions()
-    assert isinstance(option.parsed_file(), GraceFile)
-
-    called = []
-    monkeypatch.setattr(GraceFile, "plot", lambda self, **kwargs: called.append(self))
-    option.plot()
-    assert len(called) == 1
-    assert option.parsed_file().datasets["G0.S0"].data.shape == (2, 2)

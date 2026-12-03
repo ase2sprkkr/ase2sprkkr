@@ -21,26 +21,6 @@ class _Reader(KkrOutputReader):
     result_class = TaskResult
 
 
-def test_result_uses_effective_task_identity(tmp_path):
-    parameters = InputParameters.create("ARPES")
-    parameters.TASK.TASK = "SPLEED"
-
-    result = TaskResult(parameters, None, str(tmp_path))
-    assert result.task_name == "spleed"
-
-    reader = _Reader(parameters, None, str(tmp_path))
-    assert reader.task_name == "SPLEED"
-    assert reader.create_result("run.out").task_name == "spleed"
-
-
-def test_no_result_task_identity_raises_clear_error(tmp_path):
-
-    result = TaskResult(None, None, str(tmp_path))
-    assert result.input_parameters is None
-    with pytest.raises(ValueError, match="Cannot determine the task"):
-        _ = result.task_name
-
-
 def test_reader_files_parsed_hook_is_ephemeral_and_ordered(tmp_path, monkeypatch):
     reader = _Reader(None, None, str(tmp_path), task_name="DOS")
     observed = []

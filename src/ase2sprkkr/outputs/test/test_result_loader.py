@@ -37,18 +37,14 @@ def test_association_uses_already_registered_converged_file(tmp_path, historical
         assert not result.file_is_current(potential)
 
 
-class _SCF(TaskResult):
-    produces_potential = True
-
-    @property
-    def potential_filename(self):
-        return str(Path(self.directory) / "Fe.pot_new")
-
-
 class _DOS(TaskResult):
     @property
     def potential_filename(self):
         return str(Path(self.directory) / "Fe.pot_new")
+
+
+class _SCF(_DOS):
+    produces_potential = True
 
 
 def _output(path, *, scf=True):
@@ -131,51 +127,32 @@ def test_loader_indexes_only_out_and_identifies_overwritten_scf(tmp_path, monkey
     assert companion.output_file == newer.output_file
     assert companion.files["converged"].is_current()
     assert len(reads) == 4
+
+    # A recorded digest supersedes the timestamp-based ownership inference.
+    version = FileVersion.capture(potential, strict=True)
+    historical = _SCF(None, None, tmp_path, output_file=first, task_name="SCF")
+    historical.run_record = SimpleNamespace(files=FileManifest(outputs=OutputFiles(
+        declarations=None, members=(FileEntry(first, version=FileVersion.capture(first)),
+                                    FileEntry(potential, version=version)),
+        stdout_index=0, captured_at="historical",
+    )))
+    option = historical.files.add_file("converged", potential)
+    assert loader.associate_result(historical) is historical
+    assert option.attribution is FileAttribution.VERIFIED and option.recorded_version == version
+
     _output(dos_output)
     os.utime(dos_output, ns=(3_000_000_000, 3_000_000_000))
     assert newer.files["converged"].is_current()
     reimported = ResultLoader().load_file(second)
     assert reimported.files["converged"].attribution is FileAttribution.NOT_THIS_RESULT
     assert reimported.files["converged"].attributed_to == dos_output
-
-
-def test_historical_hash_is_stronger_than_mtime_heuristic(tmp_path, monkeypatch):
-    potential = tmp_path / "Fe.pot_new"
-    potential.write_text("original")
-    old = _output(tmp_path / "old.out")
-    new = _output(tmp_path / "new.out")
-    os.utime(old, ns=(1_000_000_000, 1_000_000_000))
-    os.utime(new, ns=(2_000_000_000, 2_000_000_000))
-    version = FileVersion.capture(potential, strict=True)
-
-    def parse(_cls, path, *, on_files_parsed=None):
-        result = _SCF(None, None, tmp_path, output_file=path, task_name="SCF")
-        if Path(path) == old:
-            result.run_record = SimpleNamespace(
-                files=FileManifest(outputs=OutputFiles(
-                    declarations=None,
-                members=(FileEntry(path, version=FileVersion.capture(path)),
-                         FileEntry(potential, version=version)),
-                stdout_index=0, captured_at="historical",
-                ))
-            )
-            result.files.add_file("converged", potential)
-        return result
-
-    monkeypatch.setattr(TaskResult, "_parse_file", classmethod(parse))
-    loader = ResultLoader()
-    old_result = loader.load_file(old)
-    option = old_result.files["converged"]
-    assert option.attribution is FileAttribution.VERIFIED
-    assert option.recorded_version == version
     potential.write_text("overwritten")
-    # Querying the existing result must not keep claiming VERIFIED bytes.
     assert option.attribution is FileAttribution.NOT_THIS_RESULT
     assert option.attribution_evidence == "recorded_version_changed"
     replacement = tmp_path / "replacement"
-    replacement.write_text("original")
+    replacement.write_text("current")
     replacement.replace(potential)
-    assert loader.associate_result(old_result) is old_result
+    assert loader.associate_result(historical) is historical
     assert option.attribution is FileAttribution.VERIFIED
 
 
@@ -251,9 +228,15 @@ def test_explicit_import_observes_new_files_without_rewriting_history(tmp_path, 
         assert second.files[role].attribution is FileAttribution.LIKELY
 
 
-@pytest.mark.parametrize("task,suffix,explicit", [
-    ("DOS", ".inp", True), ("ARPES", ".in", False), ("ARPES", ".inp", False)])
-def test_imported_parameters_cache_lifetime_and_isolation(tmp_path, monkeypatch, task, suffix, explicit):
+@pytest.mark.parametrize("task,suffix,explicit,native_task", [
+    ("DOS", ".inp", True, "DOS"),
+    ("ARPES", ".in", False, "ARPES"),
+    ("ARPES", ".inp", False, "ARPES"),
+    ("BSFEK", ".inp", False, "BSF"),
+    ("BSFKK", ".inp", False, "BSF"),
+    ("SCF", ".inp", False, "DOS"),
+])
+def test_imported_parameters_cache_lifetime_and_isolation(tmp_path, monkeypatch, task, suffix, explicit, native_task):
     import gc
     import weakref
     from ase2sprkkr import InputParameters
@@ -262,6 +245,10 @@ def test_imported_parameters_cache_lifetime_and_isolation(tmp_path, monkeypatch,
     parameters = InputParameters.create(task)
     parameters.CONTROL.POTFIL = "Fe.pot"
     parameters.CONTROL.DATASET = "original"
+    if task == "BSFEK":
+        parameters.TASK.KPATH = 1
+    elif task == "BSFKK":
+        parameters.TASK.set({"NK1": 10, "NK2": 10, "K1": [1., 0., 0.], "K2": [0., 1., 0.]})
     inp.write_text(parameters.to_string(validate=False))
     read = InputParameters.from_file
     calls = []
@@ -271,11 +258,16 @@ def test_imported_parameters_cache_lifetime_and_isolation(tmp_path, monkeypatch,
         return read(filename, **kwargs)
 
     def parse(_cls, path, *, on_files_parsed):
-        result = _DOS(None, None, tmp_path, output_file=path, task_name=task,
+        result = _DOS(None, None, tmp_path, output_file=path, task_name=native_task,
                       input_file=inp if explicit else None)
         assert result.known_input_parameters is None
+        if not explicit:
+            assert result.input_parameters is None
         on_files_parsed(result)
-        assert result.input_parameters.CONTROL.DATASET() == parameters.CONTROL.DATASET()
+        if task == "SCF":
+            assert result.input_parameters is None
+        else:
+            assert result.input_parameters.CONTROL.DATASET() == parameters.CONTROL.DATASET()
         return result
 
     monkeypatch.setattr(InputParameters, "from_file", classmethod(observe))
@@ -294,6 +286,13 @@ def test_imported_parameters_cache_lifetime_and_isolation(tmp_path, monkeypatch,
         inp.write_text(parameters.to_string(validate=False))
         calls.clear()
     result = loader.load_file(output)
+    matches = task != "SCF"
+    assert result.input_parameters_file == (str(inp) if matches else None)
+    assert result.task_name == (task if matches else native_task).lower()
+    if native_task != task or (task == "ARPES" and suffix == ".inp"):
+        # Both inferred suffixes exercise selection; only the .in variant
+        # repeats the subsequent cache lifecycle.
+        return
     manifest = result.file_manifest
     assert result.files["input"].observed_version is None
     other = _DOS(None, None, tmp_path, output_file=output, task_name=task)
@@ -325,36 +324,6 @@ def test_imported_parameters_cache_lifetime_and_isolation(tmp_path, monkeypatch,
     gc.collect()
     assert loader_ref() is None
     assert result.input_parameters.CONTROL.DATASET() == "original"
-
-
-@pytest.mark.parametrize(("task", "native_task", "matches"), (
-    ("BSFEK", "BSF", True), ("BSFKK", "BSF", True),
-    ("SCF", "DOS", False),
-))
-def test_native_input_is_available_after_files_header(tmp_path, monkeypatch, task, native_task, matches):
-    from ase2sprkkr import InputParameters
-
-    output = _output(tmp_path / "dos.out", scf=False)
-    native_input = tmp_path / "dos.inp"
-    parameters = InputParameters.create(task)
-    parameters.CONTROL.POTFIL = "Fe.pot"
-    parameters.CONTROL.DATASET = "prepared"
-    native_input.write_text(parameters.to_string(validate=False))
-    observed = []
-
-    def parse(_cls, path, *, on_files_parsed=None):
-        result = _DOS(None, None, tmp_path, output_file=path, task_name=native_task)
-        assert result.input_parameters is None
-        assert on_files_parsed is not None
-        on_files_parsed(result)
-        observed.append(result.input_parameters.CONTROL.DATASET() if matches else result.input_parameters)
-        return result
-
-    monkeypatch.setattr(TaskResult, "_parse_file", classmethod(parse))
-    result = ResultLoader().load_file(output)
-    assert observed == ["prepared" if matches else None]
-    assert result.input_parameters_file == (str(native_input) if matches else None)
-    assert result.task_name == (task if matches else native_task).lower()
 
 
 def test_nested_import_reuses_caller_cache_and_scans_candidates_once(tmp_path, monkeypatch):

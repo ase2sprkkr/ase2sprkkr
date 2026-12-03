@@ -1,13 +1,10 @@
 """The SCF prefilter must avoid parsing unrelated outputs."""
 
-from pathlib import Path
 
 import pytest
 
 from ase2sprkkr.outputs import looks_like_scf_output
 
-
-EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
 
 def _banner(executable="KKRSCF", version="9.7"):
@@ -46,48 +43,27 @@ def test_scf_header_probe_treats_unreadable_paths_as_non_matches(tmp_path):
     assert not looks_like_scf_output(tmp_path)
 
 
-@pytest.mark.parametrize("filename, expected, produced", [
-    ("Al_SCF.out", True, "Al.pot_new_new"),
-    ("Fe2Al_SCF.out", True, None),
-    ("scf.out", True, "CoPt_mag001-bas.pot_new"),
-    ("Fe_jxc.out", False, None),
-])
-def test_scf_header_probe_on_real_sprkkr_examples(filename, expected, produced):
-    out = EXAMPLES / filename
-    assert looks_like_scf_output(out) is expected
-    if produced:
-        assert looks_like_scf_output(out, out.parent / produced)
-        assert not looks_like_scf_output(out, out.parent / "unrelated.pot_new")
-
-
-@pytest.mark.parametrize("line, expected, matches", [
-    (b"          pot-file  :  Al.pot_new_new\n", "Al.pot_new_new", True),
-    (b"\tpot-file\t: Fe.pot_new\r\n", "Fe.pot_new", True),
-    (b"pot-file : Fe.pot_new\n", "Fe.pot_new", True),
-    (b"pot-file : Fe_other.pot_new\n", "Fe.pot_new", False),
-    (b"pot-file : subdir/Fe.pot_new\n", "subdir/Fe.pot_new", True),
-    (b"pot-file : subdir/Fe.pot_new\n", "Fe.pot_new", False),
-])
-def test_scf_header_probe_checks_produced_potential_not_input(tmp_path, line, expected, matches):
-    output = tmp_path / "sample.out"
-    output.write_bytes(_banner() + b"TASK = SCF\nFILES:\npotential : ( 4) original.pot\n"
-                       b"parameters for SCF-cycle\n" + line)
-    assert looks_like_scf_output(output)
-    assert looks_like_scf_output(output, tmp_path / expected) is matches
-    assert not looks_like_scf_output(output, tmp_path / "original.pot")
-
-
-@pytest.mark.parametrize(("body", "scf"), [
+@pytest.mark.parametrize("body,expected,scf,matches", [
+    *((b"TASK = SCF\nFILES:\npotential : ( 4) original.pot\nparameters for SCF-cycle\n" + line,
+       expected, True, matches) for line, expected, matches in [
+        (b"          pot-file  :  Al.pot_new_new\n", "Al.pot_new_new", True),
+        (b"\tpot-file\t: Fe.pot_new\r\n", "Fe.pot_new", True),
+        (b"pot-file : Fe.pot_new\n", "Fe.pot_new", True),
+        (b"pot-file : Fe_other.pot_new\n", "Fe.pot_new", False),
+        (b"pot-file : subdir/Fe.pot_new\n", "subdir/Fe.pot_new", True),
+        (b"pot-file : subdir/Fe.pot_new\n", "Fe.pot_new", False),
+    ]),
+    *((body, "Fe.pot_new", scf, False) for body, scf in [
     (b" TASK = SCF\n FILES:\n potential: Fe.pot\n", True),
     (b" TASK = DOS\n pot-file : Fe.pot_new\n", False),
     (b" pot-file : Fe.pot_new\n TASK = DOS\n", False),
     (b" TASK = SCF\n" + b" unrelated output text\n" * 13000 + b" pot-file : Fe.pot_new\n", True),
     (b" TASK = SCF\n pot-file : \n", True),
+    ]),
 ])
-def test_scf_header_probe_requires_produced_potential_within_scan_limit(tmp_path, body, scf):
+def test_scf_header_probe_checks_produced_potential(tmp_path, body, expected, scf, matches):
     output = tmp_path / "case.out"
     output.write_bytes(_banner() + body)
     assert looks_like_scf_output(output) is scf
-    assert not looks_like_scf_output(output, tmp_path / "Fe.pot_new")
-
-
+    assert looks_like_scf_output(output, tmp_path / expected) is matches
+    assert not looks_like_scf_output(output, tmp_path / "original.pot")

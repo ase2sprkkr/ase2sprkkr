@@ -8,6 +8,7 @@ from ase2sprkkr.outputs.readers.scf import (
     ScfOutputParser, ScfProgressParser, ScfIterationInfo, ScfToleranceInfo, ScfResult
 )
 from ase2sprkkr.common.formats import fortran_format
+from ase2sprkkr.outputs import looks_like_scf_output
 
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "scf.out"
@@ -18,7 +19,11 @@ def test_full_parser_emits_typed_info_and_retains_native_tolerance(capsys):
     events = []
     result = ScfResult(None, None, EXAMPLE.parent)
     parser = ScfOutputParser(print_info=True, on_info=lambda **event: events.append(event))
-    parser.read_from_file(EXAMPLE.parent / "Al_SCF.out", read_args=[result])
+    output = EXAMPLE.parent / "Al_SCF.out"
+    assert looks_like_scf_output(output)
+    assert looks_like_scf_output(output, output.parent / "Al.pot_new_new")
+    assert not looks_like_scf_output(output, output.parent / "unrelated.pot_new")
+    parser.read_from_file(output, read_args=[result])
     tolerance = [e["data"].tolerance for e in events if e["kind"] == "scf_tolerance"]
     iterations = [e["data"] for e in events if e["kind"] == "scf_iteration"]
     assert tolerance == [1e-5]

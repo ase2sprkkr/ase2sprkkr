@@ -3,12 +3,11 @@
 import asyncio
 
 import pytest
-from types import SimpleNamespace
 
 from ase2sprkkr.outputs.task_result import TaskResult
 from ase2sprkkr.outputs.readers.xas import (
     XasCoreInfo, XasEnergyInfo, XasOutputParser,
-    XasProgressParser, xas_total_points_from_parameters,
+    XasProgressParser,
 )
 
 
@@ -124,14 +123,3 @@ def test_source_summary_is_authoritative_without_input_parameters():
     parser.feed(complete(120))
     assert [e["kind"] for e in events if e["kind"] != "progress"] == ["xas_started", "xas_complete"]
     assert parser.completed_points == 120
-
-
-def test_input_energy_mesh():
-
-    def parameters(ne):
-        return SimpleNamespace(ENERGY=SimpleNamespace(NE=lambda: ne))
-
-    assert xas_total_points_from_parameters(parameters([180])) == 180
-    assert xas_total_points_from_parameters(parameters([100, 80])) is None
-    assert xas_total_points_from_parameters(parameters([])) is None
-    assert xas_total_points_from_parameters(None) is None

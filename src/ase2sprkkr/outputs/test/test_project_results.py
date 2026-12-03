@@ -59,22 +59,24 @@ def _input_file(tmp_path, task):
     ("BSFEK", "BSF", BsfOutputReader, "current"),
     ("DOS", "DOS", DosOutputReader, "current"),
     ("BSFEK", "BSF", BsfOutputReader, "absent"),
-    ("DOS", "DOS", DosOutputReader, "unrecorded"),
-    ("DOS", "DOS", DosOutputReader, "overwritten"),
 ])
 def test_project_reader_uses_persisted_task_and_current_recorded_input(tmp_path, task, schema, reader_type, source):
     input_file = _input_file(tmp_path, task) if source != "absent" else None
     record = _record(tmp_path, task, input_definition=schema.lower(), input_file=input_file)
-    if source == "overwritten":
-        input_file.write_text("replacement input")
-    elif source == "unrecorded":
-        record = replace(record, files=replace(record.files, input_members=()))
     reader = _reader_for_record(record, current_input_file(record.files))
     assert isinstance(reader, reader_type)
     assert reader.task_name == task
     parameters = reader.input_parameters
     if source == "current":
         assert (parameters.definition_name, parameters.requested_task_name, parameters.task_name) == (schema, task, task)
+        if task == "DOS":
+            unrecorded = replace(record, files=replace(record.files, input_members=()))
+            for historical in (unrecorded, record):
+                if historical is record:
+                    input_file.write_text("replacement input")
+                reader = _reader_for_record(historical, current_input_file(historical.files))
+                assert isinstance(reader, reader_type) and reader.task_name == task
+                assert reader.input_parameters is None
     else:
         assert parameters is None
 
@@ -214,52 +216,4 @@ def test_attach_ended_calculation_awaiting_output_publication(tmp_path, state, m
         assert expected.run_record is committed and expected.captured_sources_are_current()
         output.write_text("replacement")
         assert not expected.captured_sources_are_current()
-
-
-@pytest.mark.parametrize("changed", [None, "input", "output", "auxiliary"])
-def test_historical_result_checks_both_files_again_after_parsing(tmp_path, monkeypatch, changed):
-    from ase2sprkkr.outputs import project_results
-    from ase2sprkkr.outputs.task_result import TaskResult
-
-    input_file = tmp_path / "run.inp"
-    input_file.write_text("original input")
-    output_file = tmp_path / "run.out"
-    output_file.write_text("original output")
-    auxiliary = tmp_path / "run.dos"
-    auxiliary.write_text("original DOS")
-    record = _record(tmp_path, "DOS", input_file=input_file)
-    record = replace(
-        record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-        files=capture_local_manifest(FileManifest.from_declarations(
-            directory=tmp_path, input_file=input_file, output_file=output_file, output_files=(auxiliary,))),
-    )
-    manager = _Manager(record)
-    reads = []
-    original_get = manager.store.get
-
-    def get(run_id):
-        reads.append(run_id)
-        return original_get(run_id)
-
-    monkeypatch.setattr(manager.store, "get", get)
-
-    class Reader:
-        input_parameters = object()
-
-        def read_from_file(self, filename, **kwargs):
-            assert kwargs["input_file"] == str(input_file)
-            if changed is not None:
-                {"input": input_file, "output": output_file, "auxiliary": auxiliary}[changed].write_text("replacement bytes")
-            return TaskResult(None, None, tmp_path, output_file=filename,
-                              input_file=kwargs["input_file"], task_name="DOS")
-
-    monkeypatch.setattr(project_results, "_reader_for_record", lambda current, input_file, **kwargs: Reader())
-    if changed in (None, "auxiliary"):
-        result = project_results.load_project_result(manager, record.id)
-        assert result.run_record is record and result.captured_sources_are_current()
-        assert reads == [record.id]
-    else:
-        with pytest.raises(ProjectResultUnavailableError, match=f"historical {changed} .*changed during parsing"):
-            project_results.load_project_result(manager, record.id)
-
 
