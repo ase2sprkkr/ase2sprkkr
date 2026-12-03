@@ -174,8 +174,8 @@ class GrammarType:
     def grammar(self, param_name: str = False):
         """Return a pyparsing grammar for the named value."""
         # A compiled definition must own the wrappers and dynamic data
-        # grammars built in its construction context. Static token grammars
-        # can still be shared.
+        # grammars built in its construction context, including static syntax:
+        # pyparsing propagates ignore rules recursively through the tree.
         if grammar_build_active():
             return self._compile_grammar(param_name)
         return self._cached_grammar(param_name)
@@ -195,8 +195,8 @@ class GrammarType:
         """
         grammar = self._grammar
 
-        if isinstance(self._grammar, pp.ParserElement):
-            grammar = Forward(self._grammar)
+        if isinstance(grammar, pp.ParserElement):
+            grammar = Forward(copy.deepcopy(grammar))
         else:
             grammar = grammar(param_name)
 

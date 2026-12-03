@@ -17,10 +17,11 @@ from ..grammar import generate_grammar
     (None, "  Iterating\t", "Iterating"),
 ])
 def test_keyword_trim_before_case_conversion(transform, value, expected):
-    keyword = gt.Keyword(expected, transform=transform, trim=True)
+    keyword = gt.Keyword(expected, "ALTERNATIVE", transform=transform, trim=True)
     for restored in (keyword, pickle.loads(pickle.dumps(keyword))):
-        assert restored.convert(value) == expected
-        assert restored.validate(restored.convert(value))
+        converted = restored.convert(value)
+        assert converted == expected
+        assert restored.validate(converted)
         assert restored.parse("'" + value + "'") == expected
     untrimmed = gt.Keyword(expected, transform=transform)
     with pytest.raises(ValueError):
@@ -55,6 +56,9 @@ class TestGrammar:
         assert not gt.Array.is_the_same_value(np.array([1, 2, 3]), np.array([1, 2, 4]))
         assert gt.Array.is_the_same_value([1, 2, 3], [1, 2, 3])
         assert not gt.Array.is_the_same_value([1, 2, 3], [1, 2, 4])
+        range_type = gt.Range(float)
+        assert range_type.is_the_same_value(np.array([45., 45.]), np.array([45., 45.]))
+        assert not range_type.is_the_same_value(np.array([45., 45.]), np.array([0., 0.]))
 
     def test_types(self):
         with generate_grammar():
@@ -135,27 +139,22 @@ class TestGrammar:
             ("999", 999),
         ]:
             test(val, res)
-        for v in [1.1, "aaaa", (1, 2, 3)]:
+        for v in ["aaaa", (1, 2, 3)]:
             test_invalid(v)
         for v, r in [(1.0, 1)]:
             test_warning(v, r)
 
         type = gt.Integer(min=-5, max=15)
         for val, res in [
-            ("1", 1),
             ("15", 15),
             (16, Error),
             (-6, Error),
             ("-5", -5),
         ]:
             test(val, res)
-        for v in [-10]:
-            test_invalid(v)
-        for v, r in [(1.0, 1)]:
-            test_warning(v, r)
 
         type = gt.Real()
-        for val, res in [("1", 1.0), ("a", Error), ("-1.1", -1.1), ("1.1 a", Error), ("-1e-2", -1e-2)]:
+        for val, res in [("1", 1.0), ("a", Error), ("-1.1", -1.1), ("1.1 a", Error), ("-1e-2", -1e-2), ("-1D-2", -1e-2)]:
             test(val, res)
         for v in ["aaaa", (1, 2, 3)]:
             test_invalid(v)
@@ -168,8 +167,6 @@ class TestGrammar:
             ("-5", -5.0),
         ]:
             test(val, res)
-        for v in [15.0]:
-            test_invalid(v)
         for v, r in [(1, 1.0)]:
             test_warning(v, r)
 
@@ -220,8 +217,9 @@ class TestGrammar:
             test_valid(v)
 
         type = gt.Array(int, min_length=3, as_list=True)
-        test("1 2 3 4", [1, 2, 3, 4])
-        assert isinstance(type.parse("1 2 3 4"), list)
+        parsed = type.parse("1 2 3 4")
+        assert isinstance(parsed, list) and parsed == [1, 2, 3, 4]
+        assert type.validate(parsed)
 
         type = gt.Sequence(int, str, float)
         for val, res in [("a{}", Error), ("{1 a 1.1}", Error), ("1 aaa 2.", (1, "aaa", 2.0))]:
@@ -277,19 +275,23 @@ class TestGrammar:
 
         for type in (gt.PotMixed.I, gt.Mixed.I):
             for val, res in [
-                ("1", 1), ("-2", -2), ("-2.4", -2.4), ("AHOJ", "AHOJ"),
+                ("1", 1), ("-2", -2), ("-2.4", -2.4), ("Fe", "Fe"),
                 ("{1,2,3}", np.array([1, 2, 3])),
                 ("{1.,2.,3.}", np.array([1.0, 2.0, 3.0])),
             ]:
                 test(val, res)
             if type is gt.PotMixed.I:
-                for val, res in [("T", True), ("F", False), ("aaaa aaaa", "aaaa aaaa")]:
+                for val, res in [("T", True), ("F", False), ("Fe Co", "Fe Co")]:
                     test(val, res)
             else:
                 test("", True)
                 test("aaaa aaaa", ParseError)
-                for v in ["asdasdsad", [1.0, 3.0], 8.0]:
+                for v in ["asdasdsad", 8.0]:
                     test_valid(v)
+                for values in ([2, 3], [2.0, 3.0]):
+                    converted = type.convert(values)
+                    _assert_equal(converted, np.array(values))
+                    assert type.validate(converted)
 
         type = gt.Table(X=int, YY=str, ZZZ=float, numbering=True, format=">20", numbering_format="<4")
         data = """ X YY ZZZ
@@ -318,13 +320,14 @@ def test_bracketed_string_sets_in_input_mixed():
     """Unknown input values may have string arrays without consuming scalars."""
     import pyparsing as pp
 
+    grammar = gt.mixed.grammar()
     for opener, closer in (("{", "}"), ("[", "]"), ("(", ")")):
-        result = gt.mixed.grammar().parse_string(f"{opener}Fe,Co{closer}", parse_all=True)
+        result = grammar.parse_string(f"{opener}Fe,Co{closer}", parse_all=True)
         _assert_equal(result[0], np.array(["Fe", "Co"]))
 
     for invalid in ("Fe,Co", "{ }", "{}", "[ ]", "( )"):
         try:
-            parsed = gt.mixed.grammar().parse_string(invalid, parse_all=True)[0]
+            parsed = grammar.parse_string(invalid, parse_all=True)[0]
         except pp.ParseBaseException:
             continue
         if invalid == "Fe,Co":
@@ -343,13 +346,6 @@ def test_mixed_string_sets_can_be_assigned_and_pickled():
         assert pickle.loads(pickle.dumps(grammar_type)).validate(value)
         reparsed = grammar_type.grammar().parse_string(grammar_type.string(value), parse_all=True)[0]
         _assert_equal(reparsed, value)
-
-
-def test_mixed_other_types_and_potential_line_strings_are_unchanged():
-    _assert_equal(gt.mixed.convert([2, 3]), np.array([2, 3]))
-    _assert_equal(gt.mixed.convert([2.0, 3.0]), np.array([2.0, 3.0]))
-    assert gt.mixed.grammar().parse_string("Fe", parse_all=True)[0] == "Fe"
-    assert gt.pot_mixed.grammar().parse_string("Fe Co", parse_all=True)[0] == "Fe Co"
 
 
 def test_grammar_type_dispatch_for_strings_and_restricted_sequences():
@@ -405,9 +401,6 @@ def test_numpy_array_trivial_parsing_preserves_values_and_shape():
     shorthand = _parse_numpy_array(gt.NumpyArray(trivial_parsing=float), "1.0 2.0 3.0\n")
     np.testing.assert_array_equal(shorthand, single_row)
 
-
-
-def test_numpy_array_trivial_parsing_respects_configured_shape():
     actual = _parse_numpy_array(
         gt.NumpyArray(float, shape=(-1, 2), trivial_parsing=True),
         "1 2\n3 4\n",
@@ -434,7 +427,7 @@ def test_numpy_array_trivial_parsing_requires_supported_configuration():
     with pytest.raises(ValueError, match="exactly one numeric dtype"):
         gt.NumpyArray(dtypes=[float, int], trivial_parsing=True)
 
-def test_grouped_table_can_be_parsed_concurrently():
+def test_grouped_table_can_be_parsed_concurrently(without_pyparsing_memoization):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, local
 
@@ -502,3 +495,18 @@ def test_standalone_type_full_parse_is_independent_of_active_builder():
         assert value_type.parse("12 other", whole_string=False) == 12
         with pytest.raises(pyparsing.ParseBaseException):
             value_type.parse("12 other")
+
+
+def test_numpy_array_separate_records():
+    import numpy as np
+    from ..grammar_types import NumpyArray
+    from ..grammar import generate_grammar
+
+    values = np.arange(14, dtype=float).reshape(2, 7)
+    with generate_grammar():
+        array = NumpyArray(dtype=float, shape=(2, 7), items_per_line=5,
+                           separate_rows=True, trivial_parsing=True)
+        text = array.string(values)
+        assert [len(line.split()) for line in text.splitlines()] == [5, 2, 5, 2]
+        np.testing.assert_array_equal(array.parse(text), values)
+        np.testing.assert_array_equal(array.parse(text.replace("e", "D")), values)

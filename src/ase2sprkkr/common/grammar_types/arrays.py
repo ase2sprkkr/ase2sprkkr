@@ -698,7 +698,8 @@ class Table(GrammarType):
         if self.repeat_sparse:
             line = line | self.repeat_sparse_sequence.grammar(param_name)
 
-        grammar = delimitedList(line, line_end)
+        newline = copy.deepcopy(line_end)
+        grammar = delimitedList(line, newline)
 
         if self.group_size:
             # Keep the header value in this parse's tokens, not on a shared
@@ -710,7 +711,7 @@ class Table(GrammarType):
 
         if self.header:
             if self.free_header:
-                fh = pp.SkipTo(line_end) + line_end
+                fh = pp.SkipTo(newline) + newline
                 if callable(self.free_header):
                     fh.add_condition_ex(
                         lambda x: self.free_header(x[0]),
@@ -731,7 +732,7 @@ class Table(GrammarType):
                 header = pp.And(list(names()))
                 for i in self.special_columns():
                     header = i.add_header_grammar(header)
-                grammar = pp.Suppress(header + pp.lineEnd) + grammar
+                grammar = pp.Suppress(header + pp.LineEnd()) + grammar
 
         def data_numbering(s, loc, x):
             datas = x[1::2]

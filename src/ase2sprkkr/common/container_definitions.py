@@ -15,6 +15,7 @@ from .warnings import DataValidityError
 from .native_preset_io import reading_preset
 import re
 import inspect
+from copy import deepcopy
 from io import StringIO
 
 
@@ -350,7 +351,8 @@ class ContainerDefinition(RealItemDefinition):
             custom_value = self.custom_member_grammar(self.excluded_names_condition())
         else:
             custom_value = None
-        delimiter = delimiter or self.delimiter
+        delimiter = delimiter or deepcopy(self.delimiter)
+        repeated_limits = {}
 
         def repeated_grammars():
             """If the item can be repeated, do it here - we don't know, whether there is a fixed order in any way
@@ -363,7 +365,11 @@ class ContainerDefinition(RealItemDefinition):
                 if not g:
                     continue
                 if i.is_repeated and i.repeated_with_name:
-                    g = i.repeated_count.grammar(g, i.repeated_delimiter if i.repeated_delimiter is not None else delimiter)
+                    g = i.repeated_count.grammar(g, deepcopy(i.repeated_delimiter) if i.repeated_delimiter is not None else delimiter)
+                    if not self.force_order:
+                        upper_bound = i.repeated_count.parsed_upper_bound()
+                        if upper_bound is not None:
+                            repeated_limits[i.name] = upper_bound
                 yield i, g
 
         def grammars():
@@ -439,6 +445,13 @@ class ContainerDefinition(RealItemDefinition):
 
         def parse_values(tokens):
             parsed = dict_from_parsed(tokens.asList(), allow_incomplete=allow_incomplete)
+            # The unordered grammar can match multiple individually valid groups.
+            # Enforce the upper bound on their combined result as well.
+            for name, upper_bound in repeated_limits.items():
+                if name in parsed:
+                    upper = upper_bound()
+                    if upper is not None and len(parsed[name]) > upper:
+                        raise pp.ParseException(f"Item {self[name].get_path()} can occur at most {upper} times")
             # Ordered grammars enforce presence themselves in strict mode.
             # In incomplete mode they, too, must report omitted members.
             if not self.force_order or allow_incomplete:
@@ -464,7 +477,7 @@ class ContainerDefinition(RealItemDefinition):
         if self.write_last_delimiter:
             values = values + pp.Optional(delimiter)
         if self.is_repeated and not self.repeated_with_name:
-            values = self.repeated_count.grammar(values, self.repeated_delimiter)
+            values = self.repeated_count.grammar(values, deepcopy(self.repeated_delimiter))
             #values = pp.Group(values, aslist=True).set_name(f"<{self.name}[]>")
             values = pp.Group(values, aslist=True).set_name(f"<{self.name}[]>")
         return values
@@ -477,7 +490,7 @@ class ContainerDefinition(RealItemDefinition):
         return self[name].allow_duplication()
 
     def _create_grammar(self, allow_dangerous=False, *, allow_incomplete=False):
-        delimiter = self.delimiter
+        delimiter = deepcopy(self.delimiter)
         values = self._grammar_of_values(
             allow_dangerous, delimiter, allow_incomplete=allow_incomplete
         )
@@ -486,12 +499,11 @@ class ContainerDefinition(RealItemDefinition):
         return out
 
     @classmethod
-    @cache
     def delimited_custom_value_grammar(cls):
         """Return the grammar for the custom child with delimiter.
         The delimiter can delimite it either from the previous child or from the section name."""
 
-        return cls.child_class.delimiter + cls.custom_value_grammar()
+        return deepcopy(cls.child_class.delimiter) + deepcopy(cls.custom_value_grammar())
 
     custom_name_characters = pp.alphanums + "_-()"
     """ Which characters can appears in an unknown child (value/section) name """
@@ -680,11 +692,10 @@ class SectionDefinition(ContainerDefinition):
     """ Just the name that appears in the grammar, when it is printed."""
 
     @classmethod
-    @cache
     def delimited_custom_value_grammar(cls):
         gt = cls.custom_class.grammar_type
         # here the child (Value) class delimiter should be used
-        out = cls.child_class.delimiter + gt.grammar()
+        out = deepcopy(cls.child_class.delimiter) + gt.grammar()
         optional, df, _ = gt.missing_value()
         if optional:
             out = out | pp.Empty().set_parse_action(lambda x: df)
@@ -741,6 +752,10 @@ class ConfigurationRootDefinition(ContainerDefinition):
         super().__init__(name, members, **kwargs)
         self._finalize()
 
+    def create_object(self):
+        self._finalize()
+        return self.result_class(definition=self)
+
     @property
     def sections(self):
         return self._members
@@ -772,8 +787,9 @@ class ConfigurationRootDefinition(ContainerDefinition):
         return out
 
     def add_ignored(self, grammar):
-        grammar = pp.Suppress(pp.Regex(r"(\s*\n)*")) + grammar
-        grammar = grammar.ignore("#" + pp.restOfLine + pp.LineEnd())
+        grammar = pp.Suppress(pp.Regex(r"(\s*\n)*").leave_whitespace()) + grammar
+        # Skip preceding blank lines, not the newline separating the next item.
+        grammar = grammar.ignore(pp.Regex(r"(?:\n[ \t\r]*)*#[^\n]*"))
         return grammar
 
     def _generic_info(self):

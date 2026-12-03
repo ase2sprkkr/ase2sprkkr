@@ -242,6 +242,10 @@ def _scan_task_selectors(text, known_selectors):
         return ()
 
     section = " ".join(parts)
+    for assignment in _TASK_ASSIGNMENT.finditer(section):
+        name, _, value = assignment.group().partition("=")
+        if name.strip().upper() == "TASK" and value.strip().upper() not in known_selectors:
+            raise NativeInputError(f"Unknown TASK selector: {value.strip()}")
     section = _TASK_ASSIGNMENT.sub(" ", section)
     return tuple(
         match.group().upper()

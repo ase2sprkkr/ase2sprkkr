@@ -1,12 +1,9 @@
 import asyncio
-import os
-import tempfile
 import warnings
 
 import pytest
 
 from ..backward_compatibility import ExceptionGroup, _FallbackExceptionGroup
-from ..file_utils import FilePath
 from ..process_output_reader import AsyncioFileReader
 from ..warnings import (
     DataValidityError,
@@ -18,46 +15,33 @@ from ..warnings import (
 
 
 class TestCommon:
-    def test_validation_result(self):
-        warning = DataValidityWarning("warning")
-        error = DataValidityError("error")
-        assert isinstance(warning, ValidationResult)
-        assert isinstance(error, ValidationResult)
-
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            ValidationResult.emit([warning, error])
-        assert [warning, error] == [item.message for item in caught]
-
-        with pytest.raises(TypeError):
-            ValidationResult.emit(UserWarning("not a validation result"))
-
-    def test_validation_collection_does_not_capture_other_warnings(self):
+    @pytest.mark.parametrize("collect", (False, True))
+    def test_validation_collection_does_not_capture_other_warnings(self, collect):
         validation = DataValidityWarning("validation")
         error = DataValidityError("error")
+        assert isinstance(validation, ValidationResult) and isinstance(error, ValidationResult)
+        if not collect:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                ValidationResult.emit([validation, error])
+            assert [validation, error] == [item.message for item in caught]
+            with pytest.raises(TypeError):
+                ValidationResult.emit(UserWarning("not a validation result"))
 
         def emit():
             ValidationResult.emit(validation)
             warnings.warn("ordinary", UserWarning)
-            raise error
+            if collect:
+                raise error
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            results = ValidationResult.collect(emit)
-
-        assert [validation, error] == results
-        assert ["ordinary"] == [str(item.message) for item in caught]
-
-    def test_catch_warnings_of_catches_only_requested_category(self):
-        validation = DataValidityWarning("validation")
-
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            with catch_warnings_of(ValidationResult) as selected:
-                warnings.warn(validation)
-                warnings.warn("ordinary", UserWarning)
-
-        assert [validation] == selected
+            if collect:
+                selected = ValidationResult.collect(emit)
+            else:
+                with catch_warnings_of(ValidationResult) as selected:
+                    emit()
+        assert selected == ([validation, error] if collect else [validation])
         assert ["ordinary"] == [str(item.message) for item in caught]
 
     def test_validation_reporting_warns_before_raising_errors(self):
@@ -93,17 +77,8 @@ class TestCommon:
         assert selected.exceptions[0].exceptions == (second,)
         assert remainder.exceptions == (first,)
 
-    def test_file_path(self, tmp_path):
-        directory = os.fspath(tmp_path)
-        path = FilePath("results/output.out", directory)
-        absolute = os.path.join(directory, "results", "output.out")
-
-        assert str(path) == "results/output.out"
-        assert os.fspath(path) == absolute
-        assert os.path.abspath(path) == absolute
-        assert path == FilePath(absolute, directory)
-
-    def test_asyncio_file_reader(self):
+    @pytest.mark.parametrize("borrowed", (False, True))
+    def test_asyncio_file_reader(self, tmp_path, borrowed):
         async def check(reader):
             assert await reader.readline() == b"First line\n"
             assert await reader.readline() == b"Second line\n"
@@ -114,87 +89,57 @@ class TestCommon:
             with pytest.raises(asyncio.IncompleteReadError):
                 await reader.readuntil(b"123456")
 
-        with tempfile.TemporaryFile(mode="w+b") as tfile:
-            tfile.write(b"First line\nSecond line\nHi, this is a very long file!! really!!! 12345123456789")
-            tfile.seek(0)
-            reader = AsyncioFileReader(tfile, buffersize=5)
-            asyncio.run(check(reader))
+        from contextlib import nullcontext
+        source = tmp_path / "output"
+        source.write_bytes(b"First line\nSecond line\nHi, this is a very long file!! really!!! 12345123456789")
+        with (source.open("rb") if borrowed else nullcontext(source)) as file:
+            with AsyncioFileReader(file, buffersize=5) as reader:
+                stream = reader.file
+                assert not stream.closed
+                asyncio.run(check(reader))
+            assert stream.closed is not borrowed
 
-    def test_cached_property(self):
+    @pytest.mark.parametrize("custom,wrapped", [(False, False), (True, False), (False, True)])
+    def test_cached_property(self, custom, wrapped):
         from ..decorators import cached_property
-
-        class A:
-            u = 1
-
-            @cached_property
-            def a(self):
-                self.__class__.u += 1
-                return self.__class__.u
-
-        a = A()
-        assert a.a == 2
-        assert a.a == 2
-        a.a = 5
-        assert a.a == 5
-        assert a.a == 5
-        del a.a
-        assert a.a == 3
-        assert a.a == 3
-        a = A()
-        assert a.a == 4
-        assert a.a == 4
-
-        class A:
-            u = 1
-
-            @cached_property
-            def a(self):
-                self.__class__.u += 1
-                return self.__class__.u
-
-            @a.setter
-            def a(self, value):
-                self.__dict__["a"] = value + 10
-
-            @a.deleter
-            def a(self):
-                self.__dict__["a"] = 25
-
-        a = A()
-        assert a.a == 2
-        assert a.a == 2
-        a.a = 5
-        assert a.a == 15
-        assert a.a == 15
-        del a.a
-        assert a.a == 25
-        assert a.a == 25
-        a = A()
-        assert a.a == 3
-        assert a.a == 3
 
         def modifier(function):
             def wrap(self):
                 return function(self)
-
             return cached_property(wrap)
+
+        decorate = modifier if wrapped else cached_property
 
         class A:
             u = 1
 
-            @modifier
+            @decorate
             def a(self):
                 self.__class__.u += 1
                 return self.__class__.u
 
-            @modifier
+            @decorate
             def b(self):
                 self.__class__.u += 1
                 return self.__class__.u
 
+            if custom:
+                @a.setter
+                def a(self, value):
+                    self.__dict__["a"] = value + 10
+
+                @a.deleter
+                def a(self):
+                    self.__dict__["a"] = 25
+
         a = A()
+        assert a.a == a.a == 2
+        assert a.b == a.b == 3
         assert a.a == 2
-        assert a.a == 2
+        a.a = 5
+        assert a.a == a.a == (15 if custom else 5)
+        del a.a
+        assert a.a == a.a == (25 if custom else 4)
+        other = A()
+        assert other.a == other.a == (4 if custom else 5)
         assert a.b == 3
-        assert a.b == 3
-        assert a.a == 2

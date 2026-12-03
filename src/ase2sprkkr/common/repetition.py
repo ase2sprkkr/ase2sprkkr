@@ -3,7 +3,7 @@
 from enum import Enum, nonmember
 from numbers import Integral
 from typing import Callable, TYPE_CHECKING, Union
-from pyparsing import DelimitedList, Empty
+from pyparsing import DelimitedList, Empty, Optional
 import numpy as np
 
 from .dependencies import DependentValue
@@ -159,7 +159,7 @@ class RepeatedItemGrammar:
             return NotRepeatedItemGrammar.I
         if count is None:
             return AnyRepeatedItemGrammar.I
-        if isinstance(count, int):
+        if isinstance(count, (int, tuple)):
             return ConstRepeatedItemGrammar(count)
         if isinstance(count, RepeatedItemGrammar):
             return count
@@ -172,6 +172,10 @@ class RepeatedItemGrammar:
     def grammar(self, grammar, delimiter):
         """ Returns a grammar for repeated item """
         raise NotImplementedError()
+
+    def parsed_upper_bound(self):
+        """Return a parser-local accessor for a bounded repetition, if any."""
+        return None
 
     def copy(self):
         return self
@@ -187,6 +191,8 @@ class RepeatedItemGrammar:
         if min == max == 1:
             #pyparsing has a bug for DelimitedList(min=1, max=1)
             return TokenConverter(grammar).add_parse_action(lambda x: x.as_list())
+        if min == 0:
+            return Optional(RepeatedItemGrammar._delimited_list(grammar, delimiter, 1, max))
         return DelimitedList(grammar, delimiter, min=min, max=max).set_parse_action(lambda x: x.as_list())
 
 class NotRepeatedItemGrammar(RepeatedItemGrammar):
@@ -251,13 +257,16 @@ class ConstRepeatedItemGrammar(ValidatedRepeatedItemGrammar):
     """ Grammar constructor for item with const number of items """
 
     def __init__(self, count):
-        self.count = count, count if isinstance(count, int) else count
+        self.count = (count, count) if isinstance(count, int) else count
 
     def limits(self, item):
         return self.count
 
     def grammar(self, grammar, delimiter):
         return self._delimited_list(grammar, delimiter or '', self.count[0], self.count[1])
+
+    def parsed_upper_bound(self):
+        return lambda: self.count[1]
 
 
 class VariableRepeatedItemGrammar(ValidatedRepeatedItemGrammar):
@@ -282,6 +291,7 @@ class VariableRepeatedItemGrammar(ValidatedRepeatedItemGrammar):
 
     def _set_count(self, value, state):
         lower, upper = self._limits(value)
+        state["upper"] = upper
         with generate_grammar():
             state["forward"] << self._delimited_list(
                 state["item_grammar"], state["delimiter"], lower, upper
@@ -298,6 +308,10 @@ class VariableRepeatedItemGrammar(ValidatedRepeatedItemGrammar):
         state["item_grammar"] = grammar
         state["delimiter"] = delimiter or ''
         return state["forward"]
+
+    def parsed_upper_bound(self):
+        state = self.dependency.grammar_state()
+        return lambda: state["upper"]
 
     def copy(self):
         return VariableRepeatedItemGrammar(self.dependency)

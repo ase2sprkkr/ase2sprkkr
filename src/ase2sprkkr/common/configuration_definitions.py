@@ -473,8 +473,8 @@ class RealItemDefinition(BaseDefinition):
          repeated_delimiter: string
             The delimiter used between repeated instances of self, if not repeated_with_name
 
-         repeated_count: string or int or callable
-            The number of repetitions. If string, the repetition is given from the parsed value at that exact
+         repeated_count: string or int or tuple or callable
+            The number of repetitions, or a (minimum, maximum) tuple. If string, the repetition is given from the parsed value at that exact
             path; ``..`` selects the parent section (for example ``..NPAN``). If callable, the function is called
             on the values of the local options named by its parameters.
 
@@ -939,10 +939,6 @@ class Switch(ControlDefinition):
 
     create_object = None
 
-    with generate_grammar():
-        empty = pp.Empty()
-        empty.set_name("<DISABLED>")
-
     def __init__(self, item, values, condition=lambda x: x, name=None, template=None):
         """
         Parameters
@@ -1027,11 +1023,13 @@ class Switch(ControlDefinition):
         """
         if not self.container.force_order:
             return grammar
-        f = Forward(self.empty)
+        # Ignore rules are mutable and belong to this compiled branch only.
+        empty = pp.Empty().set_name("<DISABLED>")
+        f = Forward(empty)
         f.set_name(f"<IF* ? THEN {str(grammar)}")
 
-        grammar_build_state(self)["grammars"][definition.name] = (grammar, f)
-        register_grammar_reset(lambda: f << self.empty)
+        grammar_build_state(self)["grammars"][definition.name] = (grammar, f, empty)
+        register_grammar_reset(lambda: f << empty)
         return f
 
     def item_hook(self, grammar):
@@ -1042,24 +1040,16 @@ class Switch(ControlDefinition):
 
         def choose(value):
 
-            def ok(original, forward):
-                forward << original
-                return True
-
-            def not_ok(original, forward):
-                forward << self.empty
-                return False
-
             for k, items in self.values.items():
-                fn = ok if k == value else not_ok
-                for kk, i in items.items():
-                    tpl = grammars.get(i.name, None)
+                for i in items.values():
+                    tpl = grammars.get(i.name)
                     if tpl:
-                        fn(tpl[0], tpl[1])
+                        original, forward, empty = tpl
+                        forward << (original if k == value else empty)
                     elif i.output_definition.has_grammar():
                         raise KeyError(f"In Switch, the item {i.name} for case {value} was not prepared")
 
-        return grammar.add_parse_action(lambda x: choose(x[0][1]) and x)
+        return grammar.add_parse_action(lambda x: choose(self.fn(x[0][1])) and x)
 
     def remove_from_container(self):
         if self.container:

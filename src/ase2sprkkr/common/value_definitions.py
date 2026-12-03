@@ -159,7 +159,6 @@ class ValueDefinition(RealItemDefinition):
         default_value_from_container=None,
         written_name=None,
         fixed_value=None,
-        init_by_default=False,
         result_is_visible=False,
         info=None,
         description=None,
@@ -212,9 +211,6 @@ class ValueDefinition(RealItemDefinition):
           If it is given, this option have a fixed_value value (provided by this parameter),
           that can not be changed by an user.
           #TODO - currently, callback (as in default_value) is not supported
-
-        init_by_default: bool
-          If the value is not set, init it by default
 
         result_is_visible: bool
           If True, the result (see the result property of :class:`Option`) assigned to the
@@ -345,7 +341,6 @@ class ValueDefinition(RealItemDefinition):
         else:
             self.is_always_added = is_always_added
 
-        self.init_by_default = init_by_default
         self.is_stored = self.__class__.is_stored if is_stored is None else is_stored
 
         if fixed_value is None:
@@ -670,7 +665,7 @@ class ValueDefinition(RealItemDefinition):
             body = body ^ danger
 
         if delimiter:
-            body = delimiter + body
+            body = copy_module.deepcopy(delimiter) + body
 
         optional, df, _ = type.missing_value()
         if optional:

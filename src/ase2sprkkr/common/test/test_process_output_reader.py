@@ -6,7 +6,7 @@ import pytest
 
 from ..async_utils import run_coro_sync
 from ..process_output_reader import (
-    AsyncioFileReader, ProcessOutputParser, LineProgressParser, ObservedLineStream,
+    ProcessOutputParser, LineProgressParser, ObservedLineStream,
 )
 
 
@@ -72,16 +72,6 @@ def test_process_parser_reads_output_without_owning_caller_streams(tmp_path, run
             assert not stream.closed
             stream.seek(0)
             assert stream.read() == expected
-
-
-def test_reader_only_closes_streams_that_it_opens(tmp_path):
-    source = tmp_path / "output"
-    source.write_bytes(b"data")
-
-    with AsyncioFileReader(source) as reader:
-        owned = reader.file
-        assert not owned.closed
-    assert owned.closed
 
 
 def test_observed_line_stream_preserves_structured_reads():

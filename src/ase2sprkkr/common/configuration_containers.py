@@ -926,19 +926,18 @@ class RootConfigurationContainer(ConfigurationContainer):
                 file, allow_dangerous=allow_dangerous,
                 allow_incomplete=allow_incomplete,
             )
+        self._apply_parsed_values(values, parse_issues, clear_first=clear_first,
+                                  report_invalid=report_invalid)
+        self._filename = filename_from_file(file, None)
+
+    def _apply_parsed_values(self, values, parse_issues, *, clear_first=True, report_invalid=None):
         # Preset fragments allow missing required fields, but not invalid supplied values.
-        # Edit-phase validation preserves atomicity without parse-time omission checks.
         reason = "set" if reading_preset() else "parse"
         with self._mutation(reason, report_invalid=report_invalid) as (transaction, policy):
             policy.add_semantic(parse_issues)
             if clear_first:
                 self.stage_clear(transaction, check_required=False)
-            self.stage(
-                transaction,
-                values,
-                unknown="add",
-            )
-        self._filename = filename_from_file(file, None)
+            self.stage(transaction, values, unknown="add")
 
     @property
     def original_filename(self):

@@ -212,8 +212,6 @@ class Option(BaseOption):
         """
         d = self._definition
         value = self._value_or_default()
-        if not d.is_generated and d.init_by_default and self._value is None:
-            self._value = self._pack_value(value)
         if isinstance(value, DangerousValue) and unpack:
             value = value()
         if d.is_repeated.is_dict and not all_values:

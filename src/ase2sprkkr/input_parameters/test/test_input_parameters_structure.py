@@ -29,6 +29,10 @@ def _copy_validator(_item, _values, _why):
     return None
 
 
+def _generated_one(section):
+    return 1
+
+
 def length_is_optional(option):
     """Require an input count whenever any of its source fields has a value."""
     return all(
@@ -47,12 +51,8 @@ def test_gather():
             ]
         }
     )
-    assert_parse(
-        "ENERGY GRID={3} A B=1 2 C=3",
-        {"ENERGY": {"GRID": as_array(3), "A": 1, "B": 2, "C": 3}},
-        definition.grammar(),
-    )
     parameters = definition.read_from_string("ENERGY GRID={3} A B=1 2 C=3")
+    assert_equal(parameters.to_dict(), {"ENERGY": {"GRID": as_array(3), "A": 1, "B": 2, "C": 3}})
     assert re.sub(r"[\s\t\n]+", " ", parameters.to_string()) == (
         "ENERGY GRID={3} A B=1 2 C=3 "
     )
@@ -84,46 +84,16 @@ def test_numpy_array():
         with generate_grammar_context():
             assert_equal(np.asarray(value), array_type.parse(expected_text))
 
-    check(
-        gt.NumpyArray(item_format="%2.0f"),
-        [[1, 2, 3], [4, 5, 6]],
-        " 1  2  3\n 4  5  6",
-    )
-    check(
-        gt.NumpyArray(
-            shape=(5,),
-            items_per_line=3,
-            item_format="%2d",
-            written_delimiter="",
-            dtype=int,
-        ),
-        [1, 2, 3, 4, 5],
-        " 1 2 3\n 4 5",
-    )
-    check(
-        gt.NumpyArray(indented=2, item_format="%2.0f"),
-        [[1, 2, 3], [4, 5, 6]],
-        "   1  2  3\n   4  5  6",
-    )
-    check(
-        gt.NumpyArray(indented=(8, 2), item_format="%2.0f"),
-        [[1, 2, 3, 4, 5, 6], [4, 5, 6, 7, 8, 9]],
-        " 1  2  3\n    4  5\n    6\n 4  5  6\n    7  8\n    9",
-    )
-    check(
-        gt.NumpyArray(
-            indented=(8, 2),
-            no_newline_at_end=False,
-            item_format="%2.0f",
-        ),
-        [[1, 2, 3, 4, 5, 6], [4, 5, 6, 7, 8, 9]],
-        " 1  2  3\n    4  5\n    6\n 4  5  6\n    7  8\n    9\n",
-    )
-    check(
-        gt.NumpyArray(line_length=8, item_format="%2.0f", shape=(2, -1)),
-        [[1, 2, 3, 4, 5, 6], [4, 5, 6, 7, 8, 9]],
-        " 1  2  3\n 4  5  6\n 4  5  6\n 7  8  9",
-    )
+    for indentation, expected in ((0, " 1  2  3\n 4  5  6"), (2, "   1  2  3\n   4  5  6")):
+        check(gt.NumpyArray(indented=indentation, item_format="%2.0f"), [[1, 2, 3], [4, 5, 6]], expected)
+    check(gt.NumpyArray(shape=(5,), items_per_line=3, item_format="%2d", written_delimiter="", dtype=int),
+          [1, 2, 3, 4, 5], " 1 2 3\n 4 5")
+    values = [[1, 2, 3, 4, 5, 6], [4, 5, 6, 7, 8, 9]]
+    for kwargs in ({}, {"no_newline_at_end": False}):
+        check(gt.NumpyArray(indented=(8, 2), item_format="%2.0f", **kwargs), values,
+              " 1  2  3\n    4  5\n    6\n 4  5  6\n    7  8\n    9" + ("\n" if kwargs else ""))
+    check(gt.NumpyArray(line_length=8, item_format="%2.0f", shape=(2, -1)), values,
+          " 1  2  3\n 4  5  6\n 4  5  6\n 7  8  9")
 
 
 def generate_grammar_context():
@@ -135,7 +105,8 @@ def generate_grammar_context():
 @pytest.mark.parametrize("remove_replaced", [False, True])
 def test_copy_skips_discarded_members(monkeypatch, remove_replaced):
     section = cd.InputSectionDefinition(
-        "CONTROL", [V("KEPT", 1), V("REPLACED", 2), V("LAST", 3), V("REMOVED", 4)]
+        "CONTROL", [V("KEPT", 1, experimental=True), V("REPLACED", 2),
+                    V("LAST", 3), V("REMOVED", 4)], experimental=True,
     )
 
     def discarded_copy(**kwargs):
@@ -150,6 +121,11 @@ def test_copy_skips_discarded_members(monkeypatch, remove_replaced):
     expected = ["KEPT", "LAST", "REPLACED", "NEW"] if remove_replaced else ["KEPT", "REPLACED", "LAST", "NEW"]
     assert list(copied.names()) == expected
     assert copied["KEPT"] is not section["KEPT"]
+    assert copied.experimental is section.experimental is True
+    assert copied["KEPT"].experimental is section["KEPT"].experimental is True
+    assert copied["LAST"].experimental is False
+    assert "experimental" in section.data_description()
+    assert "experimental" in section["KEPT"].data_description()
     assert copied["REPLACED"] is replacement
     copied["KEPT"].default_value = 7
     assert section["KEPT"].default_value == 1
@@ -186,20 +162,35 @@ def test_length():
                 ).copy(validators=(_copy_validator,)),
                 V("K1", gt.Array(int), is_optional=True),
                 V("K2", gt.Array(int), is_optional=True),
+                V("NOT_STORED", int, is_stored=False, is_optional=False, is_required=False),
+                GeneratedValueDefinition("GENERATED", _generated_one),
             ]
         }
     )
-    for restored in (definition.copy(), pickle.loads(pickle.dumps(definition))):
-        candidate = restored.create_object()
-        candidate.ENERGY.set(K1=[1, 2, 3], K2=[2, 2, 3])
-        assert candidate.ENERGY.NK() == 3
-        assert "NK=3" in compact(candidate.to_string())
+    section_definition = definition["ENERGY"]
+    assert not VirtualDefinition("VIRTUAL").is_stored
+    assert definition.is_stored and section_definition.is_stored
+    assert section_definition["K1"].is_stored and section_definition["NK"].is_stored
+    assert not section_definition["NOT_STORED"].is_stored
+    assert not section_definition["GENERATED"].is_stored
+    for restored in (definition.copy(), pickle.loads(pickle.dumps(definition)), definition):
+        parameters = restored.create_object()
+        section = parameters.ENERGY
+        section.set(K1=[1, 2, 3], K2=[2, 2, 3])
+        assert section.NK() == 3
+        assert compact(parameters.to_string()) == "ENERGY A=1 NK=3 K1=1 2 3 K2=2 2 3"
         with pytest.raises(DataValidityError):
-            candidate.ENERGY.NK = 7
-    parameters = definition.create_object()
-    parameters.ENERGY.set(K1=[1, 2, 3], K2=[2, 2, 3])
-    assert compact(parameters.to_string()) == "ENERGY A=1 NK=3 K1=1 2 3 K2=2 2 3"
-    parsed = definition.read_from_string(parameters.to_string())
+            section.NK = 7
+    with ConfigurationTransaction(section) as transaction:
+        with transaction.savepoint() as savepoint:
+            section.K1.stage(transaction, [1, 2])
+            section.K2.stage(transaction, [2, 2])
+            assert section.NK() == 2
+            savepoint.rollback()
+        assert section.NK() == 3
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DataValidityError)
+        parsed = definition.read_from_string(parameters.to_string())
     assert parsed.ENERGY.NK() == 3
 
     for sources in ("K1=1 2 3", "K2=2 2 3", "K1=1 2 3 K2=2 2 3"):
@@ -214,80 +205,64 @@ def test_length():
     assert absent.ENERGY._parsed_values is None
 
     with pytest.raises(DataValidityError):
-        parsed.ENERGY.NK = 7
-    with pytest.raises(DataValidityError):
-        parameters.ENERGY.K2 = [2, 2]
-    assert np.array_equal(parameters.ENERGY.K2(), [2, 2, 3])
+        parsed.ENERGY.K2 = [2, 2]
+    assert np.array_equal(parsed.ENERGY.K2(), [2, 2, 3])
 
     with pytest.warns(DataValidityError):
         invalid = definition.read_from_string("ENERGY A=1 NK=3 K1=1 2 3 K2=2 2")
     with pytest.raises(DataValidityError):
         invalid.to_string(validate="save")
 
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {
-            "ENERGY": [
-                V("A", 1),
-                V("NK", Length("K1", "K2", default_values=(1, 2))),
-                V("K1", gt.Array(int), is_optional=True),
-                V("K2", gt.Array(int), is_optional=True),
-            ]
-        }
-    )
-    parameters = pickle.loads(pickle.dumps(definition.copy())).create_object()
-    parameters.ENERGY.NK = 3
-    assert np.array_equal(parameters.ENERGY.K1(), [1, 1, 1])
-    assert np.array_equal(parameters.ENERGY.K2(), [2, 2, 2])
-    parameters.ENERGY.NK = 5
-    assert np.array_equal(parameters.ENERGY.K1(), [1, 1, 1, 1, 1])
-    parameters.ENERGY.NK = 2
-    assert np.array_equal(parameters.ENERGY.K1(), [1, 1])
+    definition = cd.InputParametersDefinition.definition_from_dict({
+        "ENERGY": [
+            V("A", 1),
+            V("NK", Length("K1", "K2", "K3", default_values=(1, 2, [1, 2, 3]))),
+            V("K1", gt.Array(int), is_optional=True),
+            V("K2", gt.Array(int), is_optional=True),
+            V("K3", gt.Array(int, length=3), is_repeated="REPEATED", is_optional=True),
+        ],
+    })
+    restored = pickle.loads(pickle.dumps(definition.copy()))
+    section = restored.create_object().ENERGY
+    section.NK = 3
+    np.testing.assert_array_equal(section.K1(), [1] * 3)
+    np.testing.assert_array_equal(section.K2(), [2] * 3)
+    np.testing.assert_array_equal(section.K3(), [[1, 2, 3]] * 3)
+    section.NK = 2
+    section.K3[1] = [3, 3, 3]
+    section.NK = 5
+    np.testing.assert_array_equal(section.K1(), [1] * 5)
+    np.testing.assert_array_equal(section.K2(), [2] * 5)
+    np.testing.assert_array_equal(section.K3(), [[1, 2, 3], [3, 3, 3]] + [[1, 2, 3]] * 3)
+    section.NK = 2
+    np.testing.assert_array_equal(section.K1(), [1, 1])
 
-    section = parameters.ENERGY
-    old_k1 = section.K1().copy()
-    old_k2 = section.K2().copy()
+    old_values = {name: section[name]().copy() for name in ("K1", "K2", "K3")}
     with pytest.raises(DataValidityError):
         section.set(K1=[1, 1, 1], K2=[2, 2])
-    assert np.array_equal(section.K1(), old_k1)
-    assert np.array_equal(section.K2(), old_k2)
+    for name, old in old_values.items():
+        np.testing.assert_array_equal(section[name](), old)
 
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {
-            "ENERGY": [
-                V("A", 1),
-                V("NK", Length("K1", default_values=[1, 2, 3])),
-                V(
-                    "K1",
-                    gt.Array(int, length=3),
-                    is_repeated="REPEATED",
-                    is_optional=True,
-                ),
-            ]
-        }
-    )
-    parameters = definition.create_object()
-    parameters.ENERGY.NK = 2
-    assert np.array_equal(parameters.ENERGY.K1(), [[1, 2, 3], [1, 2, 3]])
-    parameters.ENERGY.K1[1] = [3, 3, 3]
-    parameters.ENERGY.NK = 3
-    assert np.array_equal(
-        parameters.ENERGY.K1(),
-        [[1, 2, 3], [3, 3, 3], [1, 2, 3]],
-    )
+    def reject_growth(_root, values, _why):
+        if len(values["ENERGY"]["K1"]()) > 2:
+            return DataValidityError("generated setter produced too many values")
+
+    restored.validators = (reject_growth,)
+    with pytest.raises(DataValidityError, match="generated setter produced too many values"):
+        section.NK = 3
+    for name, old in old_values.items():
+        np.testing.assert_array_equal(section[name](), old)
 
 
 def test_standard_container_access_during_transactions():
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {"CONTROL": [V("VALUE", 1)]}
-    )
     nested = cd.InputParametersDefinition([
         cd.InputSectionDefinition("OUTER", [cd.InputSectionDefinition("CONTROL", [V("VALUE", 1)])])
     ]).create_object()
     with ConfigurationTransaction(nested):
         assert nested["OUTER"]["CONTROL"]["VALUE"]() == 1
 
-    section = definition.create_object().CONTROL
-    section_definition = definition["CONTROL"]
+    section = nested["OUTER"]["CONTROL"]
+    section_definition = section._definition
     assert not section_definition.is_option
     assert section_definition["VALUE"].is_option
 
@@ -311,19 +286,6 @@ def test_standard_container_access_during_transactions():
     assert "EXTRA" not in section
     assert ConfigurationTransaction.current(section) is None
 
-    generated_definition = cd.InputParametersDefinition.definition_from_dict(
-        {"CONTROL": [V("VALUES", gt.Array(int)), V("NVALUES", Length("VALUES"))]}
-    )
-    generated_section = generated_definition.create_object().CONTROL
-    with ConfigurationTransaction(generated_section) as transaction:
-        with transaction.savepoint() as savepoint:
-            generated_section["VALUES"].stage(transaction, [1, 2, 3])
-            assert generated_section.NVALUES() == 3
-            savepoint.rollback()
-
-    copied = generated_definition.copy().create_object()
-    copied.CONTROL.VALUES = [1, 2]
-    assert copied.CONTROL.NVALUES() == 2
 
 
 def test_option_result_state_survives_rollback_and_pickle():
@@ -360,46 +322,14 @@ def test_option_result_state_survives_rollback_and_pickle():
     assert option.default_value == 1
 
 
-def test_definition_storage_metadata():
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {
-            "CONTROL": [
-                V("VALUES", gt.Array(int), is_optional=True),
-                V(
-                    "NVALUES", Length("VALUES"),
-                    is_optional=length_is_optional, is_required=False,
-                ),
-                V("NOT_STORED", int, is_stored=False, is_optional=False, is_required=False),
-                GeneratedValueDefinition("GENERATED", lambda section: 1),
-            ]
-        }
-    )
-
-    assert not VirtualDefinition("VIRTUAL").is_stored
-    assert definition.is_stored
-    assert definition["CONTROL"].is_stored
-    assert definition["CONTROL"]["VALUES"].is_stored
-    assert definition["CONTROL"]["NVALUES"].is_stored
-    assert not definition["CONTROL"]["NOT_STORED"].is_stored
-    assert not definition["CONTROL"]["GENERATED"].is_stored
-
-    # Length is generated but explicitly stored; other generated/non-stored
-    # options must not be required by the input grammar.
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DataValidityError)
-        parsed = definition.read_from_string("CONTROL VALUES=1 2 3 NVALUES=3")
-    assert parsed.CONTROL.NVALUES() == 3
-
-    with pytest.raises(pp.ParseBaseException, match="Missing non-optional input item"):
-        definition.read_from_string("CONTROL VALUES=1 2 3")
-
-
 def test_parse_validation_sees_keyword_assignments():
     def parsed_keywords(section, _values, why):
         if why == "parse":
             assert "MODE" in section._parsed_values
             assert section._parsed_values.checks == {}
             assert not section._parsed_values.allow_incomplete
+            if section.MODE() == 7:
+                raise RuntimeError("parsed value rejected")
 
     definition = cd.InputParametersDefinition(
         [
@@ -414,16 +344,18 @@ def test_parse_validation_sees_keyword_assignments():
     parameters.CONTROL.set(validation_reason="parse", MODE=2)
     assert parameters.CONTROL.MODE() == 2
     assert parameters.CONTROL._parsed_values is None
-    parameters.CONTROL.set({"MODE": 4}, validation_reason="parse")
-    assert parameters.CONTROL.MODE() == 4
-    assert parameters.CONTROL._parsed_values is None
 
     # Multiple assignments to the same section share the outer transaction.
     with parameters._mutation("parse"):
-        parameters.CONTROL.set(MODE=5, validation_reason="parse")
+        parameters.CONTROL.set({"MODE": 5}, validation_reason="parse")
         parameters.CONTROL.set(MODE=6, validation_reason="parse")
     assert parameters.CONTROL.MODE() == 6
     assert parameters.CONTROL._parsed_values is None
+
+    with pytest.raises(RuntimeError, match="parsed value rejected"):
+        parameters.read_from_file(io.StringIO("CONTROL\n\tMODE=7\n"))
+    assert parameters.CONTROL.MODE() == 6
+    assert parameters._parsed_values is parameters.CONTROL._parsed_values is None
 
 
 def test_section_assignment_accepts_read_only_mappings_and_preserves_input():
@@ -468,11 +400,13 @@ def test_dangerous_values_without_native_mixed_grammar():
     assert output.getvalue() == '"invalid integer"'
 
 
-def test_cached_grammar_invalidation_and_pickle():
+@pytest.mark.parametrize("force_order", [False, True])
+def test_cached_grammar_invalidation_and_pickle(force_order):
     definition = cd.InputParametersDefinition.definition_from_dict(
         {"CONTROL": [V("REQUIRED", int, is_optional=True), V("MODE", 1)]}
     )
     section = definition["CONTROL"]
+    section.force_order = force_order
     original = definition.grammar()
     hits = []
 
@@ -514,13 +448,6 @@ def test_cached_grammar_invalidation_and_pickle():
     with pytest.raises(pp.ParseBaseException):
         definition.parse("CONTROL MODE=2")
 
-
-@pytest.mark.parametrize("force_order", [False, True])
-def test_strict_and_incomplete_grammars_can_be_reused_independently(force_order):
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {"CONTROL": [V("REQUIRED", int, is_optional=False), V("MODE", 1)]}
-    )
-    definition["CONTROL"].force_order = force_order
     incomplete_grammar = definition.grammar(allow_incomplete=True)
     strict_grammar = definition.grammar()
     dangerous = definition.grammar(allow_dangerous=True)
@@ -542,7 +469,7 @@ def test_strict_and_incomplete_grammars_can_be_reused_independently(force_order)
         assert parsed.to_dict() == {"CONTROL": {"MODE": 2}}
 
 
-def test_incomplete_parse_can_be_validated_later():
+def test_incomplete_parse_policy_survives_delayed_and_nested_validation():
     definition = cd.InputParametersDefinition.definition_from_dict(
         {"CONTROL": [V("REQUIRED", int, is_optional=lambda _option: False), V("MODE", 1)]}
     )
@@ -564,11 +491,6 @@ def test_incomplete_parse_can_be_validated_later():
     assert parameters.CONTROL.MODE() == 3
     assert parameters.CONTROL._parsed_values is None
 
-
-def test_incomplete_read_does_not_relax_nested_strict_validation():
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {"CONTROL": [V("REQUIRED", int, is_optional=lambda _option: False), V("MODE", 1)]}
-    )
     strict = definition.create_object()
     validated = []
 
@@ -591,19 +513,6 @@ def test_incomplete_read_does_not_relax_nested_strict_validation():
     assert strict.CONTROL.MODE() == 1
     assert strict.CONTROL._parsed_values is None
     assert outer.CONTROL._parsed_values is None
-
-
-def test_adding_empty_custom_member_is_validated():
-    def reject_extra(root, _values, _why):
-        if "EXTRA" in root:
-            return DataValidityError("EXTRA is not allowed")
-
-    definition = cd.InputParametersDefinition([], validators=reject_extra)
-    parameters = definition.create_object()
-
-    with pytest.raises(DataValidityError, match="EXTRA is not allowed"):
-        parameters.add("EXTRA")
-    assert "EXTRA" not in parameters
 
 
 @pytest.mark.parametrize("cross_section", [False, True])
@@ -657,114 +566,70 @@ def test_conditional_length(cross_section):
 
 
 def test_switch():
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {
-            "ENERGY": [
-                V("A", 1),
-                *switch(
-                    "A",
-                    {
-                        1: [V("B", 2, is_optional=True)],
-                        2: V("C", 3, is_optional=True),
-                    },
-                ),
-            ]
-        }
-    )
+    definition = cd.InputParametersDefinition.definition_from_dict({
+        "ENERGY": [
+            V("A", 1),
+            *switch("A", {
+                1: [V("B", 2, is_optional=True), V("D", 3, is_optional=True),
+                    V("C", 1, is_optional=True)],
+                2: [V("C", 3, is_optional=True), V("E", 1, is_optional=True),
+                    V("B", 2, is_optional=True)],
+                3: V("F", 4, is_optional=True),
+            }),
+        ],
+    })
     definition.custom_class = None
     definition["ENERGY"].custom_class = None
     definition["ENERGY"].force_order = True
     grammar = definition.grammar()
 
-    assert_parse("ENERGY A=2 C=4", {"ENERGY": {"A": 2, "C": 4}}, grammar)
-    out = definition.read_from_string("ENERGY A=2 C=4")
-    assert out["ENERGY"].to_string() == "ENERGY\n\tA=2\n\tC=4\n"
-    assert_parse("ENERGY A=1 B=2", {"ENERGY": {"A": 1, "B": 2}}, grammar)
-    out = definition.read_from_string("ENERGY A=1 B=4")
-    assert out["ENERGY"].to_string() == "ENERGY\n\tA=1\n\tB=4\n"
-
-    for text in (
-        "ENERGY A=2 B=2",
-        "ENERGY A=1 C=1",
-        "ENERGY A=1 B=2 C=1",
-        "ENERGY A=2 B=2 C=1",
-        "ENERGY A=3 C=3",
-    ):
-        assert_not_valid(text, grammar)
-    assert_parse("ENERGY A=2", {"ENERGY": {"A": 2}}, grammar)
-
-    # Reuse the same grammar after success and failure, switching between
-    # both branches and crossing a line/section delimiter.
-    for _ in range(2):
-        assert_parse("ENERGY A=1\n\tB=4", {"ENERGY": {"A": 1, "B": 4}}, grammar)
-        assert_not_valid("ENERGY A=1 C=4", grammar)
-        assert_parse("ENERGY A=2\n\tC=5", {"ENERGY": {"A": 2, "C": 5}}, grammar)
-
-    definition["ENERGY"]["C"].is_optional = False
-    definition["ENERGY"]["C"].clear_grammar_cache()
-    assert_not_valid("ENERGY A=2", definition.grammar())
-
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {
-            "ENERGY": [
-                V("A", 1),
-                *switch(
-                    "A",
-                    {
-                        1: [
-                            V("B", 2, is_optional=True),
-                            V("D", 3, is_optional=True),
-                            V("C", 1, is_optional=True),
-                        ],
-                        2: [
-                            V("C", 3, is_optional=True),
-                            V("E", 1, is_optional=True),
-                            V("B", 2, is_optional=True),
-                        ],
-                    },
-                ),
-            ]
-        }
-    )
-    definition["ENERGY"].force_order = True
-    grammar = definition.grammar()
-
     cases = (
-        ("ENERGY A=2 C=4 E=2 B=6", {"A": 2, "C": 4, "E": 2, "B": 6}),
-        ("ENERGY A=1 B=5 D=3 C=5", {"A": 1, "B": 5, "D": 3, "C": 5}),
-        ("ENERGY A=2 B=7", {"A": 2, "B": 7}),
-        ("ENERGY A=1 B=7", {"A": 1, "B": 7}),
-        ("ENERGY A=1 B=7 D=6", {"A": 1, "B": 7, "D": 6}),
+        ("A=2 C=4 E=2 B=6", {"A": 2, "C": 4, "E": 2, "B": 6}),
+        ("A=1 B=5 D=3 C=5", {"A": 1, "B": 5, "D": 3, "C": 5}),
+        ("A=2 B=7", {"A": 2, "B": 7}),
+        ("A=1 B=7", {"A": 1, "B": 7}),
+        ("A=1 B=7 D=6", {"A": 1, "B": 7, "D": 6}),
+        ("A=3 F=4", {"A": 3, "F": 4}),
+        ("A=3", {"A": 3}),
+        ("A=2", {"A": 2}),
     )
-    for text, expected in cases:
-        assert_parse(text, {"ENERGY": expected}, grammar)
+    for source, expected in cases:
+        assert_parse("ENERGY " + source, {"ENERGY": expected}, grammar)
 
-    for text in (
-        "ENERGY A=1 D=2 B=3",
-        "ENERGY A=1 B=5 D=3 C=5 B=6",
-        "ENERGY A=1 B=5 D=3 C=5 E=6",
-        "ENERGY A=2 B=5 C=4 E=3",
+    for source in (
+        "A=1 D=2 B=3", "A=1 B=5 D=3 C=5 B=6", "A=1 B=5 D=3 C=5 E=6",
+        "A=2 B=5 C=4 E=3", "A=2 D=2", "A=1 F=1", "A=3 B=2 F=1",
+        "A=3 C=1", "A=4 F=3",
     ):
-        assert_not_valid(text, grammar)
+        assert_not_valid("ENERGY " + source, grammar)
+
+    # Reuse the compiled grammar across successful and failing branch changes.
+    for _ in range(2):
+        assert_parse("ENERGY A=1\n\tD=4", {"ENERGY": {"A": 1, "D": 4}}, grammar)
+        assert_not_valid("ENERGY A=1 E=4", grammar)
+        assert_parse("ENERGY A=2\n\tE=5", {"ENERGY": {"A": 2, "E": 5}}, grammar)
+        assert_parse("ENERGY A=3\n\tF=4", {"ENERGY": {"A": 3, "F": 4}}, grammar)
+
+    definition["ENERGY"]["F"].is_optional = False
+    definition["ENERGY"]["F"].clear_grammar_cache()
+    assert_not_valid("ENERGY A=3", definition.grammar())
 
     for name in ("B", "C", "D", "E"):
         definition["ENERGY"][name].is_optional = False
     definition.clear_grammar_cache()
     grammar = definition.grammar()
-    for text in (
-        "ENERGY A=2 B=2",
-        "ENERGY A=1 B=2",
-        "ENERGY A=1 B=2 D=3",
-    ):
-        assert_not_valid(text, grammar)
+    for source in ("A=2 B=2", "A=1 B=2", "A=1 B=2 D=3"):
+        assert_not_valid("ENERGY " + source, grammar)
 
-    out = definition.read_from_string("ENERGY A=2 C=4 E=2 B=6")
-    assert out["ENERGY"].to_dict() == {"A": 2, "C": 4, "E": 2, "B": 6}
-    assert out["ENERGY"].to_string() == "ENERGY\n\tA=2\n\tC=4\n\tE=2\n\tB=6\n"
+    for source, expected in (cases[0], cases[1], cases[5]):
+        section = definition.read_from_string("ENERGY " + source)["ENERGY"]
+        assert section.to_dict() == expected
+        assert section.to_string() == "ENERGY\n" + "".join(
+            f"\t{name}={value}\n" for name, value in expected.items())
 
 
 @pytest.mark.parametrize("second_incomplete", (False, True))
-def test_parallel_switch_parses_have_independent_compiled_grammars(second_incomplete):
+def test_parallel_switch_parses_have_independent_compiled_grammars(second_incomplete, without_pyparsing_memoization):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, local
 

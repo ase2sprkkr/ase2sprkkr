@@ -18,17 +18,8 @@ def test_custom_mixed_dispatches_declared_python_value_types():
     assert value_type.convert(True) is True
     assert value_type.convert(8) == 8
     assert value_type.convert("auto") == "auto"
-    assert np.array_equal(value_type.convert(["srun", "-n", "8"]), ["srun", "-n", "8"])
-
-
-def test_custom_mixed_compares_array_values_without_ambiguous_truth():
-    value_type = _type()
     first = value_type.convert(["srun", "-n", "8"])
-    second = value_type.convert(["srun", "-n", "8"])
-
-    assert value_type.is_the_same_value(first, second)
-
-
-def test_custom_mixed_rejects_unsupported_mappings():
+    assert np.array_equal(first, ["srun", "-n", "8"])
+    assert value_type.is_the_same_value(first, value_type.convert(["srun", "-n", "8"]))
     with pytest.raises(ValueError):
-        _type().convert({"nonsense": True})
+        value_type.convert({"nonsense": True})

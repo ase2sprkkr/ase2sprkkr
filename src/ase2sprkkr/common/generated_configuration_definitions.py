@@ -124,6 +124,9 @@ class GeneratedValueDefinition(BaseGeneratedValueDefinition):
             raise ValueError(f"Setting the value(s) of {self.name} is not allowed")
         return self._setter
 
+    def copy_value(self, value, all_values=False):
+        return copy.deepcopy(value)
+
 
 class Length(InheritingValueModifier):
     """Sometimes, the length of some array should appear in the config file"""

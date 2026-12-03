@@ -4,22 +4,13 @@ import sys
 from threading import Barrier, Thread
 
 import pytest
+from .registry_helpers import package as _package
 
 from ..module_registry import (
     ModuleRegistry,
     RegistryDefinitionError,
     RegistryEntryNotFound,
 )
-
-
-def _package(tmp_path, monkeypatch, name, modules):
-    root = tmp_path / name
-    root.mkdir()
-    (root / "__init__.py").write_text("")
-    for module_name, source in modules.items():
-        (root / f"{module_name}.py").write_text(source)
-    monkeypatch.syspath_prepend(str(tmp_path))
-    return importlib.import_module(name)
 
 
 def test_discovery_and_membership_do_not_import_modules(tmp_path, monkeypatch):
@@ -59,34 +50,35 @@ def test_discovery_and_membership_do_not_import_modules(tmp_path, monkeypatch):
     assert registry["FIRST"] is alpha
     assert "_ase2sprkkr_registry_lazy.beta" not in sys.modules
 
-
-def test_modules_import_without_materializing_values(tmp_path, monkeypatch):
+    # Loading a module must not resolve its exported value.
     class ImportOnlyRegistry(ModuleRegistry):
         def value_from_module(self, name, module):
             raise AssertionError("modules must not materialize registry values")
 
+    modules = ImportOnlyRegistry(package, "value", include=lambda name: name != "helper").modules
+    assert tuple(modules) == ("ALPHA", "BETA")
+    assert modules["ALPHA"].__name__ == "_ase2sprkkr_registry_lazy.alpha"
+    assert modules["BETA"] is sys.modules["_ase2sprkkr_registry_lazy.beta"]
+
+
+def test_concurrent_first_lookup_imports_without_lock_and_materializes_factory_once(tmp_path, monkeypatch):
     package = _package(
         tmp_path,
         monkeypatch,
-        "_ase2sprkkr_registry_modules",
-        {"alpha": "value = object()\n"},
+        "_ase2sprkkr_registry_concurrent",
+        {
+            "alpha": (
+                "import time\n"
+                "calls = 0\n"
+                "def value():\n"
+                "    global calls\n"
+                "    calls += 1\n"
+                "    time.sleep(0.05)\n"
+                "    return object()\n"
+            )
+        },
     )
-    registry = ImportOnlyRegistry(package, "value")
-
-    modules = registry.modules
-
-    assert tuple(modules) == ("ALPHA",)
-    assert modules["ALPHA"].__name__ == "_ase2sprkkr_registry_modules.alpha"
-
-
-def test_module_import_does_not_hold_registry_lock(tmp_path, monkeypatch):
-    package = _package(
-        tmp_path,
-        monkeypatch,
-        "_ase2sprkkr_registry_import_lock",
-        {"alpha": "value = object()\n"},
-    )
-    registry = ModuleRegistry(package, "value")
+    registry = ModuleRegistry(package, "value", factory=True)
     original_import = importlib.import_module
 
     def checked_import(name, package=None):
@@ -106,27 +98,6 @@ def test_module_import_does_not_hold_registry_lock(tmp_path, monkeypatch):
 
     monkeypatch.setattr(importlib, "import_module", checked_import)
 
-    registry["alpha"]
-
-
-def test_concurrent_first_lookup_materializes_factory_once(tmp_path, monkeypatch):
-    package = _package(
-        tmp_path,
-        monkeypatch,
-        "_ase2sprkkr_registry_concurrent",
-        {
-            "alpha": (
-                "import time\n"
-                "calls = 0\n"
-                "def value():\n"
-                "    global calls\n"
-                "    calls += 1\n"
-                "    time.sleep(0.05)\n"
-                "    return object()\n"
-            )
-        },
-    )
-    registry = ModuleRegistry(package, "value", factory=True)
     workers = 8
     start = Barrier(workers)
 
@@ -139,38 +110,6 @@ def test_concurrent_first_lookup_materializes_factory_once(tmp_path, monkeypatch
 
     assert all(value is values[0] for value in values)
     assert sys.modules["_ase2sprkkr_registry_concurrent.alpha"].calls == 1
-
-
-def test_registry_lookup_errors_keep_their_categories(tmp_path, monkeypatch):
-    class BrokenRegistry(ModuleRegistry):
-        def prepare_value(self, name, module, value):
-            raise KeyError("programming error")
-
-    package = _package(
-        tmp_path,
-        monkeypatch,
-        "_ase2sprkkr_registry_lookup_errors",
-        {
-            "alpha": "value = object()\n",
-            "missing_export": "other = object()\n",
-            "import_failure": "import _ase2sprkkr_missing_dependency\n",
-        },
-    )
-    registry = ModuleRegistry(package, "value")
-
-    with pytest.raises(RegistryEntryNotFound):
-        registry["missing"]
-
-    assert "missing_export" in registry
-    with pytest.raises(RegistryDefinitionError, match="required export"):
-        registry["missing_export"]
-
-    with pytest.raises(ModuleNotFoundError) as exc:
-        registry["import_failure"]
-    assert exc.value.name == "_ase2sprkkr_missing_dependency"
-
-    with pytest.raises(KeyError, match="programming error"):
-        BrokenRegistry(package, "value")["alpha"]
 
 
 def test_registry_name_and_alias_validation(tmp_path, monkeypatch):
@@ -253,11 +192,19 @@ def test_tolerant_enumeration_skips_broken_modules_once(tmp_path, monkeypatch):
         assert list(registry.iter_valid_values()) == [42]
     assert not repeated
 
+    with pytest.raises(RegistryEntryNotFound):
+        registry["MISSING"]
+    class BrokenRegistry(ModuleRegistry):
+        def prepare_value(self, name, module, value):
+            raise KeyError("programming error")
+
+    with pytest.raises(KeyError, match="programming error"):
+        BrokenRegistry(package, "value", factory=True)["VALID"]
+
     with pytest.raises(RegistryDefinitionError, match="required export"):
         registry["MISSING_EXPORT"]
-    with pytest.raises(ModuleNotFoundError):
+    with pytest.raises(ModuleNotFoundError) as caught:
         registry["IMPORT_FAILURE"]
+    assert caught.value.name == "_missing_registry_dependency"
     with pytest.raises(ValueError, match="broken factory"):
         registry["FACTORY_FAILURE"]
-
-

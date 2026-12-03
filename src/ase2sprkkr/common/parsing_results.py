@@ -211,7 +211,12 @@ def dict_from_parsed(values, *, allow_incomplete=False):
             errors.append(e)
 
     for key in out.process:
-        out[key] = out[key].result()
+        item = out[key]
+        if isinstance(item, ArrayKey.ResultClass):
+            for index, value in enumerate(item.value, 1):
+                if value is item.NOT_SET:
+                    raise pp.ParseException(f"Missing indexed input item {key}{index}")
+        out[key] = item.result()
 
     if duplicates:
         duplicates = ", ".join((i.upper() for i in duplicates))

@@ -355,9 +355,10 @@ class RepeatedConfigurationContainer(BaseConfigurationContainer):
             DataValidityError.warn(f"Non-optional section {self._definition.name} has no value to save")
 
         values = self._raw_values()
-        ValidationResult.emit(
-            self._definition.repeated_count.validate(self, len(self._values), why)
-        )
+        if len(self) or not self._definition.is_optional_for(self):
+            ValidationResult.emit(
+                self._definition.repeated_count.validate(self, len(self), why)
+            )
         for item in values:
             item._validate(why)
 
