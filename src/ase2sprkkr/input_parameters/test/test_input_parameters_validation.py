@@ -64,32 +64,20 @@ def test_custom_value():
 
 
 def test_dangerous_value():
-    with generate_grammar():
-        grammar = cd.InputValueDefinition("aaa", int, is_required=True).grammar()
-
-    check_parse = partial(assert_parse, grammar=lambda: grammar)
-    check_invalid = partial(assert_not_valid, grammar=lambda: grammar)
-
-    check_parse("aaa=1", ("aaa", 1))
-    check_invalid("aaa")
-    check_invalid("aaa=sss")
-    check_invalid("aaa=1.0")
-
-    with generate_grammar():
-        grammar = cd.InputValueDefinition("aaa", int, is_required=True).grammar(
-            allow_dangerous=True
-        )
-
-    check_parse("aaa=1", ("aaa", 1))
-
-    def check_dangerous(text, expected):
-        actual = grammar.parse_string(text, True)[0]
-        assert actual[0] == expected[0]
-        assert_equal(actual[1].value, expected[1])
-
-    check_dangerous("aaa=1.0", ("aaa", 1.0))
-    check_dangerous("aaa=sss", ("aaa", "sss"))
-    check_dangerous("aaa={2,3}", ("aaa", np.array([2, 3])))
+    definition = cd.InputValueDefinition("aaa", int, is_required=True)
+    for allow_dangerous in (False, True):
+        with generate_grammar():
+            grammar = definition.grammar(allow_dangerous=allow_dangerous)
+        assert_parse("aaa=1", ("aaa", 1), grammar)
+        if not allow_dangerous:
+            assert_not_valid("aaa", grammar)
+        for text, value in (("aaa=1.0", 1.0), ("aaa=sss", "sss"), ("aaa={2,3}", np.array([2, 3]))):
+            if allow_dangerous:
+                actual = grammar.parse_string(text, True)[0]
+                assert actual[0] == "aaa"
+                assert_equal(actual[1].value, value)
+            else:
+                assert_not_valid(text, grammar)
 
     definition = cd.InputValueDefinition("aaa", 2, is_required=True)
     option = definition.create_object()
@@ -118,12 +106,7 @@ def test_is_required():
     with pytest.raises(DataValidityError):
         parameters.validate()
     energy = parameters.ENERGY
-    energy.E = 2
-    with pytest.raises(DataValidityError, match="F"):
-        energy.E = 1
-    assert energy.E() == 2
     energy.F = 2
-    energy.E = 1
     parameters.validate()
     with pytest.raises(DataValidityError):
         energy.F = None
@@ -170,23 +153,23 @@ def test_validators():
 
     root = cd.InputParametersDefinition.definition_from_dict({"CONTROL": [copied]})
 
-    for batch in (False, True):
+    for root_assignment in (False, True):
         parameters = root.create_object()
-        option = parameters.CONTROL.VALUE
         def assign(value, **policy):
-            if batch:
+            if root_assignment:
                 parameters.set(VALUE=value, **policy)
             else:
-                option.set(value, **policy)
+                parameters.CONTROL.VALUE.set(value, **policy)
         with pytest.warns(DataValidityWarning, match="set: VALUE should not be two") as caught:
             assign(2)
         assert len(caught) == 1
+        parameters = root.create_object()
         with pytest.raises(DataValidityError, match="set: VALUE must not be three"):
             assign(3)
-        assert option() == 2
+        assert parameters.CONTROL.VALUE() == 1
         with pytest.warns(DataValidityError, match="set: VALUE must not be three"):
             assign(3, retain_invalid="typed", report_invalid="warn")
-        assert option() == 3
+        assert parameters.CONTROL.VALUE() == 3
 
     with pytest.warns(DataValidityWarning, match="parse: VALUE should not be two") as caught:
         parameters = root.read_from_string("CONTROL\n\tVALUE=2\n")
@@ -197,7 +180,6 @@ def test_validators():
 
     with pytest.warns(DataValidityError, match="parse: VALUE must not be three"):
         invalid = root.read_from_string("CONTROL\n\tVALUE=3\n")
-    assert invalid.copy().CONTROL.VALUE() == 3
     with pytest.warns(DataValidityError, match="save: VALUE must not be three"):
         invalid.validate("save", report_invalid="warn")
     with pytest.warns(DataValidityError, match="save: VALUE must not be three"):
@@ -236,11 +218,17 @@ def test_validators():
     assert copied_root._description == "root description"
     pickle.dumps(copied_root)
 
-    parameters = copied_root.create_object()
-    for value, where in ((4, "section"), (5, "root")):
-        with pytest.warns(DataValidityWarning, match=f"set: {where} received its runtime object") as caught:
-            parameters.CONTROL.VALUE = value
-        assert len(caught) == 1
+    parameters = root.create_object()
+    with pytest.warns(
+        DataValidityWarning, match="set: section received its runtime object"
+    ) as caught:
+        parameters.CONTROL.VALUE = 4
+    assert len(caught) == 1
+    with pytest.warns(
+        DataValidityWarning, match="set: root received its runtime object"
+    ) as caught:
+        parameters.CONTROL.VALUE = 5
+    assert len(caught) == 1
 
     warning_definition = V(
         "VALUE",

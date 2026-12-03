@@ -15,7 +15,7 @@ from ...potentials.potentials import Potential
 from ..readers.bsf import BsfResult
 from ..readers.dos import DosResult
 from ..readers.jxc import JxcOutputReader
-from ..readers.scf import ScfOutputParser, ScfResult, atomic_types_definition
+from ..readers.scf import ScfResult, atomic_types_definition
 from ..task_result import TaskResult
 
 
@@ -39,17 +39,13 @@ class TestOutput:
                 input_file=str(input_filename),
             )
             assert result.sfn_generated is None
-            assert isinstance(result.output_file, FilePath)
+            assert result.output_file is result.files["output"]()
             assert isinstance(result.input_file, FilePath)
             assert str(result.output_file) == "result.out"
             assert os.fspath(result.output_file) == str(filename)
             assert os.fspath(result.input_file) == str(input_filename)
             assert result.path_to("output") == str(filename)
             assert isinstance(result.files["output"], Option)
-            assert isinstance(result.files["output"](), FilePath)
-            assert str(result.files["output"]()) == "result.out"
-            assert os.fspath(result.files["output"]()) == str(filename)
-            assert result.files["output"].path() == str(filename)
             assert result.files["output"].value_label() == "result.out"
             assert "open" in result.files["output"].actions()
 
@@ -73,7 +69,8 @@ class TestOutput:
 
         no_output = TaskResult(None, None, str(tmp_path))
         assert no_output.output_file is None
-        assert "output" not in no_output.files
+        no_output.files.add_file("output", filename)
+        assert no_output.output_file is no_output.files["output"]()
 
     def test_scf_atomic_types(self):
         atomic_types_definition.parse(
@@ -88,30 +85,13 @@ class TestOutput:
 dipole moment   1      0.0000000000000000      0.0000000000000000      0.0000000000000000"""
         )
 
-    def test_read_output_from_displayed_relative_path(self):
+    def test_output(self):
         directory = os.path.realpath(EXAMPLES)
         filename = FilePath("scf.out", directory)
-
         result = InputParameters.create("scf").read_output_from_file(filename)
-
         assert str(result.output_file) == "scf.out"
-        assert os.fspath(result.output_file) == os.path.join(directory, "scf.out")
-        assert result.path_to("output") == os.path.join(directory, "scf.out")
+        assert os.fspath(result.output_file) == result.path_to("output") == os.path.join(directory, "scf.out")
 
-    def test_output(self):
-        path = EXAMPLES / "scf.out"
-
-        result = ScfResult(None, None, None)
-        ScfOutputParser.read_from_file(path, read_args=[result])
-
-        from ..readers.scf import ScfProgressParser
-
-        latest = ScfProgressParser.latest_from_file(path)
-        last = result.last_iteration
-        assert latest["iteration"] == last.iteration()
-        assert latest["error"] == last.error()
-        assert latest["moment"]["spin"] == last.moment.spin()
-        assert latest["converged"] == last.converged()
         assert result.iterations[-1]["energy"]["EMIN"]() == -0.5
         assert len(result.iterations[-1]["atomic_types"]) == 2
         assert result.iterations[0].converged() is False
@@ -137,26 +117,13 @@ dipole moment   1      0.0000000000000000      0.0000000000000000      0.0000000
             fixture.write(b"SFN fixture")
         fullpot.files.add_file("SFN", "shape.sfn")
 
-        class ParsedSFN:
-            def __init__(self):
-                self.actions = []
-
-            def plot_shape(self):
-                self.actions.append("shape")
-
-            def plot_cell(self):
-                self.actions.append("cell")
-
-            def plot_periodic(self):
-                self.actions.append("periodic")
-
-            def plot_slice(self):
-                self.actions.append("slice")
-
-            def plot_radial(self):
-                self.actions.append("radial")
-
-        parsed = ParsedSFN()
+        from types import SimpleNamespace
+        calls = []
+        actions = ("cell", "periodic", "shape", "slice", "radial")
+        parsed = SimpleNamespace(**{
+            f"plot_{action}": lambda action=action: calls.append(action)
+            for action in actions
+        })
 
         def parse_sfn(filename, **kwargs):
             assert filename == expected_filename
@@ -181,12 +148,9 @@ dipole moment   1      0.0000000000000000      0.0000000000000000      0.0000000
             "plot_slice",
             "plot_radial",
         )
-        fullpot.files["SFN"].plot_cell()
-        fullpot.files["SFN"].plot_periodic()
-        fullpot.files["SFN"].plot_shape()
-        fullpot.files["SFN"].plot_slice()
-        fullpot.files["SFN"].plot_radial()
-        assert parsed.actions == ["cell", "periodic", "shape", "slice", "radial"]
+        for action in actions:
+            getattr(fullpot.files["SFN"], f"plot_{action}")()
+        assert calls == list(actions)
 
         asa = ScfResult(None, None, tmp_path)
         assert asa.sfn_filename is None
@@ -217,84 +181,65 @@ dipole moment   1      0.0000000000000000      0.0000000000000000      0.0000000
         assert parsed.potential_filename == str(new_potential)
 
 
-    def test_scf_parser_registers_reported_sfn(self):
-        directory = os.path.realpath(EXAMPLES)
-        output = os.path.join(directory, "Fe2Al_SCF.out")
-
+    @pytest.mark.parametrize("generated", [True, False])
+    def test_scf_parser_registers_reported_sfn(self, tmp_path, generated):
+        output = EXAMPLES / "Fe2Al_SCF.out"
+        if not generated:
+            content = output.read_bytes()
+            report = (b"          the shape functions have been read successfully\n"
+                      b"          from file: Fe2Al_SCF.sfn\n")
+            marker = b" fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n"
+            unavailable = b"              shape function file not available:  Fe2Al_SCF.sfn\n"
+            assert content.count(report) == content.count(unavailable) == 1
+            assert marker in content
+            output = tmp_path / "fullpot-restart.out"
+            output.write_bytes(content.replace(report, b"", 1).replace(unavailable, b"", 1)
+                               .replace(marker, report + marker, 1))
         result = TaskResult.from_file(output)
-
         assert result.input_parameters is None
         assert result.program_info["version"] == "9.7"
         assert result.program_info["executable"] == "KKRSCF"
-        assert result.sfn_filename == os.path.join(directory, "Fe2Al_SCF.sfn")
+        assert result.sfn_filename == str(output.parent / "Fe2Al_SCF.sfn")
         assert result.files["SFN"].file_type == "sfn"
-        assert result.sfn_generated is True
-        assert isinstance(result.sfn, SFNResultFile)
-        assert result.sfn.nm == 2
+        assert result.sfn_generated is generated
+        if generated:
+            assert isinstance(result.sfn, SFNResultFile)
+            assert result.sfn.nm == 2
 
-    def test_scf_parser_registers_sfn_reported_before_files(self, tmp_path):
-        content = (EXAMPLES / "Fe2Al_SCF.out").read_bytes()
+    @pytest.mark.parametrize("result_class, name, suffix, accessor, display, info", [
+        (DosResult, "DOS", "dos", "_dos_file", "Density of states (DOS)",
+         "Density-of-states data produced by the calculation."),
+        (BsfResult, "Bloch-SF", "bsf", "_bsf_file", None, None),
+    ])
+    def test_result_file_types_are_inferred_without_duplicate_aliases(
+        self, tmp_path, result_class, name, suffix, accessor, display, info,
+    ):
+        result = result_class(None, None, tmp_path)
+        assert name not in result.output_values
+        with pytest.raises(FileNotFoundError, match=f"{suffix.upper()} result file is not listed"):
+            getattr(result, accessor)
+        filename = "result." + suffix
+        (tmp_path / filename).write_bytes(b"result")
+        option = result.files.add_file(name, filename)
+        assert result.output_values[name] is option
+        assert option.file_type == suffix and option.value_label() == filename
+        assert "plot" in option.actions()
+        assert list(result.files.items()) == [name] and next(iter(result.output_values)) == name
+        if display:
+            assert option.display_name == display and option.info == info
 
-        report = (
-            b"          the shape functions have been read successfully\n"
-            b"          from file: Fe2Al_SCF.sfn\n"
-        )
-        file_marker = b" fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n"
-        unavailable = b"              shape function file not available:  Fe2Al_SCF.sfn\n"
-        assert content.count(report) == 1
-        assert content.count(unavailable) == 1
-        assert file_marker in content
-        content = content.replace(report, b"", 1)
-        content = content.replace(unavailable, b"", 1)
-        content = content.replace(file_marker, report + file_marker, 1)
-
-        output = tmp_path / "fullpot-restart.out"
-        output.write_bytes(content)
-        result = TaskResult.from_file(output)
-
-        assert result.sfn_filename == os.path.join(tmp_path, "Fe2Al_SCF.sfn")
-        assert result.sfn_generated is False
-
-    def test_result_file_types_are_inferred_without_duplicate_aliases(self, tmp_path):
-        (tmp_path / "result.dos").write_bytes(b"result")
-        (tmp_path / "result.bsf").write_bytes(b"result")
-        dos = DosResult(None, None, tmp_path)
-        dos_file = dos.files.add_file("DOS", "result.dos")
-        assert dos.output_values["DOS"] is dos_file
-        assert dos_file.name == "DOS"
-        assert dos_file.display_name == "Density of states (DOS)"
-        assert dos_file.file_type == "dos"
-        assert dos_file.info == "Density-of-states data produced by the calculation."
-        assert dos_file.value_label() == "result.dos"
-        assert "plot" in dos_file.actions()
-        assert list(dos.files.items()) == ["DOS"]
-        assert next(iter(dos.output_values)) == "DOS"
-
-        missing_dos = DosResult(None, None, None)
-        assert "DOS" not in missing_dos.output_values
-        with pytest.raises(FileNotFoundError, match="DOS result file is not listed"):
-            missing_dos._dos_file
-
-        bsf = BsfResult(None, None, tmp_path)
-        bsf_file = bsf.files.add_file("Bloch-SF", "result.bsf")
-        assert bsf.output_values["Bloch-SF"] is bsf_file
-        assert bsf_file.file_type == "bsf"
-        assert bsf_file.value_label() == "result.bsf"
-        assert "plot" in bsf_file.actions()
-        assert list(bsf.files.items()) == ["Bloch-SF"]
-        assert next(iter(bsf.output_values)) == "Bloch-SF"
-
-        missing_bsf = BsfResult(None, None, None)
-        assert "Bloch-SF" not in missing_bsf.output_values
-        with pytest.raises(FileNotFoundError, match="BSF result file is not listed"):
-            missing_bsf._bsf_file
-
-    def test_jxc(self):
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_jxc(self, stream):
         directory = os.path.realpath(EXAMPLES)
         filename = os.path.join(directory, "Fe_jxc.out")
-        with open(filename, "rb") as output:
-            result = JxcOutputReader.read_from_file(output, directory=directory)
+        if stream:
+            with open(filename, "rb") as output:
+                result = JxcOutputReader.read_from_file(output, directory=directory)
+        else:
+            result = JxcOutputReader.read_from_file("Fe_jxc.out", directory=directory)
         assert result.path_to("output") == result.files["output"].path() == filename
+        assert result.file_manifest.outputs.stdout.local_path == filename
+        assert result.files["output"].recorded_version is result.file_manifest.outputs.stdout.version
         assert result.jxc_filename == os.path.join(directory, "Fe_JXC_XCPLTEN_Jij.dat")
         assert result.dij_filename == os.path.join(directory, "Fe_JXC_XCPLTEN_Dij.dat")
         assert result.dmi_filename == os.path.join(directory, "Fe_JXC_DMIVEC_Dij.dat")

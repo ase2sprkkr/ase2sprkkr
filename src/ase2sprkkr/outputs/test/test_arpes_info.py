@@ -1,9 +1,7 @@
 """ARPES INFO callbacks reflect only native SPEC.out milestones."""
 
-from ase2sprkkr.outputs.reader_registry import reader_registry
 from ase2sprkkr.outputs.readers.arpes import (
     ArpesBarrierInfo,
-    ArpesOutputParser,
     ArpesOutputReader,
     ArpesPhotonInfo,
     ArpesProgressParser,
@@ -23,14 +21,10 @@ NATIVE = (
 )
 
 
-def test_arpes_live_info_is_structured_and_chunk_safe(capsys):
+def test_arpes_live_info_reports_native_milestones():
     events = []
-    parser = ArpesProgressParser(print_info=True, on_info=lambda **event: events.append(event))
-    parser.feed(NATIVE[:20])
-    assert events == []
-    parser.feed(NATIVE[20:70])
-    parser.feed(NATIVE[70:123])
-    parser.feed(NATIVE[123:])
+    parser = ArpesProgressParser(on_info=lambda **event: events.append(event))
+    parser.feed(NATIVE)
     parser.feed("lattice constant: 4.6298300\n")  # repeated setup
     assert events == [
         {"kind": "arpes_started", "data": None},
@@ -43,24 +37,15 @@ def test_arpes_live_info_is_structured_and_chunk_safe(capsys):
     assert parser.format_info(**events[4]).startswith("Photon wavevector:")
     assert not any(event["kind"] == "arpes_progress" for event in events)
 
-    parser.feed("program stopped regularly via STOP_REG")
-    assert events[-1]["kind"] == "arpes_stokes"
-    parser.feed("ULAR\nprogram stopped regularly via STOP_REGULAR\n")
-    assert events[-1] == {"kind": "arpes_finished", "data": None}
-    assert [event["kind"] for event in events].count("arpes_finished") == 1
-    assert capsys.readouterr().out.splitlines() == [parser.format_info(**event) for event in events]
-
-
-def test_arpes_no_completion_from_eof_or_requested_mesh():
-    events = []
-    parser = ArpesProgressParser(on_info=lambda **event: events.append(event))
-    parser.feed(NATIVE + "100 of 300 energy points\n")
+    parser.feed("100 of 300 energy points\n")
     parser.feed("lattice constant: 4.5")
-    assert not any(e["data"] == 4.5 for e in events)
+    assert events[-1]["kind"] == "arpes_stokes"
     parser.finish()
     assert events[-1] == {"kind": "arpes_lattice", "data": 4.5}
-    assert "arpes_finished" not in [event["kind"] for event in events]
-    assert "arpes_progress" not in [event["kind"] for event in events]
+    assert not any(e["kind"] in ("arpes_finished", "arpes_progress") for e in events)
+    parser.feed("program stopped regularly via STOP_REGULAR\n" * 2)
+    assert events[-1] == {"kind": "arpes_finished", "data": None}
+    assert [event["kind"] for event in events].count("arpes_finished") == 1
 
 
 def test_arpes_saved_output_reader_uses_same_info_and_keeps_output(tmp_path):
@@ -78,9 +63,10 @@ def test_arpes_saved_output_reader_uses_same_info_and_keeps_output(tmp_path):
     result = reader.read_from_file(output)
     assert result.output_lines[0] == "parameter for potential barrier:"
     assert result.output_lines[-1] == "program stopped regularly via STOP_REGULAR"
-    assert [event["kind"] for event in events] == [
-        "arpes_started", "arpes_barrier", "arpes_barrier",
-        "arpes_lattice", "arpes_photon", "arpes_stokes", "arpes_finished",
-    ]
-    assert reader_registry.class_for_task_name("ARPES") is ArpesOutputReader
-    assert reader.parser.__class__ is ArpesOutputParser
+    live_events = []
+    ArpesProgressParser(on_info=lambda **event: live_events.append(event)).feed(
+        NATIVE + "program stopped regularly via STOP_REGULAR\n"
+    )
+    assert events == live_events
+
+

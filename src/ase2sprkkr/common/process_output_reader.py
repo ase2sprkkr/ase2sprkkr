@@ -81,6 +81,44 @@ class ProcessOutputParser:
         return self.result(out_result, err_result, return_code)
 
 
+class LineProgressParser:
+    """Frame arbitrary text chunks into lines for a task's INFO parser."""
+
+    def __init__(self, on_info=None, print_info=False, **kwargs):
+        super().__init__(on_info=on_info, print_info=print_info, **kwargs)
+        self._partial = ""
+
+    def feed(self, text):
+        *lines, self._partial = (self._partial + text).split("\n")
+        for line in lines:
+            self.observe_line(line)
+
+    def finish(self):
+        if self._partial:
+            self.observe_line(self._partial)
+            self._partial = ""
+
+
+class ObservedLineStream:
+    """Observe readline calls without changing the bytes returned to the parser.
+
+    Bulk reads are delegated unchanged, as required by structured SCF sections.
+    """
+
+    def __init__(self, source, on_line):
+        self.source = source
+        self.on_line = on_line
+
+    async def readline(self):
+        line = await self.source.readline()
+        if line:
+            self.on_line(line.decode("utf-8", errors="replace"))
+        return line
+
+    async def readuntil(self, separator=b"\n"):
+        return await self.source.readuntil(separator)
+
+
 class AsyncioFileReader:
     """File reader that mimics asyncio StreamReader.
 

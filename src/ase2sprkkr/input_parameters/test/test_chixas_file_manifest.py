@@ -5,7 +5,7 @@ from ase2sprkkr.input_parameters.input_parameters import InputParameters
 
 def _names(parameters, tmp_path):
     return {
-        os.path.basename(os.fspath(path))
+        os.path.basename(path.pathname)
         for path in parameters.output_files(tmp_path)
     }
 

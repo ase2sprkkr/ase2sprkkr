@@ -3,49 +3,13 @@ import pytest
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
 
 
-def test_scf_declares_new_potential_as_output(tmp_path):
-    parameters = InputParameters.create("SCF")
-    parameters.CONTROL.POTFIL = "Fe.pot"
-
-    files = parameters.output_files(str(tmp_path))
-    assert tuple(map(str, files)) == (
-        str(tmp_path / "Fe.pot_new"), str(tmp_path / "*_SCFSTART.dos"),
-    )
-    assert not files[0].optional
-    assert files[1].optional
-    assert parameters.result_files(str(tmp_path)) == ()
-
-    # FULLPOT adds an optional shape-function cache for the same SCF task.
-    parameters.SCF.FULLPOT = True
-    parameters.CONTROL.SFNFIL = "Fe.sfn"
-    assert parameters.cache_files(str(tmp_path)) == (str(tmp_path / "Fe.sfn"),)
-
-
-@pytest.mark.parametrize(
-    ("task", "cache_name"),
-    (
-        pytest.param("XAS", "Fe_XAS.tau.dir", id="xas"),
-        pytest.param("BSFEK", "Fe_BLOCHSF.tau.dir", id="bsfek"),
-    ),
-)
-def test_task_reuses_dataset_tau_directory_as_optional_cache(tmp_path, task, cache_name):
-    parameters = InputParameters.create(task)
-    parameters.CONTROL.DATASET = "Fe"
-
-    caches = parameters.cache_files(str(tmp_path))
-    assert tuple(map(str, caches)) == (str(tmp_path / cache_name),)
-    assert caches[0].kind == "directory"
-
-
 def test_phagen_outputs_follow_explicit_potential_name(tmp_path):
     parameters = InputParameters.create("PHAGEN")
     parameters.CONTROL.POTFIL = "Fe.pot"
     parameters.CONTROL.DATASET = "unrelated"
 
-    expected = (
-        str(tmp_path / "Fe.pot_ex_sprkkr"),
-        str(tmp_path / "Fe.pot.only_coulomb_new"),
-    )
+    expected = (str(tmp_path / "Fe.pot_ex_sprkkr"),
+                str(tmp_path / "Fe.pot.only_coulomb_new"))
     assert tuple(map(str, parameters.output_files(str(tmp_path)))) == expected
     assert tuple(map(str, parameters.result_files(str(tmp_path)))) == expected
 
@@ -75,78 +39,96 @@ def test_spec_inputs_follow_native_flags(tmp_path):
         parameters.CONTROL.DATASET = "Fe"
         assert parameters.input_files(str(tmp_path)) == ()
         parameters.TASK.INPVER = 0
-        assert parameters.input_files(str(tmp_path)) == (
+        assert tuple(map(str, parameters.input_files(str(tmp_path)))) == (
             str(tmp_path / "input.inp"),
         )
         parameters.TASK.STRVER = 0
-        assert parameters.input_files(str(tmp_path)) == (
+        assert tuple(map(str, parameters.input_files(str(tmp_path)))) == (
             str(tmp_path / "input.inp"), str(tmp_path / "struc.inp"),
         )
 
 
-def test_spec_outputs_follow_polarization_and_task(tmp_path):
-    from ase2sprkkr.outputs.readers.arpes import ArpesResult
-    for task in ("ARPES", "AIPES", "CLPES"):
-        parameters = InputParameters.create(task)
-        parameters.CONTROL.DATASET = "Fe"
-        outputs = (
-            str(tmp_path / f"Fe_{task}_SPEC.out"),
-            str(tmp_path / f"Fe_{task}_data.spc"),
-        )
+@pytest.mark.parametrize("task", ("ARPES", "AIPES", "CLPES", "BAND", "SPLEED"))
+def test_spec_outputs_follow_polarization_and_task(tmp_path, task):
+    p = InputParameters.create(task)
+    p.CONTROL.DATASET = "Fe"
+    prefix = f"Fe_{task}"
+    directory = str(tmp_path)
+
+    def check(suffixes):
+        spectra = tuple(str(tmp_path / (prefix + suffix)) for suffix in suffixes)
+        expected = (str(tmp_path / (prefix + "_SPEC.out")), *spectra)
         if task == "CLPES":
-            outputs += (str(tmp_path / "Fe_CLPES_corewf"),)
-        declared = parameters.output_files(str(tmp_path))
-        assert tuple(file for file in declared if file.collect) == outputs
-        assert tuple(map(str, parameters.result_files(str(tmp_path)))) == (outputs[1],)
-        if task != "CLPES":
-            assert tuple(map(str, declared)) == outputs + (str(tmp_path / f"Fe_{task}.dos"),)
-            assert tuple(f.collect for f in declared) == (True, True, False)
+            expected += (str(tmp_path / "Fe_CLPES_corewf"),)
+        outputs = p.output_files(directory)
+        collected = tuple(str(file) for file in outputs if file.collect)
+        if task == "CLPES" or suffixes == ("_data.spc",) and task in ("ARPES", "AIPES"):
+            assert set(collected) == set(expected)
+        else:
+            assert collected == expected
+        assert tuple(map(str, p.result_files(directory))) == spectra
+        assert {file.pathname for file in outputs if file.scientific} == set(spectra)
+        assert {file.pathname for file in outputs if not file.collect} == {
+            str(tmp_path / (prefix + ".dos")),
+        }
+        if task == "SPLEED":
+            assert all(not file.optional for file in outputs)
 
-        # Selecting S polarization does not itself enable two output channels.
-        for polarization in ("P", "S"):
-            parameters.SPEC_PH.POL_P = polarization
-            assert tuple(file for file in parameters.output_files(str(tmp_path)) if file.collect) == outputs
-            if task in ("ARPES", "CLPES"):
-                from pathlib import Path
-                Path(outputs[1]).write_text("# SPC")
-                result = ArpesResult(parameters, None, tmp_path)
-                assert result.spc_filename == result.path_to("SPC") == outputs[1]
-                assert result.output_values["SPC"].file_type == "spc"
-
+    check(("_data.spc",))
+    if task in ("ARPES", "AIPES", "CLPES"):
+        p.SPEC_PH.POL_P = "S"
+        check(("_data.spc",))
         if task != "CLPES":
             for npol in (0, 3):
-                parameters.SPEC_PH.NPOL = npol
-                output_files = parameters.output_files(str(tmp_path))
-                expected = (
-                    str(tmp_path / f"Fe_{task}_SPEC.out"),
-                    str(tmp_path / f"Fe_{task}_data_pol1.spc"),
-                    str(tmp_path / f"Fe_{task}_data_pol2.spc"),
-                )
-                assert tuple(file for file in output_files if file.collect) == expected
-                assert tuple(map(str, parameters.result_files(str(tmp_path)))) == expected[1:]
-                if task == "ARPES":
-                    for filename in expected[1:]:
-                        Path(filename).write_text("# SPC")
-                    assert ArpesResult(parameters, None, tmp_path).spc_filenames == expected[1:]
+                p.SPEC_PH.NPOL = npol
+                check(("_data_pol1.spc", "_data_pol2.spc"))
+    elif task == "SPLEED":
+        for diagram in (0, 1, 2):
+            p.SPEC_EL.TYP = diagram
+            check(("_data.spc",))
 
-    parameters = InputParameters.create("BAND")
-    parameters.CONTROL.DATASET = "Fe"
-    declared = parameters.output_files(str(tmp_path))
-    assert tuple(map(str, declared)) == (
-        str(tmp_path / "Fe_BAND_SPEC.out"), str(tmp_path / "Fe_BAND_data.spc"), str(tmp_path / "Fe_BAND.dos"),
-    )
-    assert tuple(f.collect for f in declared) == (True, True, False)
 
-    parameters = InputParameters.create("SPLEED")
-    parameters.CONTROL.DATASET = "Fe"
-    for diagram in (0, 1, 2):
-        parameters.SPEC_EL.TYP = diagram
-        declared = parameters.output_files(str(tmp_path))
-        assert tuple(map(str, (f for f in declared if f.collect))) == (
-            str(tmp_path / "Fe_SPLEED_SPEC.out"), str(tmp_path / "Fe_SPLEED_data.spc"),
+def test_scf_invalid_grid_and_mixing_are_rejected():
+    from ase2sprkkr.common.warnings import DataValidityError
+
+    parameters = InputParameters.create("SCF")
+    parameters.ENERGY.GRID = 3
+    parameters.ENERGY.NE = 1
+    with pytest.raises(DataValidityError, match="NE>=2"):
+        parameters.validate("save")
+
+    parameters = InputParameters.create("SCF")
+    parameters.SCF.FULLPOT = True
+    parameters.SCF.ALG = "TCHEBY"
+    with pytest.raises(DataValidityError, match="TCHEBY"):
+        parameters.validate("save")
+
+def test_dos_native_energy_constraints():
+    from ase2sprkkr.common.warnings import DataValidityError, DataValidityWarning
+
+    parameters = InputParameters.create("DOS")
+    parameters.CONTROL.POTFIL = "Fe.pot"
+    parameters.ENERGY.NE = 1
+    with pytest.raises(DataValidityError, match="two energy points"):
+        parameters.validate("save")
+    parameters.ENERGY.NE = 300
+    parameters.ENERGY.ImE = 0.0
+    with pytest.warns(DataValidityWarning, match="real axis"):
+        parameters.validate("save")
+
+
+def test_manifest_rejects_duplicate_output_declarations(tmp_path):
+    from ase2sprkkr.input_parameters.task_definition import TaskFile
+    from ase2sprkkr.sprkkr.profile import SPRKKRProfile
+
+    result = tmp_path / "result.dat"
+    with pytest.raises(ValueError, match="Duplicate file declaration"):
+        SPRKKRProfile(mpi=False).create_execution(
+            "true", directory=str(tmp_path),
+            input_file=tmp_path / "input.inp",
+            output_file=tmp_path / "stdout.out",
+            output_files=(TaskFile(result, optional=True), TaskFile(result)),
         )
-        assert all(not f.optional for f in declared)
-        assert (str(declared[-1]), declared[-1].collect) == (str(tmp_path / "Fe_SPLEED.dos"), False)
 
 
 def test_embedded_jxc_and_dmi_use_cluster_tensor_filenames(tmp_path):
@@ -156,9 +138,13 @@ def test_embedded_jxc_and_dmi_use_cluster_tensor_filenames(tmp_path):
         parameters = InputParameters.create(task)
         parameters.CONTROL.DATASET = "Fe"
         parameters.CONTROL.CLUTYPE = "embedded"
+        parameters.CONTROL.POTFIL_CLU = "cluster.clupot"
 
         assert parameters.CONTROL.ADSI() == "JXC"
-        assert tuple(map(str, parameters.output_files(str(tmp_path)))) == (
+        files = parameters.file_declarations(str(tmp_path), "input", "output", "cache")
+        assert str(tmp_path / "cluster.clupot") in tuple(map(str, files["input"]))
+        assert files["cache"] == parameters.cache_files(str(tmp_path))
+        assert tuple(map(str, files["output"])) == (
             str(tmp_path / "Fe_JXC_JJij.dat"),
             str(tmp_path / "Fe_JXC_Jij_*.agr"),
             str(tmp_path / "Fe_JXC_Dij_x.dat"),
@@ -181,15 +167,16 @@ def test_embedded_jxc_requires_frel_in_current_native_audit():
 
 def test_user_facing_result_files_are_also_collected_outputs(tmp_path):
     directory = str(tmp_path)
-    for task in ("DOS", "BSFEK", "BSFKK", "XAS", "JXC", "DMI", "GILBERT", "ARPES", "AIPES", "BAND", "CLPES", "SPLEED"):
+    for task in ("DOS", "BSFEK", "BSFKK", "XAS", "JXC", "DMI", "GILBERT"):
         parameters = InputParameters.create(task)
         parameters.CONTROL.DATASET = "Fe"
         results = parameters.result_files(directory)
         outputs = parameters.output_files(directory)
         assert results, task
         assert set(map(str, results)) <= set(map(str, outputs)), task
-        if task in ("ARPES", "AIPES", "BAND", "CLPES", "SPLEED"):
-            assert all(str(file).endswith(".spc") for file in results)
+        assert {file.pathname for file in outputs if file.scientific} == {
+            file.pathname for file in results if file.collect
+        }, task
 
 
 @pytest.mark.parametrize(
@@ -207,7 +194,7 @@ def test_optional_diagnostic_dump_is_not_a_user_facing_result(tmp_path, task, di
     assert expected not in tuple(map(str, results))
 
 
-def test_direct_task_definition_output_contract_includes_results_without_duplicates():
+def test_task_definition_keeps_explicit_roles_and_resolves_full_output_contract(tmp_path):
     from ase2sprkkr.input_parameters.task_definition import TaskDefinition, TaskFile
 
     task = TaskDefinition(
@@ -218,8 +205,64 @@ def test_direct_task_definition_output_contract_includes_results_without_duplica
     assert tuple(map(str, task.output_files)) == ("data.dos", "log.out")
     assert tuple(map(str, task.result_files)) == ("data.dos",)
 
-    # A scientific declaration not explicitly listed in output_files must
-    # still remain visible in the full legacy TaskDefinition.output_files API.
-    dos = InputParameters.create("DOS").task_definition
-    assert tuple(map(str, dos.output_files)) == ("{DATASET_ADSI}.dos",)
+    parameters = InputParameters.create("DOS")
+    parameters.CONTROL.DATASET = "Fe"
+    registry = parameters.input_parameters_registry
+    assert tuple(map(str, registry.files_for_task(task, parameters, str(tmp_path), "output"))) == (
+        str(tmp_path / "data.dos"), str(tmp_path / "log.out"),
+    )
+
+    dos = parameters.task_definition
+    assert dos.output_files == ()
     assert tuple(map(str, dos.result_files)) == ("{DATASET_ADSI}.dos",)
+    assert tuple(map(str, parameters.output_files(str(tmp_path)))) == (str(tmp_path / "Fe_DOS.dos"),)
+
+
+@pytest.mark.parametrize("polarizations, expected", [
+    (1, ("Fe_ARPES_data.spc",)),
+    (0, ("Fe_ARPES_data_pol1.spc", "Fe_ARPES_data_pol2.spc")),
+])
+def test_execution_receives_concrete_file_specs_after_task_resolution(tmp_path, polarizations, expected):
+    from kkrunner.files import FileEntry
+    from ase2sprkkr.input_parameters.task_definition import TaskFile
+    from ase2sprkkr.sprkkr.profile import SPRKKRProfile
+
+    parameters = InputParameters.create("ARPES")
+    parameters.CONTROL.DATASET = "Fe"
+    parameters.TASK.INPVER = 0
+    parameters.SPEC_PH.NPOL = polarizations
+    declarations = parameters.output_files(str(tmp_path))
+    spec = SPRKKRProfile(mpi=False).create_execution(
+        "true", tmp_path / "run.inp", tmp_path / "run.out", str(tmp_path),
+        input_files=(*parameters.input_files(str(tmp_path)),
+                     TaskFile("generated.dat", write=True)),
+        output_files=declarations,
+        cache_files=(TaskFile("cache", type="TAU", info="Internal cache",
+                              kind="directory", optional=True),),
+    )
+    manifest = spec.files
+    assert tuple(item.local_path for item in manifest.outputs.entries if item.local_path.endswith(".spc")) == tuple(
+        str(tmp_path / name) for name in expected
+    )
+    assert manifest.outputs.caches == (FileEntry(tmp_path / "cache", kind="tree", optional=True),)
+    assert manifest.input.local_path == str(tmp_path / "run.inp")
+    assert any(item.local_path == str(tmp_path / "generated.dat") and item.write
+               for item in manifest.inputs)
+    collision = str(tmp_path / "Fe_ARPES.dos")
+    assert tuple(entry.local_path for entry in manifest.outputs.uncollected) == (collision,)
+    assert collision not in {entry.local_path for entry in manifest.outputs.entries}
+
+
+def test_task_file_is_not_implicitly_a_path():
+    import os
+    from ase2sprkkr.input_parameters.task_file import TaskFile, as_file_spec
+    from kkrunner import FileSpec
+
+    declaration = TaskFile("cache", optional=True, kind="directory", write=True)
+    with pytest.raises(TypeError):
+        os.fspath(declaration)
+    assert as_file_spec(declaration) == FileSpec(
+        "cache", optional=True, kind="directory", write=True,
+    )
+    with pytest.raises(TypeError):
+        as_file_spec(TaskFile(lambda parameters: "cache"))

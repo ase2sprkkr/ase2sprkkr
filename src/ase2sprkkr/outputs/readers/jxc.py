@@ -4,6 +4,7 @@ import warnings
 import re
 from dataclasses import dataclass
 
+from ...common.process_output_reader import LineProgressParser
 from ..task_result import TaskResult, KkrOutputReader
 from ..sprkkr_output_reader import SprKkrOutputParser
 from ...common.decorators import cached_property
@@ -162,21 +163,6 @@ class JxcOutputParser(SprKkrOutputParser):
         re.IGNORECASE,
     )
 
-    @staticmethod
-    def _file_kind(filename):
-        """Classify only the native filenames actually written by these modes."""
-        name = filename.lower()
-        if name.endswith((b"_j_ij.dat", b"_jjij.dat", b"_xcplten_jij.dat")):
-            return "jxc"
-        if name.endswith(b"_xcplten_dij.dat"):
-            return "dij"
-        if name.endswith(b"_dmivec_dij.dat"):
-            return "dmi"
-        for component in ("x", "y", "z"):
-            if name.endswith(("_dij_" + component + ".dat").encode()):
-                return "dmi_" + component
-        return None
-
     def format_info(self, kind, data):
         if kind == "jxc_pair_count":
             return f"Calculating {data.pairs} TAU(I,J) pairs"
@@ -208,7 +194,8 @@ class JxcOutputParser(SprKkrOutputParser):
 
         if match := self._file_line.match(line):
             filename = match.group("file").decode("utf8", errors="replace")
-            file_type = self._file_kind(match.group("file"))
+            from ...input_parameters.definitions.jxc import jxc_file_kind
+            file_type = jxc_file_kind(filename)
             if file_type is None:
                 # A different supported JXC variant may write other files.
                 # Unrecognized names must not be treated as parser errors.
@@ -234,22 +221,11 @@ class JxcOutputParser(SprKkrOutputParser):
         # prints it only when DGEEV succeeds. Do not warn on valid output.
 
 
-class JxcProgressParser(JxcOutputParser):
+class JxcProgressParser(LineProgressParser, JxcOutputParser):
     """Incremental JXC INFO reader for raw output chunks and remote replays."""
 
-    def __init__(self, on_info=None, print_info=False):
-        super().__init__(print_info=print_info, on_info=on_info)
-        self._partial = ""
-
-    def feed(self, text):
-        *lines, self._partial = (self._partial + text).split("\n")
-        for line in lines:
-            self._consume_line(line.encode("utf8"))
-
-    def finish(self):
-        if self._partial:
-            self._consume_line(self._partial.encode("utf8"))
-            self._partial = ""
+    def observe_line(self, line):
+        self._consume_line(line.encode("utf8"))
 
 
 class JxcOutputReader(KkrOutputReader):

@@ -220,14 +220,14 @@ class Configuration:
         Parameters
         ----------
         why
-          Validation phase: ``set``, ``parse`` or ``save``.
+          Validation phase: ``set``, ``parse``, ``setup`` (before save-only values) or ``save``.
 
         report_invalid
           ``"raise"``, ``"warn"`` or ``"ignore"``. By default, errors
           warn after parsing and raise while setting or saving.
 
         """
-        if why not in ("set", "parse", "save"):
+        if why not in ("set", "parse", "setup", "save"):
             raise ValueError(f"Unknown validation reason: {why!r}")
         if report_invalid is None:
             report_invalid = "warn" if why == "parse" else "raise"

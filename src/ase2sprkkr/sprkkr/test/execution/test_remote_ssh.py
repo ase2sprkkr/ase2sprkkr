@@ -31,15 +31,15 @@ def _remote_error(exc):
     pytest.fail(f"{exc}\n\nRemote stderr:\n{stderr or '<empty>'}")
 
 
-def _wait_for_live_output(runner, output_seen, output, timeout=30):
+def _wait_for_live_output(runner, observation, output_seen, output, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if output_seen.wait(0.1):
             return
         state = runner.state
-        if state.value in {'finished', 'failed', 'cancelled'}:
+        if observation.done():
             try:
-                result = runner.wait()
+                result = observation.result()
             except Exception as exc:
                 pytest.fail(f'remote run ended before live output: state={state.value}, exception={exc!r}, output={output!r}')
             pytest.fail(f'remote run ended before live output: state={state.value}, return_code={result.return_code}, output={output!r}')
@@ -112,34 +112,35 @@ def ssh_target(docker_execution_image, tmp_path, slurm):
 @pytest.mark.parametrize("slurm", [False, True], ids=["direct", "psij-slurm"])
 def test_remote_executor_over_ssh(tmp_path, ssh_target, slurm):
     from ase.build import bulk
-    from kkrunner.client import EndpointClient
-    from kkrunner.client.pool import ClientPool
-    from kkrunner.transports import SshTransport
-    from kkrunner.projects import ProjectRunManager, ProjectRepository
+    from concurrent.futures import ThreadPoolExecutor
+    from kkrunner import RunManager
+    from kkrunner.projects import ProjectRepository
 
     from ase2sprkkr.outputs.project_results import load_project_result
     from ase2sprkkr.sprkkr.calculator import SPRKKR
     from ase2sprkkr.sprkkr.profile import SPRKKRProfile
 
-    ssh, ssh_options = ssh_target
+    ssh, options = ssh_target
     host = "tester@127.0.0.1"
-    python = ("/opt/venv/bin/python3",)
     remote_root = "/home/tester/ase2sprkkr-runs"
-    profile_options = dict(executable_dir="/opt/sprkkr", executable_suffix="", mpi=False,
-                           local_root=str(tmp_path), remote_root=remote_root)
+    profile = SPRKKRProfile(
+        executable_dir="/opt/sprkkr", executable_suffix="", mpi=False,
+        executor="ssh", host=host, ssh_options=options,
+        remote_python=("/opt/venv/bin/python3",), local_root=tmp_path,
+        remote_root=remote_root,
+        **({"backend": "psij", "psij_backend": "slurm"} if slurm else {}),
+    )
     run_options = {}
-    if slurm:
-        profile_options.update(executor="ssh", host=host, ssh_options=ssh_options,
-                               remote_python=python, backend="psij", psij_backend="slurm")
-    else:
-        executor = EndpointClient("kkrunner", transport=SshTransport(host, options=ssh_options, python_command=python))
+    if not slurm:
         projects = ProjectRepository(tmp_path / "projects")
-        project = projects.create("SSH integration")
-        manager = ProjectRunManager(client_pool=ClientPool(), project_repository=projects).for_project(project)
-        run_options.update(executor=executor, project=manager)
+        run_options = dict(project=projects.create("SSH integration"),
+                           execution_manager=RunManager(project_repository=projects))
+    workdir = tmp_path / "calculation"
+    workdir.mkdir()
+    calculator = SPRKKR(atoms=bulk("Al"), directory=workdir, profile=profile,
+                        empty_spheres=False, print_output=False, **run_options)
 
-    output_seen = Event()
-    output, first_output_at = [], []
+    output_seen, output, first_output_at = Event(), [], []
 
     def read_output(text, kind):
         output.append((kind, text))
@@ -147,35 +148,35 @@ def test_remote_executor_over_ssh(tmp_path, ssh_target, slurm):
             first_output_at.append(time.monotonic())
             output_seen.set()
 
-    workdir = tmp_path / "calculation"
-    workdir.mkdir()
-    calculator = SPRKKR(atoms=bulk("Al"), directory=workdir, profile=SPRKKRProfile(**profile_options),
-                        empty_spheres=False, print_output=False, **run_options)
     runner = calculator.create_run(options={"NITER": 2, "NKTAB": 5, "NE": 5},
                                    **({} if slurm else {"read_callback": read_output}))
     if slurm:
-        assert runner.client.backend.name == "psij"
-        assert runner.client.backend.options == {"executor_name": "slurm", "url": None}
+        assert runner.record.execution.backend.name == "psij"
+        assert dict(runner.record.execution.backend.options) == {"executor_name": "slurm", "url": None}
     try:
-        runner.submit()
+        if slurm:
+            runner.submit()
+            try:
+                result = runner.wait()
+            except Exception as exc:
+                raise RuntimeError(f"Remote PSI/J/Slurm run failed: {exc}\n\n{_remote_run_diagnostics(ssh, runner)}") from exc
+        else:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                observation = pool.submit(runner.run)
+                try:
+                    _wait_for_live_output(runner, observation, output_seen, output)
+                    result = observation.result(timeout=60)
+                finally:
+                    if not observation.done():
+                        runner.cancel()
     except SubmissionNotStarted as exc:
         if isinstance(exc.__cause__, subprocess.CalledProcessError):
             _remote_error(exc.__cause__)
         raise
-    assert runner.backend_id is not None
-    assert runner.execution.transport.host == host
-    assert runner.execution.directory.target == remote_root + "/calculation"
-    if slurm:
-        assert dict(runner.execution.backend.options)["executor_name"] == "slurm"
-    else:
-        _wait_for_live_output(runner, output_seen, output)
 
-    try:
-        result = runner.wait()
-    except Exception as exc:
-        if slurm:
-            raise RuntimeError(f"Remote PSI/J/Slurm run failed: {exc}\n\n{_remote_run_diagnostics(ssh, runner)}") from exc
-        raise
+    assert runner.backend_id is not None
+    assert runner.record.execution.target.host == host
+    assert runner.record.execution.directory.target == remote_root + "/calculation"
     assert runner.state.value == "finished"
     assert result.return_code == 0
     assert len(result.iterations) > 0
@@ -186,16 +187,14 @@ def test_remote_executor_over_ssh(tmp_path, ssh_target, slurm):
     assert any(kind == "out" and text for kind, text in output)
     assert first_output_at and time.monotonic() - first_output_at[0] >= 0.5
     potfil = result.input_parameters.CONTROL.POTFIL()
-    remote_potential = posixpath.join(runner.execution.directory.target, Path(potfil).name)
+    remote_potential = posixpath.join(runner.record.execution.directory.target, Path(potfil).name)
     remote_pot_new = remote_potential + "_new"
     subprocess.run(ssh + ["test", "-s", remote_pot_new], check=True)
     subprocess.run(ssh + ["cmp", "--", remote_potential, remote_pot_new], check=True)
-    restarted = ProjectRunManager(client_pool=ClientPool(), project_repository=projects).for_project(project)
+    restarted = RunManager(project_repository=projects)
     record = restarted.store.get(runner.id)
-    restarted_executor = restarted.client_for(record)
     replayed = load_project_result(restarted, runner.id)
-    assert restarted_executor is not executor
-    assert restarted_executor.transport.host == host
-    assert restarted_executor.transport.options == ssh_options
+    assert record.execution.target.host == host
+    assert record.execution.target.options == options
     assert replayed.return_code == 0
     assert len(replayed.iterations) > 0

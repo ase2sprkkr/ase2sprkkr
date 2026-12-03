@@ -725,7 +725,7 @@ class Option(BaseOption):
 
         validate_value = (
             has_stored_value and
-            why == 'save' and (
+            why in ('setup', 'save') and (
                 d.is_validated
                 if d.is_validated is not None
                 else True )

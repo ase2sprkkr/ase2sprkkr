@@ -147,21 +147,6 @@ def test_optional_file_template_retains_metadata(tmp_path):
     assert task.input_files[0].optional is True
 
 
-def test_optional_file_metadata_affects_task_identity():
-    required = TaskDefinition("SCF", output_files=(TaskFile("x", optional=False),))
-    optional = TaskDefinition("SCF", output_files=(TaskFile("x", optional=True),))
-    assert required != optional
-    assert hash(required) != hash(optional)
-    import pickle
-    restored = pickle.loads(pickle.dumps(optional))
-    assert restored == optional
-    assert restored.output_files[0].optional is True
-    assert optional.output_files[0] != "x"
-    assert required.output_files[0].pathname == "x"
-    with pytest.raises(AttributeError):
-        optional.output_files[0].optional = False
-
-
 @pytest.mark.parametrize("kind", ("input", "output", "cache"))
 def test_task_files_normalized_once_and_are_canonical_dataclass_fields(kind):
     from dataclasses import fields
@@ -171,12 +156,18 @@ def test_task_files_normalized_once_and_are_canonical_dataclass_fields(kind):
     declarations = getattr(task, f"{kind}_files")
     assert declarations == (TaskFile("input.dat"), file)
     assert declarations[1] is file
+    assert file != file.pathname
+    assert task != replace(task, **{field: (declarations[0], replace(file, optional=False))})
     assert f"{kind}_files" in {f.name for f in fields(task)}
     assert not hasattr(task, f"{kind}_file_templates")
 
     replaced_task = replace(task, executable="custom-executable")
     assert getattr(replaced_task, field) == declarations
+    import pickle
+    assert pickle.loads(pickle.dumps(task)) == task
     hash(task)
+    with pytest.raises(FrozenInstanceError):
+        file.optional = False
     with pytest.raises(TypeError, match=rf"{field}\\[0\\]"):
         TaskDefinition("SCF", **{field: ([1, 2],)})
     with pytest.raises(TypeError, match="iterable of path-like strings"):

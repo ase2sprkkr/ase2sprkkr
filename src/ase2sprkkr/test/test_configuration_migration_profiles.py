@@ -10,148 +10,52 @@ from ase2sprkkr.configuration_yaml import load_yaml_document
 from ase2sprkkr.profiles import ProfilesConfigurationContainer
 
 
-def _write_legacy(path, body):
-    path.write_text(
-        "from ase2sprkkr.configuration import config\n" + body,
-        encoding="utf8",
-    )
-
-
-def test_migration_converts_legacy_execution_settings_to_default_profile(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("ase, existing, assignments, expected, default", [
+    pytest.param(False, False, {"mpi": 4, "mpi_warning": False, "executable_suffix": "_v8"},
+                 {"mpi": 4, "mpi_warning": False, "executable_suffix": "_v8"}, "local", id="legacy"),
+    pytest.param(True, False, {"mpi": 8}, {"mpi": 8}, None, id="ase-precedence"),
+    pytest.param(False, True, {"mpi": 8}, {"mpi": 8}, "local-2", id="name-collision"),
+    pytest.param(False, False, {"mpi": "auto", "mpi_warning": True}, {}, "local", id="implicit-defaults"),
+    pytest.param(False, False, {"mpi_warning": False}, {"mpi_warning": False}, "local", id="explicit-warning"),
+])
+def test_migration_preserves_profile_identity_and_explicit_settings(
+    tmp_path, monkeypatch, ase, existing, assignments, expected, default,
 ):
-    monkeypatch.setattr(
-        ProfilesConfigurationContainer,
-        "_ase_config",
-        staticmethod(lambda: None),
-    )
-    source = tmp_path / "__init__.py"
-    destination = tmp_path / "config.yaml"
-    _write_legacy(
-        source,
-        "config.executables.dir = '/opt/sprkkr'\n"
-        "config.executables.suffix = '_v8'\n"
-        "config.running.mpi = 4\n"
-        "config.running.mpi_warning = False\n",
-    )
+    parser = configparser.ConfigParser()
+    parser["sprkkr"] = {"command": "/opt/ase/kkrscf", "mpi": "2"}
+    external = SimpleNamespace(parser=parser) if ase else None
+    monkeypatch.setattr(ProfilesConfigurationContainer, "_ase_config", staticmethod(lambda: external))
+    source, destination = tmp_path / "__init__.py", tmp_path / "config.yaml"
+    directory = "/opt/legacy" if ase or existing else "/opt/sprkkr"
+    body = "from ase2sprkkr.configuration import config\n"
+    if existing:
+        body += "config.profiles.add('local').mpi.set(2)\n"
+    body += f"config.executables.dir = {directory!r}\n"
+    for name, value in assignments.items():
+        field = "executables.suffix" if name == "executable_suffix" else f"running.{name}"
+        body += f"config.{field} = {value!r}\n"
+    source.write_text(body, encoding="utf8")
 
-    original = source.read_bytes()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", FutureWarning)
         migrated = migrate_legacy_configuration(source, destination, definition)
-
     assert caught == []
-    assert (tmp_path / "__init__.py.bak").read_bytes() == original
-    assert source.read_bytes() == original
-    assert migrated.default_profile() == "local"
+    assert migrated.default_profile() == default
+    assert migrated.profiles.resolve_name() == ("ase" if ase else default)
     assert "legacy" not in migrated.profiles
-    profile = migrated.profiles["local"]
-    assert profile.mpi() == 4
-    assert profile.mpi_warning() is False
-    assert profile.executable_dir() == "/opt/sprkkr"
-    assert profile.executable_suffix() == "_v8"
+    name = "local-2" if existing else "local"
+    profile = migrated.profiles[name]
+    assert profile.mpi() == assignments.get("mpi", "auto")
+    assert profile.mpi_warning() is assignments.get("mpi_warning", True)
+    assert profile.executable_dir() == directory
+    if "executable_suffix" in assignments:
+        assert profile.executable_suffix() == assignments["executable_suffix"]
+    if existing:
+        assert migrated.profiles["local"].mpi() == 2
 
     data = load_yaml_document(destination)
-    assert data["default_profile"] == "local"
+    assert data.get("default_profile") == default
     assert "legacy" not in data["profiles"]
-    assert data["profiles"]["local"] == {
-        "mpi": 4,
-        "mpi_warning": False,
-        "executable_dir": "/opt/sprkkr",
-        "executable_suffix": "_v8",
-    }
-
-
-def test_migration_keeps_ase_profile_precedence(tmp_path, monkeypatch):
-    parser = configparser.ConfigParser()
-    parser["sprkkr"] = {"command": "/opt/ase/kkrscf", "mpi": "2"}
-    ase_config = SimpleNamespace(parser=parser)
-    monkeypatch.setattr(
-        ProfilesConfigurationContainer,
-        "_ase_config",
-        staticmethod(lambda: ase_config),
-    )
-    source = tmp_path / "__init__.py"
-    destination = tmp_path / "config.yaml"
-    _write_legacy(
-        source,
-        "config.executables.dir = '/opt/legacy'\n"
-        "config.running.mpi = 8\n",
-    )
-
-    migrated = migrate_legacy_configuration(source, destination, definition)
-
-    assert migrated.default_profile() is None
-    assert migrated.profiles.resolve_name() == "ase"
-    assert "legacy" not in migrated.profiles
-    assert migrated.profiles["local"].mpi() == 8
-    assert migrated.profiles["local"].executable_dir() == "/opt/legacy"
-
-    data = load_yaml_document(destination)
-    assert "default_profile" not in data
-    assert "legacy" not in data["profiles"]
-    assert data["profiles"]["local"]["mpi"] == 8
-
-
-def test_migration_does_not_overwrite_existing_local_profile(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        ProfilesConfigurationContainer,
-        "_ase_config",
-        staticmethod(lambda: None),
-    )
-    source = tmp_path / "__init__.py"
-    destination = tmp_path / "config.yaml"
-    _write_legacy(
-        source,
-        "config.profiles.add('local').mpi.set(2)\n"
-        "config.executables.dir = '/opt/legacy'\n"
-        "config.running.mpi = 8\n",
-    )
-
-    migrated = migrate_legacy_configuration(source, destination, definition)
-
-    assert migrated.profiles["local"].mpi() == 2
-    assert migrated.profiles["local-2"].mpi() == 8
-    assert migrated.profiles["local-2"].executable_dir() == "/opt/legacy"
-    assert migrated.default_profile() == "local-2"
-
-
-@pytest.mark.parametrize(
-    ("mpi_assignment", "warning_assignment", "expected_stored"),
-    (
-        (
-            "config.running.mpi = 'auto'\n",
-            "config.running.mpi_warning = True\n",
-            {"executable_dir": "/opt/sprkkr"},
-        ),
-        (
-            "",
-            "config.running.mpi_warning = False\n",
-            {"mpi_warning": False, "executable_dir": "/opt/sprkkr"},
-        ),
-    ),
-    ids=("implicit-defaults", "explicit-warning"),
-)
-def test_migration_preserves_mpi_policy_explicitness(
-    tmp_path, monkeypatch, mpi_assignment, warning_assignment, expected_stored,
-):
-    monkeypatch.setattr(
-        ProfilesConfigurationContainer,
-        "_ase_config",
-        staticmethod(lambda: None),
-    )
-    source = tmp_path / "__init__.py"
-    destination = tmp_path / "config.yaml"
-    _write_legacy(
-        source,
-        "config.executables.dir = '/opt/sprkkr'\n"
-        + mpi_assignment
-        + warning_assignment,
-    )
-
-    migrated = migrate_legacy_configuration(source, destination, definition)
-
-    profile = migrated.profiles["local"]
-    assert profile.mpi() == "auto"
-    assert profile.mpi_warning() is ("mpi_warning" not in expected_stored)
-    assert load_yaml_document(destination)["profiles"]["local"] == expected_stored
+    assert data["profiles"][name] == {"executable_dir": directory, **expected}
+    assert source.read_text(encoding="utf8") == body
+    assert source.with_suffix(".py.bak").read_text(encoding="utf8") == body

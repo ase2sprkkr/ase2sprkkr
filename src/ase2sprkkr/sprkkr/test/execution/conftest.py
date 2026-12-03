@@ -1,5 +1,6 @@
 """Shared fixtures for execution integration tests."""
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from packaging.requirements import Requirement
-from kkrunner.client import pool as execution_pool
+from kkrunner.targets.implementations.ssh.sessions import _close_all
 
 
 @dataclass(frozen=True)
@@ -33,15 +34,12 @@ def _package_mount_root() -> Path:
 
 
 @pytest.fixture(autouse=True)
-def isolated_default_client_pool():
-    """Keep the process-wide executor pool from leaking between test cases."""
-    previous = execution_pool._DEFAULT_CLIENT_POOL
-    execution_pool._DEFAULT_CLIENT_POOL = execution_pool.ClientPool()
+def isolated_ssh_sessions():
+    """Close shared SSH sessions between test cases."""
     try:
         yield
     finally:
-        execution_pool._DEFAULT_CLIENT_POOL.close()
-        execution_pool._DEFAULT_CLIENT_POOL = previous
+        _close_all()
 
 
 def _declared_kkrunner_requirement():
@@ -79,7 +77,8 @@ def docker_execution_image():
         subprocess.run(
             [
                 docker, "build", "--build-arg",
-                f"KKRUNNER_REQUIREMENT={_declared_kkrunner_requirement()}",
+                "KKRUNNER_REQUIREMENT=" + (os.environ.get("ASE2SPRKKR_TEST_KKRUNNER_REQUIREMENT")
+                                           or _declared_kkrunner_requirement()),
                 "-t", image, str(context),
             ],
             check=True,

@@ -40,7 +40,7 @@ class SCFInputParametersDefinition(InputParametersDefinition):
             raise ValueError("Embedded SCF requires CONTROL.POTFIL_CLU")
         if potfil:
             files.append(resolve_file(directory, f"{potfil}_new"))
-        files.append(TaskFile(resolve_file(directory, "*_SCFSTART.dos"), optional=True))
+        files.append(TaskFile(resolve_file(directory, "*_SCFSTART.dos"), optional=True, kind="pattern"))
         return tuple(files)
 
 

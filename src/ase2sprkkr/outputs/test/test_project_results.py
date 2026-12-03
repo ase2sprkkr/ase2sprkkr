@@ -1,11 +1,14 @@
+from dataclasses import replace
 from functools import cache
 from types import SimpleNamespace
 import pytest
 from ase2sprkkr.common.module_registry import RegistryEntryNotFound
-from kkrunner.files import FileManifest, FileEntry
-from kkrunner.runs import ExecutionMetadata, WorkingDirectory, RunRecord
-from kkrunner.transports import LocalTransport
-from kkrunner import RunState, RunManager, RunStore
+from kkrunner.files import FileManifest
+from kkrunner.files.versions import current_input_file
+from kkrunner.files.availability import capture_local_manifest
+from kkrunner.runs.base import ExecutionOutcome
+from kkrunner.runs import RunRecord
+from kkrunner import RunFileState, RunState
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
 from ase2sprkkr.outputs.project_results import ProjectResultUnavailableError, attach_project_run, _reader_for_record
 from ase2sprkkr.outputs.readers.bsf import BsfOutputReader
@@ -22,19 +25,22 @@ class _Store:
 
 class _Manager:
 
-    def __init__(self, record, *, input_current=True):
+    def __init__(self, record):
         self.store = _Store(record)
-        self.input_current = input_current
 
-    def input_file_is_current(self, record):
-        return self.input_current
-
-    def attach(self, record, *, process_result, client=None, callback=None, output_listener=None):
-        return SimpleNamespace(record=record, process_result=process_result, executor=client)
+    def attach(self, record, *, process_result, callback=None, output_listener=None):
+        return SimpleNamespace(record=record, process_result=process_result, callback=callback)
 
 def _record(tmp_path, task, *, input_definition=None, input_file=None):
-    files = FileManifest() if input_file is None else FileManifest(inputs=(FileEntry(local_path=str(input_file)),))
-    return RunRecord(id='run', state=RunState.RUNNING, created_at='2026-01-01T00:00:00+00:00', updated_at='2026-01-01T00:00:00+00:00', execution=ExecutionMetadata(LocalTransport(), WorkingDirectory(str(tmp_path)), backend_id='1'), files=files, metadata={'ase2sprkkr': {'task': str(task).upper(), 'input_definition': str(input_definition).upper()}}, processing_required=True)
+    files = FileManifest() if input_file is None else capture_local_manifest(
+        FileManifest.from_declarations(directory=tmp_path, input_file=input_file))
+    metadata = {'ase2sprkkr': {'task': str(task).upper()}}
+    if input_definition is not None:
+        metadata['ase2sprkkr']['input_definition'] = str(input_definition).upper()
+    record = RunRecord.new(directory=tmp_path, files=files, metadata=metadata,
+                           processing_required=True)
+    return replace(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                   execution=record.execution.submitted('1'))
 
 @cache
 def _input_text(task):
@@ -49,198 +55,211 @@ def _input_file(tmp_path, task):
     path.write_text(_input_text(task))
     return path
 
-@pytest.mark.parametrize(('task', 'schema', 'reader_type', 'with_input'), (('BSFEK', 'BSF', BsfOutputReader, False), ('DOS', 'DOS', DosOutputReader, False), ('BSFEK', 'BSF', BsfOutputReader, True), ('DOS', 'DOS', DosOutputReader, True)), ids=('bsf-no-input', 'dos-no-input', 'bsf-input', 'dos-input'))
-def test_project_attach_uses_persisted_task_and_schema(tmp_path, monkeypatch, task, schema, reader_type, with_input):
-    input_file = _input_file(tmp_path, task) if with_input else None
+@pytest.mark.parametrize("task, schema, reader_type, source", [
+    ("BSFEK", "BSF", BsfOutputReader, "current"),
+    ("DOS", "DOS", DosOutputReader, "current"),
+    ("BSFEK", "BSF", BsfOutputReader, "absent"),
+    ("DOS", "DOS", DosOutputReader, "unrecorded"),
+    ("DOS", "DOS", DosOutputReader, "overwritten"),
+])
+def test_project_reader_uses_persisted_task_and_current_recorded_input(tmp_path, task, schema, reader_type, source):
+    input_file = _input_file(tmp_path, task) if source != "absent" else None
     record = _record(tmp_path, task, input_definition=schema.lower(), input_file=input_file)
-    manager = _Manager(record)
-    reader = _reader_for_record(manager, record)
+    if source == "overwritten":
+        input_file.write_text("replacement input")
+    elif source == "unrecorded":
+        record = replace(record, files=replace(record.files, input_members=()))
+    reader = _reader_for_record(record, current_input_file(record.files))
     assert isinstance(reader, reader_type)
     assert reader.task_name == task
-    executor = object()
-    attached = attach_project_run(manager, record.id, executor=executor)
-    assert attached.record == record and attached.executor is executor
-    from kkrunner import ExecutionOutcome
-    expected = object()
-    calls = []
-
-    def read(self, filename, error=None, **kwargs):
-        calls.append((filename, kwargs))
-        return expected
-
-    monkeypatch.setattr(reader_type, "read_from_file", read)
-    output = str(tmp_path / "run.out")
-    assert attached.process_result(ExecutionOutcome(output_file=output, return_code=0)) is expected
-    assert calls[0][0] == output and calls[0][1]["run_record"] == record
     parameters = reader.input_parameters
-    if not with_input:
+    if source == "current":
+        assert (parameters.definition_name, parameters.requested_task_name, parameters.task_name) == (schema, task, task)
+    else:
         assert parameters is None
-        return
-    assert parameters._definition is InputParameters.input_parameters_registry[schema]
-    assert parameters.definition_name == schema
-    assert parameters.requested_task_name == task
-    assert parameters.task_name == task
-    input_file.write_text("not valid SPR-KKR input")
-    manager.input_current = False
-    reader = _reader_for_record(manager, record)
-    assert isinstance(reader, reader_type)
-    assert reader.input_parameters is None
 
-@pytest.mark.parametrize("task,schema,with_input,message", [
-    ("UNKNOWN_TASK", "dos", False, "unknown persisted task 'UNKNOWN_TASK'"),
-    ("DOS", "UNKNOWN_SCHEMA", True, "unknown persisted input definition 'UNKNOWN_SCHEMA'"),
-    ("SCF", "dos", True, "persisted task does not match historical input"),
+
+@pytest.mark.parametrize(("task", "schema", "message"), [
+    ("UNKNOWN_TASK", "dos", "unknown persisted task 'UNKNOWN_TASK'"),
+    ("DOS", "UNKNOWN_SCHEMA", "unknown persisted input definition 'UNKNOWN_SCHEMA'"),
+    ("SCF", "dos", "persisted task does not match historical input"),
 ])
-def test_project_attach_rejects_invalid_identity(tmp_path, task, schema, with_input, message):
-    input_file = _input_file(tmp_path, "DOS") if with_input else None
+def test_project_attach_rejects_incompatible_metadata(tmp_path, task, schema, message):
+    input_file = _input_file(tmp_path, "DOS")
     record = _record(tmp_path, task, input_definition=schema, input_file=input_file)
     with pytest.raises(ProjectResultUnavailableError, match=message):
-        attach_project_run(_Manager(record), record.id)
+        attached = attach_project_run(_Manager(record), record.id)
+        attached.process_result(ExecutionOutcome(files=record.files, input_file=str(input_file),
+                                                  state=RunState.FINISHED))
 
 
-@pytest.mark.parametrize("error,expected", [
-    (KeyError("broken task definition"), KeyError),
-    (RegistryEntryNotFound("DOS"), ProjectResultUnavailableError),
-])
-def test_project_attach_translates_only_missing_task_entries(monkeypatch, tmp_path, error, expected):
+@pytest.mark.parametrize("error", (KeyError, RegistryEntryNotFound))
+def test_project_attach_only_translates_missing_task_entries(monkeypatch, tmp_path, error):
     class BrokenRegistry:
         def __getitem__(self, name):
-            raise error
+            raise error(f"broken task definition for {name}")
 
     monkeypatch.setattr(InputParameters, "task_registry", BrokenRegistry())
     record = _record(tmp_path, "DOS", input_definition="dos")
-    with pytest.raises(expected) as caught:
+    expected = ProjectResultUnavailableError if error is RegistryEntryNotFound else KeyError
+    with pytest.raises(expected):
         attach_project_run(_Manager(record), record.id)
-    if expected is KeyError:
-        assert caught.value is error
 
 
-def test_load_historical_scf_with_missing_auxiliary_output(tmp_path, monkeypatch):
-    """Only the authoritative output is required to reconstruct an SCF result."""
-    from ase2sprkkr.outputs import project_results
-    from kkrunner.files import FileVersion
-    from kkrunner.files.manifest import FileEntry
-
-    output = tmp_path / "scf.out"
-    output.write_text("SCF output")
-    missing_dos = tmp_path / "scf_SCFSTART.dos"
-    files = FileManifest(
-        stdout=FileEntry(str(output), availability_state="available"),
-        outputs=(FileEntry(str(missing_dos), optional=True, availability_state="failed",
-                           availability_message="Historical artifact was not retrieved"),),
-        output_versions=(FileVersion.capture(output, require_digest=True),),
-        captured_at="2026-11-13T00:00:00+00:00",
-    )
-    record = _record(tmp_path, "SCF")
-    record = __import__("dataclasses").replace(record, state=RunState.FINISHED, files=files, return_code=0)
-    # The mocked parser must still return a valid TaskResult: the loader
-    # annotates its file provenance after historical reconstruction.
-    from ase2sprkkr.outputs.task_result import TaskResult
-    result = TaskResult(None, None, tmp_path, output_file=str(output), task_name="SCF")
-    calls = []
-
-    class Manager(_Manager):
-        def retrieve_result_files(self, rec):
-            calls.append("retrieve")
-            return rec
-
-        def output_file_is_current(self, rec):
-            return rec.files.output_versions[0].is_current()
-
-    class Reader:
-        input_parameters = None
-
-        def read_from_file(self, output_file, **kwargs):
-            calls.append(("parse", output_file))
-            return result
-
-    manager = Manager(record)
-    monkeypatch.setattr(project_results, "_reader_for_record", lambda _manager, _record: Reader())
-    loaded = project_results.load_project_result(manager, record.id)
-    assert loaded is result
-    assert loaded.run_record is record
-    assert calls == [("parse", str(output))]
-    calls.clear()
-    assert project_results.load_project_result(manager, record.id, restore_missing=True) is result
-    assert calls == ["retrieve", ("parse", str(output))]
-
-    def rewrite(*args, **kwargs):
-        output.write_text("replacement output")
-        return result
-
-    monkeypatch.setattr(Reader, "read_from_file", rewrite)
-    with pytest.raises(project_results.ProjectResultUnavailableError, match="changed during parsing"):
-        project_results.load_project_result(manager, record.id)
-
-
-@pytest.mark.parametrize("auxiliary_state", ("current", "overwritten", "missing", "unrecorded"))
-def test_historical_auxiliary_actions_require_original_file(tmp_path, monkeypatch, auxiliary_state):
+@pytest.mark.parametrize("auxiliary_state,imported", [
+    ("current", False), ("overwritten", False), ("missing", False),
+    ("unrecorded", False), ("overwritten", True),
+])
+def test_historical_auxiliary_actions_require_original_file(tmp_path, monkeypatch, auxiliary_state, imported):
     """Use the real OUT reader and Grace parser across the persistence boundary."""
-    from dataclasses import replace
     from pathlib import Path
 
     from kkrunner import RunManager, RunStore
-    from kkrunner.files import FileVersion
-    from kkrunner.runs import HistoricalFileMismatchError
-
-    from ase2sprkkr.outputs import capture_result_file_versions
     from ase2sprkkr.outputs.project_results import load_project_result
+    from ase2sprkkr.outputs import ResultLoader, FileAttribution
 
     output = tmp_path / "scf.out"
     text = (Path(__file__).parents[1] / "examples" / "Al_SCF.out").read_text()
     output.write_text(text.replace("Al.pot_new\n", "Al.pot_new\n          curve : (9) curve.agr\n", 1))
     auxiliary = tmp_path / "curve.agr"
     auxiliary.write_text("@type xy\n0 1\n&\n")
-    output_version = FileVersion.capture(output, require_digest=True)
-    auxiliary_version = FileVersion.capture(auxiliary, require_digest=True)
-    versions = (output_version,) if auxiliary_state == "unrecorded" else (output_version, auxiliary_version)
-    files = FileManifest(
-        stdout=FileEntry(str(output)), outputs=(FileEntry(str(auxiliary), optional=True),),
-        output_versions=versions, captured_at="2026-11-16T00:00:00+00:00",
-    )
+    from kkrunner import FileSpec
+    files = capture_local_manifest(FileManifest.from_declarations(
+        directory=tmp_path, output_file=output, output_files=(FileSpec(auxiliary, optional=True),)))
+    entry = next(item for item in files.outputs.entries if item.local_path == str(auxiliary))
+    auxiliary_version = entry.version
+    if auxiliary_state in ("missing", "unrecorded"):
+        changed = replace(entry, availability_state="failed" if auxiliary_state == "missing" else "available",
+                          version=None if auxiliary_state == "unrecorded" else auxiliary_version)
+        files = replace(files, outputs=replace(files.outputs, members=tuple(
+            changed if item is entry else item for item in files.outputs.members)))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = replace(manager.new_record(directory=tmp_path, files=files,
-                     metadata={"ase2sprkkr": {"task": "SCF"}}), state=RunState.FINISHED)
+    record = replace(RunRecord.new(directory=tmp_path, files=files,
+                     metadata={"ase2sprkkr": {"task": "SCF"}}), state=RunState.FINISHED, file_state=RunFileState.DONE)
     manager.store.save(record)
+    if imported:
+        files = ResultLoader().load_file(output).file_manifest
+        auxiliary_version = next(entry.version for entry in files.outputs.entries
+                                 if entry.local_path == str(auxiliary))
+    calls = []
+    monkeypatch.setattr(manager, "retrieve_result_files", lambda rec: calls.append(rec.id) or rec)
     if auxiliary_state == "overwritten":
         auxiliary.write_text("@type xy\n0 999\n&\n")
     elif auxiliary_state == "missing":
         auxiliary.unlink()
 
-    result = load_project_result(manager, record.id)
-    assert result.run_record.return_code is None  # Unknown OS status still permits OUT parsing.
+    if imported:
+        result = ResultLoader().load_captured_import(files)
+        assert result.file_manifest is files and result.run_record is None
+        assert result.files["output"].attribution is FileAttribution.LIKELY
+    else:
+        result = load_project_result(manager, record.id)
+        assert result.run_record.return_code is None
+        if auxiliary_state == "missing":
+            assert not calls
+            result = load_project_result(manager, record.id, restore_missing=True)
+            assert calls == [record.id]
     assert result.return_code is None
     option = result.files["curve"]
-    captured = capture_result_file_versions(result)
     if auxiliary_state == "unrecorded":
-        assert "curve" not in captured
+        assert option.recorded_version is None
     else:
-        assert captured["curve"] == auxiliary_version
+        assert option.recorded_version == auxiliary_version
     if auxiliary_state == "current":
         assert "plot" in option.actions()
         assert option.parsed_file() is not None
     else:
         # Directory navigation is safe, but scientific/file operations must
         # remain unavailable for missing, replaced or unrecorded artifacts.
-        assert option.actions() == ("open_directory",)
-        with pytest.raises(HistoricalFileMismatchError):
-            option.parsed_file()
+        assert option.actions() == (("open_directory",) if auxiliary_state == "missing"
+                                    else ("open_unverified", "open_directory", "plot_unverified"))
         monkeypatch.setattr("ase2sprkkr.outputs.result_options._open_system_path",
                             lambda *args: pytest.fail("invalid file opened"))
-        with pytest.raises(HistoricalFileMismatchError):
-            option.open()
         destination = tmp_path / "copied.agr"
-        with pytest.raises(HistoricalFileMismatchError):
-            option.copy_to(destination)
+        for operation in (option.parsed_file, option.open, lambda: option.copy_to(destination),
+                          lambda: option.export_nexus(tmp_path / "archive.nxs")):
+            with pytest.raises(OSError, match="Result file"):
+                operation()
         assert not destination.exists()
-        with pytest.raises(HistoricalFileMismatchError):
-            option.export_nexus(tmp_path / "archive.nxs")
 
 
-def test_standalone_output_does_not_invent_an_exit_status():
-    from pathlib import Path
+@pytest.mark.parametrize("state", [RunState.FINISHED, RunState.CANCELLED, RunState.FAILED])
+def test_attach_ended_calculation_awaiting_output_publication(tmp_path, state, monkeypatch):
+    from ase2sprkkr.outputs import project_results, TaskResult
+
+    output = tmp_path / "run.out"
+    output.write_text("native output")
+    files = capture_local_manifest(FileManifest.from_declarations(
+        directory=tmp_path, output_file=output))
+    record = replace(_record(tmp_path, "DOS", input_definition="dos"),
+                     state=state, file_state=RunFileState.WAITING, files=files)
+    manager = _Manager(record)
+    readers = []
+    expected = TaskResult(None, None, tmp_path, output_file=output, task_name="DOS")
+
+    def reader_factory(run, input_file, **kwargs):
+        readers.append(input_file)
+        return SimpleNamespace(read_from_file=lambda *a, **k: expected)
+
+    monkeypatch.setattr(project_results, "_reader_for_record", reader_factory)
+    attached = attach_project_run(manager, record.id)
+    assert attached.record is record
+    assert readers == []
+    if state is RunState.FINISHED:
+        assert attached.process_result(ExecutionOutcome(files=files, return_code=0, state=state)) is expected
+        assert readers == [None]
+        committed = replace(record, file_state=RunFileState.POSTPROCESSED, return_code=0)
+        monkeypatch.setattr(manager.store, "get", lambda *_: pytest.fail("Completion must not re-read history"))
+        attached.callback(committed, expected)
+        assert expected.run_record is committed and expected.captured_sources_are_current()
+        output.write_text("replacement")
+        assert not expected.captured_sources_are_current()
+
+
+@pytest.mark.parametrize("changed", [None, "input", "output", "auxiliary"])
+def test_historical_result_checks_both_files_again_after_parsing(tmp_path, monkeypatch, changed):
+    from ase2sprkkr.outputs import project_results
     from ase2sprkkr.outputs.task_result import TaskResult
 
-    output = Path(__file__).parents[1] / "examples" / "Al_SCF.out"
-    result = TaskResult.from_file(output)
-    assert result.return_code is None
+    input_file = tmp_path / "run.inp"
+    input_file.write_text("original input")
+    output_file = tmp_path / "run.out"
+    output_file.write_text("original output")
+    auxiliary = tmp_path / "run.dos"
+    auxiliary.write_text("original DOS")
+    record = _record(tmp_path, "DOS", input_file=input_file)
+    record = replace(
+        record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+        files=capture_local_manifest(FileManifest.from_declarations(
+            directory=tmp_path, input_file=input_file, output_file=output_file, output_files=(auxiliary,))),
+    )
+    manager = _Manager(record)
+    reads = []
+    original_get = manager.store.get
+
+    def get(run_id):
+        reads.append(run_id)
+        return original_get(run_id)
+
+    monkeypatch.setattr(manager.store, "get", get)
+
+    class Reader:
+        input_parameters = object()
+
+        def read_from_file(self, filename, **kwargs):
+            assert kwargs["input_file"] == str(input_file)
+            if changed is not None:
+                {"input": input_file, "output": output_file, "auxiliary": auxiliary}[changed].write_text("replacement bytes")
+            return TaskResult(None, None, tmp_path, output_file=filename,
+                              input_file=kwargs["input_file"], task_name="DOS")
+
+    monkeypatch.setattr(project_results, "_reader_for_record", lambda current, input_file, **kwargs: Reader())
+    if changed in (None, "auxiliary"):
+        result = project_results.load_project_result(manager, record.id)
+        assert result.run_record is record and result.captured_sources_are_current()
+        assert reads == [record.id]
+    else:
+        with pytest.raises(ProjectResultUnavailableError, match=f"historical {changed} .*changed during parsing"):
+            project_results.load_project_result(manager, record.id)
+
+

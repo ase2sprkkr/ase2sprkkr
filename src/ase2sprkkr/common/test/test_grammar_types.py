@@ -323,18 +323,13 @@ def test_bracketed_string_sets_in_input_mixed():
         _assert_equal(result[0], np.array(["Fe", "Co"]))
 
     for invalid in ("Fe,Co", "{ }", "{}", "[ ]", "( )"):
-        # The unbracketed case must not be parsed as a string *array*.
+        try:
+            parsed = gt.mixed.grammar().parse_string(invalid, parse_all=True)[0]
+        except pp.ParseBaseException:
+            continue
         if invalid == "Fe,Co":
-            try:
-                parsed = gt.mixed.grammar().parse_string(invalid, parse_all=True)[0]
-            except pp.ParseBaseException:
-                continue
             assert not isinstance(parsed, np.ndarray)
         else:
-            try:
-                parsed = gt.mixed.grammar().parse_string(invalid, parse_all=True)[0]
-            except pp.ParseBaseException:
-                continue
             assert not (isinstance(parsed, np.ndarray) and len(parsed) == 0)
 
 

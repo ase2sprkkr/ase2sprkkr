@@ -7,6 +7,7 @@ from ase2sprkkr.outputs.readers.jxc import (
     JxcOutputFileInfo,
     JxcOutputReader,
     JxcPairCountInfo,
+    JxcProgressParser,
 )
 
 
@@ -20,6 +21,13 @@ def test_jxc_native_output_reports_real_milestones():
         on_info=lambda **event: events.append(event),
     )
     result = reader.read_from_file(EXAMPLE)
+    live = []
+    parser = JxcProgressParser(on_info=lambda **event: live.append(event))
+    parser.feed(EXAMPLE.read_text())
+    parser.finish()
+    assert [event for event in live if event["kind"] in {"jxc_pair_count", "jxc_result_file", "jxc_curie_temperature"}] == [
+        event for event in events if event["kind"] in {"jxc_pair_count", "jxc_result_file", "jxc_curie_temperature"}
+    ]
     assert result.tau_pair_count == 89
     assert JxcPairCountInfo(89) in [
         event["data"] for event in events if event["kind"] == "jxc_pair_count"
@@ -36,5 +44,3 @@ def test_jxc_native_output_reports_real_milestones():
     assert reader.parser.format_info("jxc_pair_count", JxcPairCountInfo(89)) == (
         "Calculating 89 TAU(I,J) pairs"
     )
-
-

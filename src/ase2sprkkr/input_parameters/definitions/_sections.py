@@ -9,6 +9,7 @@ from ..input_parameters_definitions import InputSectionDefinition as Section, In
 from ...sprkkr.sprkkr_grammar_types import Site, AtomicType
 from functools import partial
 from ...common.warnings import DataValidityError
+from ...common.dangerous_values import DangerousValue
 from ._energy import energy_bound
 from ._identifiers import _DatasetString, _AdsiString, _FilenameString
 
@@ -18,28 +19,32 @@ def relative_energy_supported(section):
     return all(name in section for name in ('EMIN', 'EMAX', 'EMINEV', 'EMAXEV'))
 
 
-def energy_reference_error(section):
-    """Explain an energy-reference state INIT_MOD_ENERGY would silently ignore.
-
-    Legacy spectroscopy and SPLEED have a separate reader. Intermediate editing
-    states remain legal; callers use this check when accepting or saving input.
-    """
+def _validate_energy_reference(section, _container, why):
+    """Reject energy references silently ignored by INIT_MOD_ENERGY."""
+    if why == 'set':
+        return
     task = section._container.TASK
     if 'INPVER' in task and (task.INPVER() == 0 or task.TASK() == 'SPLEED'):
-        return None
-    relative = [name in section and section[name]() is not None
-                for name in ('EMINEV', 'EMAXEV')]
-    if any(relative) and not all(relative):
-        return ('ENERGY.EMINEV and ENERGY.EMAXEV must be supplied together. '
-                'Use absolute energy for tasks without an upper relative bound.')
-    return None
+        return
+    if sum(name in section and section[name]() is not None
+           for name in ('EMINEV', 'EMAXEV')) == 1:
+        return DataValidityError(
+            'ENERGY.EMINEV and ENERGY.EMAXEV must be supplied together. '
+            'Use absolute energy for tasks without an upper relative bound.',
+            path=('ENERGY', 'EMIN'),
+        )
 
 
-def _validate_energy_reference(section, _container, why):
-    if why != 'set':
-        error = energy_reference_error(section)
-        if error:
-            return [DataValidityError(error)]
+def _validate_single_site_contour(section, _container, why):
+    if why not in ('setup', 'save') or not section._container.uses_separate_single_site_contour():
+        return
+    for name in ("GRID", "NE"):
+        values = section[name](unpack=False)
+        if not isinstance(values, DangerousValue) and (values is None or len(values) < 2):
+            yield DataValidityError(
+                f"ENERGY.{name} requires a second value for the separate single-site contour.",
+                path=("ENERGY", name, 1),
+            )
 
 
 def _sections_tau_bzint_default_value(option):
@@ -440,7 +445,7 @@ def ENERGY(emin=(-0.2, "The real part of the lowest E-value", None), emax=None, 
     elif emax:
         vals += energy_bound("EMAX", emax)
     vals += add
-    return Section("ENERGY", vals, validators=_validate_energy_reference)
+    return Section("ENERGY", vals, validators=(_validate_energy_reference, _validate_single_site_contour))
 
 
 def xc(*args, **kwargs):

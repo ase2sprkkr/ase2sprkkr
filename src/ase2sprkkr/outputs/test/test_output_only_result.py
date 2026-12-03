@@ -4,45 +4,35 @@ from types import SimpleNamespace
 
 import pyparsing as pp
 import pytest
-from kkrunner import RunState
-from kkrunner.files import FileEntry, FileManifest, FileVersion
+from kkrunner import RunFileState, RunState
+from kkrunner.files import FileManifest
+from kkrunner.files.availability import capture_local_manifest
 
 from ase2sprkkr.common.process_output_reader import ProcessExitError, ProcessOutputParser
 from ase2sprkkr.common.warnings import DataValidityError
-from ase2sprkkr.outputs import OutputOnlyResult, project_results, TaskResult
+from ase2sprkkr.outputs import OutputOnlyResult, project_results
 
 
 @pytest.fixture
 def saved_run(tmp_path):
     output = tmp_path / "crashed.out"
     output.write_text("VERSION SPR-KKR\nSCF iteration 1\n")
-    files = FileManifest(
-        stdout=FileEntry(str(output)),
-        output_versions=(FileVersion.capture(output, require_digest=True),),
-        captured_at="2026-11-18T00:00:00+00:00",
-    )
+    files = capture_local_manifest(FileManifest.from_declarations(directory=tmp_path, output_file=output))
     record = SimpleNamespace(
-        id="run", state=RunState.FAILED, files=files,
+        id="run", state=RunState.FAILED, file_state=RunFileState.DONE, is_active=False, files=files,
         metadata={"ase2sprkkr": {"task": "SCF"}},
         execution=SimpleNamespace(directory=SimpleNamespace(local=str(tmp_path))),
-        return_code=139,
+        return_code=139, failure_phase=None,
     )
 
     class Manager:
         def __init__(self):
             self.store = SimpleNamespace(get=lambda _id: record)
-            self.current = True
             self.retrieve_calls = 0
 
         def retrieve_result_files(self, value):
             self.retrieve_calls += 1
             return value
-
-        def output_file_is_current(self, value):
-            return self.current
-
-        def input_file_is_current(self, value):
-            return False
 
     return Manager(), record, output
 
@@ -57,11 +47,10 @@ def fail_read(monkeypatch, error, *, on_read=None):
             raise error
 
     monkeypatch.setattr(project_results, "_reader_for_record",
-                        lambda _manager, _record: Reader())
+                        lambda _record, _input_file, **kwargs: Reader())
 
 
 @pytest.mark.parametrize("error", [
-    EOFError("Truncated OUT"),
     UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte"),
     pp.ParseException("Malformed native output"),
     DataValidityError("Invalid native data"),
@@ -70,7 +59,7 @@ def fail_read(monkeypatch, error, *, on_read=None):
 def test_opt_in_exposes_original_output(saved_run, monkeypatch, error):
     manager, record, output = saved_run
     fail_read(monkeypatch, error)
-    result = project_results.load_project_result(manager, record.id, allow_unparsed=True, restore_missing=True)
+    result = project_results.load_project_result(manager, record.id, allow_unparsed=True)
     assert isinstance(result, OutputOnlyResult)
     assert result.run_record is record
     assert result.return_code == 139
@@ -82,10 +71,7 @@ def test_opt_in_exposes_original_output(saved_run, monkeypatch, error):
     assert "open" in result.output_values["output"].actions()
     assert "plot" not in result.output_values["output"].actions()
     assert type(error).__name__ in result.parse_error
-    assert manager.retrieve_calls == 1
-    with pytest.raises(type(error)) as caught:
-        project_results.load_project_result(manager, record.id)
-    assert caught.value is error
+    assert manager.retrieve_calls == 0
 
 
 @pytest.mark.parametrize("error", [
@@ -103,34 +89,36 @@ def test_unrecognized_failures_still_raise(saved_run, monkeypatch, error):
 
 def test_reader_construction_errors_do_not_fall_back(saved_run, monkeypatch):
     manager, record, _ = saved_run
-    def broken_reader(*_args):
+    def broken_reader(*_args, **_kwargs):
         raise EOFError("Reader setup failed")
     monkeypatch.setattr(project_results, "_reader_for_record", broken_reader)
     with pytest.raises(EOFError, match="Reader setup failed"):
         project_results.load_project_result(manager, record.id, allow_unparsed=True)
 
 
-def test_unverified_output_is_rejected(saved_run, monkeypatch):
-    manager, record, _ = saved_run
-    manager.current = False
-    fail_read(monkeypatch, EOFError("Truncated OUT"))
-    with pytest.raises(project_results.ProjectResultUnavailableError):
-        project_results.load_project_result(manager, record.id, allow_unparsed=True)
-
-
-@pytest.mark.parametrize("disappears", [False, True])
-def test_output_changed_during_parse_is_rejected(saved_run, monkeypatch, disappears):
+@pytest.mark.parametrize("when", ["before", "overwrite", "disappear"])
+def test_unverified_output_is_rejected(saved_run, monkeypatch, when):
     manager, record, output = saved_run
-    change = output.unlink if disappears else lambda: setattr(manager, "current", False)
-    fail_read(monkeypatch, EOFError("Truncated OUT"), on_read=change)
+
+    def change():
+        if when == "disappear":
+            output.unlink()
+        else:
+            output.write_text("replacement output")
+
+    if when == "before":
+        change()
+    fail_read(monkeypatch, EOFError("Truncated OUT"), on_read=change if when != "before" else None)
     with pytest.raises(project_results.ProjectResultUnavailableError,
-                       match="changed during parsing"):
+                       match=None if when == "before" else "changed during parsing"):
         project_results.load_project_result(manager, record.id, allow_unparsed=True)
 
 
 def test_active_run_has_no_fallback(saved_run, monkeypatch):
     manager, record, _ = saved_run
     record.state = RunState.RUNNING
+    record.file_state = RunFileState.WAITING
+    record.is_active = True
     fail_read(monkeypatch, EOFError("Truncated OUT"))
     with pytest.raises(project_results.ProjectResultUnavailableError, match="still active"):
         project_results.load_project_result(manager, record.id, allow_unparsed=True)
@@ -148,27 +136,28 @@ def test_real_truncated_scf_output_is_inspectable_from_run_store(tmp_path):
     """Exercise the actual SCF parser and persistent-file verification."""
     from dataclasses import replace
     from kkrunner import RunManager, RunStore
+    from kkrunner.runs import RunRecord
 
     output = tmp_path / "truncated_SCF.out"
     output.write_text("SPR-KKR output was truncated before the FILES section\n")
-    files = FileManifest(
-        stdout=FileEntry(str(output)),
-        output_versions=(FileVersion.capture(output, require_digest=True),),
-        captured_at="2026-11-18T00:00:00+00:00",
-    )
+    files = capture_local_manifest(FileManifest.from_declarations(directory=tmp_path, output_file=output))
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
-        manager.new_record(
+        RunRecord.new(
             directory=tmp_path, files=files,
             metadata={"ase2sprkkr": {"task": "SCF"}},
         ),
-        state=RunState.FAILED, return_code=139,
+        state=RunState.FAILED, file_state=RunFileState.DONE, return_code=139,
     )
     manager.store.save(record)
-    result = TaskResult.from_run(record.id, manager, allow_unparsed=True, restore_missing=False)
+    with pytest.raises(EOFError):
+        project_results.load_project_result(manager, record.id)
+    result = project_results.load_project_result(
+        manager, record.id, allow_unparsed=True,
+    )
     assert isinstance(result, OutputOnlyResult)
-    assert result.output_file is not None
+    assert result.run_record.id == record.id and result.return_code == 139
     assert result.parse_error.startswith("EOFError:")
     assert "open" in result.output_values["output"].actions()
     output.write_text("different bytes")
-    assert result.output_values["output"].actions() == ("open_directory",)
+    assert result.output_values["output"].actions() == ("open_unverified", "open_directory")

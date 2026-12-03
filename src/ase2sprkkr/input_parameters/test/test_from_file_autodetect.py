@@ -294,27 +294,18 @@ def test_incomplete_explicit_ipd_accepts_missing_required_selector():
 
 
     with pytest.warns(DataValidityError, match=r"Missing non-optional input item.*TASK"):
-        parsed = definition.read_from_file(
-            io.StringIO(incomplete),
-            allow_incomplete=True,
-            report_invalid="warn",
-        )
+        parsed = definition.read_from_file(io.StringIO(incomplete), allow_incomplete=True,
+                                           report_invalid="warn")
     assert not parsed.TASK.TASK.is_set()
 
     with pytest.raises(DataValidityError, match="TASK"):
-        definition.read_from_file(
-            io.StringIO(incomplete),
-            allow_incomplete=True,
-            report_invalid="raise",
-        )
+        definition.read_from_file(io.StringIO(incomplete), allow_incomplete=True,
+                                  report_invalid="raise")
 
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always", DataValidityWarning)
-        parsed = definition.read_from_file(
-            io.StringIO(incomplete),
-            allow_incomplete=True,
-            report_invalid="ignore",
-        )
+        parsed = definition.read_from_file(io.StringIO(incomplete), allow_incomplete=True,
+                                           report_invalid="ignore")
     assert not any(issubclass(w.category, DataValidityWarning) for w in recorded)
     assert not parsed.TASK.TASK.is_set()
 

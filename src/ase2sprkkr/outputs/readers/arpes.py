@@ -2,8 +2,8 @@
 
 from ..task_result import TaskResult, KkrOutputReader
 from .default import DefaultOutputParser
+from ...common.process_output_reader import LineProgressParser, ObservedLineStream
 from ...common.decorators import cached_property
-import os
 import warnings
 import re
 from dataclasses import dataclass
@@ -14,29 +14,17 @@ class ArpesResult(TaskResult):
     containing the results of Angle resolved photoelectron electroscopy,
     using the :py:attr:`~spc` property."""
 
-    @cached_property
-    def spc_filenames(self):
-        """Native SPC outputs, declared by the task or discovered alongside stdout."""
-        parameters = self.input_parameters
-        if parameters is not None:
-            return tuple(
-                os.fspath(path) for path in parameters.output_files(self.directory)
-                if os.fspath(path).endswith(".spc") and os.path.isfile(path)
-            )
-        if self.output_file is None:
-            return ()
-        output = os.path.basename(os.fspath(self.output_file))
-        if not output.endswith("_SPEC.out"):
-            return ()
-        dataset = output[:-len("_SPEC.out")]
-        candidates = (
-            os.path.join(self.directory, dataset + suffix)
-            for suffix in ("_data.spc", "_data_pol1.spc", "_data_pol2.spc")
-        )
-        found = tuple(path for path in candidates if os.path.isfile(path))
-        return found
+    def _spectral_files(self):
+        return sorted((file for file in self.result_values.values()
+                       if file.file_type in {"spc", "band_spc", "spleed_spc"}),
+                      key=lambda file: file.path())
 
-    @cached_property
+    @property
+    def spc_filenames(self):
+        """Native spectra selected when the scientific result was assembled."""
+        return tuple(file.path() for file in self._spectral_files())
+
+    @property
     def spc_filename(self):
         """First SPC output, retained as a convenience for older callers."""
         return next(iter(self.spc_filenames), None)
@@ -47,7 +35,7 @@ class ArpesResult(TaskResult):
 
         A single-polarization calculation still returns a one-element tuple.
         """
-        return tuple(file.parsed_file() for file in self._register_spc_files())
+        return tuple(file.parsed_file() for file in self._spectral_files())
 
     @property
     def spc(self):
@@ -69,30 +57,8 @@ class ArpesResult(TaskResult):
         return self.spc
 
     @property
-    def output_values(self):
-        self._register_spc_files()
-        return super().output_values
-
-    def _register_spc_files(self):
-        filenames = self.spc_filenames
-        if not filenames:
-            return ()
-        entries = []
-        task = self._task_name or (self.input_parameters.task_name if self.input_parameters is not None else None)
-        file_type = {"band": "band_spc", "spleed": "spleed_spc"}.get(
-            str(task).lower(), "spc"
-        )
-        for index, filename in enumerate(filenames):
-            key = "SPC" if index == 0 else f"SPC_{index + 1}"
-            if key not in self.files:
-                entries.append(self.files.add_file(key, filename, file_type))
-            else:
-                entries.append(self.files.set_file_type(key, file_type))
-        return tuple(entries)
-
-    @cached_property
     def _spc_file(self):
-        files = self._register_spc_files()
+        files = self._spectral_files()
         if not files:
             raise FileNotFoundError("No SPC output file could be identified")
         return files[0]
@@ -120,26 +86,6 @@ class ArpesStokesInfo:
 
     s0: float
     components_percent: tuple[float, float, float]
-
-
-class _ArpesHeaderStream:
-    """Observe setup lines which the ordinary FILES reader consumes."""
-
-    def __init__(self, source, on_line):
-        self.source = source
-        self.on_line = on_line
-
-    async def readline(self):
-        line = await self.source.readline()
-        if line:
-            self.on_line(line.decode("utf-8", errors="replace"))
-        return line
-
-    def __fspath__(self):
-        return os.fspath(self.source)
-
-    def __getattr__(self, name):
-        return getattr(self.source, name)
 
 
 class ArpesOutputParser(DefaultOutputParser):
@@ -250,31 +196,12 @@ class ArpesOutputParser(DefaultOutputParser):
             self.emit_info("arpes_finished", None)
 
     async def read_output(self, stdout, result):
-        await self.read_commons(_ArpesHeaderStream(stdout, self.observe_line), result)
-        result.output_lines = []
-        async for raw_line in stdout:
-            line = raw_line.decode("utf-8", errors="replace").rstrip()
-            result.output_lines.append(line)
-            self.observe_line(line)
-        return result
+        await self.read_commons(ObservedLineStream(stdout, self.observe_line), result)
+        return await self.read_output_lines(stdout, result, self.observe_line)
 
 
-class ArpesProgressParser(ArpesOutputParser):
+class ArpesProgressParser(LineProgressParser, ArpesOutputParser):
     """Incremental INFO parsing for live stdout and stored-job replays."""
-
-    def __init__(self, on_info=None, print_info=False):
-        super().__init__(print_info=print_info, on_info=on_info)
-        self._partial = ""
-
-    def feed(self, text):
-        *lines, self._partial = (self._partial + text).split("\n")
-        for line in lines:
-            self.observe_line(line)
-
-    def finish(self):
-        if self._partial:
-            self.observe_line(self._partial)
-            self._partial = ""
 
 
 class ArpesOutputReader(KkrOutputReader):

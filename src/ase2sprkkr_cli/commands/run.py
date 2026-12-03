@@ -79,8 +79,8 @@ def _project_manager(identifier):
         raise CLIUsageError(f"Invalid project ID {identifier!r}; expected a UUID") from None
 
     try:
-        manager = project_execution_manager(project=project_id)
-        project = manager.projects.project(manager.project_id)
+        manager = project_execution_manager()
+        project = manager.project_repository.project(project_id)
     except (KeyError, FileNotFoundError, ValueError):
         raise CLIUsageError(f"Project ID {identifier!r} does not exist") from None
     return manager, project
@@ -169,7 +169,8 @@ def run(args, global_args):
     manager = None
     if args.project_id is not None:
         manager, project = _project_manager(args.project_id)
-        kwargs["project"] = manager
+        kwargs["project"] = project.id
+        kwargs["execution_manager"] = manager
     else:
         project = None
 
@@ -186,26 +187,27 @@ def run(args, global_args):
     runner = calc.create_run(
         potential=potential, input_parameters=ip, options=options, **kwargs
     )
-    if args.submit_only and runner.client.backend.execution_mode != "managed":
-        runner.close()
-        raise CLIUsageError(
-            "--submit-only requires a managed backend (kkrunner or psij); "
-            "select one using --profile"
-        )
+    def accepted(run):
+        print(f"Run ID: {run.id}", flush=True)
 
-    runner.submit()
-    print(f"Run ID: {runner.id}", flush=True)
     if args.submit_only:
+        if not runner.detached:
+            runner.close()
+            raise CLIUsageError(
+                "--submit-only requires detached execution; select a suitable --profile"
+            )
+        runner.submit(on_submitted=accepted)
+        runner.close()
         return
 
-    result = runner.wait()
+    result = runner.run(on_submitted=accepted)
     from ase.calculators.calculator import CalculationFailed
     from kkrunner import RunState
 
     if runner.state != RunState.FINISHED:
         raise CalculationFailed(
             f"SPR-KKR calculation {runner.state.value} "
-            f"(return code {runner.return_code}): {runner.failure_message}"
+            f"(return code {runner.record.return_code}): {runner.record.message}"
         )
     return result
 

@@ -9,5 +9,6 @@ def task_definition():
         executable="kkrgen",
         mpi=True,
         output_reader="BSF",
-        result_files=("{DATASET_ADSI}.bsf", TaskFile("{DATASET_ADSI}_spol.bsf", optional=True)),
+        result_files=(TaskFile("{DATASET_ADSI}.bsf", result_name="Bloch-SF"),
+                      TaskFile("{DATASET_ADSI}_spol.bsf", optional=True)),
     )

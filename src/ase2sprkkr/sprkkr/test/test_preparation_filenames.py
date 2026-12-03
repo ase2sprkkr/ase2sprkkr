@@ -30,24 +30,23 @@ def _calculator(directory, atoms=None):
     )
 
 
-def test_explicit_parameters_do_not_initialize_default_scf(tmp_path):
-    parameters = InputParameters.create("DOS")
-    parameters.CONTROL.POTFIL = "existing.pot"
+@pytest.mark.parametrize("explicit", (False, True))
+def test_default_scf_is_initialized_only_without_explicit_parameters(tmp_path, explicit):
     calculator = _calculator(tmp_path)
     assert calculator._input_parameters is None
-
-    prepared = calculator.prepare(
-        input_parameters=parameters, potential=False, output_file=False
-    )
-    try:
-        assert prepared.input_parameters.task_name == "DOS"
-        assert calculator._input_parameters is None
-    finally:
-        prepared.close()
-
-    with pytest.raises(ValueError, match="Potential in the input parameters is not set"):
-        calculator.prepare(potential=False)
-    assert calculator._input_parameters.task_name == "SCF"
+    if explicit:
+        parameters = InputParameters.create("DOS")
+        parameters.CONTROL.POTFIL = "existing.pot"
+        prepared = calculator.prepare(input_parameters=parameters, potential=False, output_file=False)
+        try:
+            assert prepared.input_parameters.task_name == "DOS"
+            assert calculator._input_parameters is None
+        finally:
+            prepared.close()
+    else:
+        with pytest.raises(ValueError, match="Potential in the input parameters is not set"):
+            calculator.prepare(potential=False)
+        assert calculator._input_parameters.task_name == "SCF"
 
 
 def test_nested_files_use_calculation_directory_for_serialized_references(
@@ -82,27 +81,31 @@ def test_nested_files_use_calculation_directory_for_serialized_references(
         prepared.close()
 
 
-def test_potfil_override_is_resolved_after_options_are_applied(tmp_path, li_bulk):
-    source = _calculator(tmp_path, li_bulk)
-    _, input_name, _, _ = source.save_input(
+@pytest.mark.parametrize("selection", ("absolute", "relative", "override"))
+def test_reused_input_is_not_rewritten_when_selecting_potential(tmp_path, li_bulk, selection):
+    _, input_name, potential_name, _ = _calculator(tmp_path, li_bulk).save_input(
         input_file="source.inp", potential_file="source.pot", output_file=False
     )
     original = Path(input_name).read_bytes()
-    replacement = tmp_path / "replacement.pot"
-    replacement.write_text("existing potential, not to be rewritten\n")
-
-    prepared = _calculator(tmp_path).prepare(
-        input_parameters="source.inp",
-        potential=False,
-        input_file="modified.inp",
-        options={"POTFIL": "replacement.pot"},
-    )
+    mtime = Path(input_name).stat().st_mtime_ns
+    expected = Path(potential_name)
+    if selection == "override":
+        expected = tmp_path / "replacement.pot"
+        expected.write_text("existing potential, not to be rewritten\n")
+        kwargs = dict(potential=False, input_file="modified.inp",
+                      options={"POTFIL": expected.name})
+    else:
+        kwargs = dict(potential=expected if selection == "absolute" else Path("subdir/../source.pot"))
+    prepared = _calculator(tmp_path).prepare(input_parameters="source.inp", **kwargs)
     try:
-        assert prepared.potential_file == str(replacement)
-        saved = InputParameters.from_file(prepared.input_file.name)
-        assert saved.CONTROL.POTFIL() == "replacement.pot"
+        assert prepared.potential_file == str(expected)
         assert Path(input_name).read_bytes() == original
-        assert replacement.read_text() == "existing potential, not to be rewritten\n"
+        if selection == "override":
+            assert InputParameters.from_file(prepared.input_file.name).CONTROL.POTFIL() == expected.name
+            assert expected.read_text() == "existing potential, not to be rewritten\n"
+        else:
+            assert prepared.input_file.name == input_name
+            assert Path(input_name).stat().st_mtime_ns == mtime
     finally:
         prepared.close()
 
@@ -148,71 +151,45 @@ def test_filename_templates_share_one_counter_per_preparation(tmp_path, li_bulk)
 
 
 @pytest.mark.parametrize(
-    ("input_name", "output_name", "potential"),
-    [("case.inp", "case.out", False), ("case.in", "case.out", False),
-     ("case.data", "case.data.out", False), ("case.inp", "case.out", "absolute"),
-     ("case.inp", "case.out", "relative")],
+    ("input_name", "output_name"),
+    [("case.inp", "case.out"), ("case.in", "case.out"), ("case.data", "case.data.out")],
 )
-def test_reused_input_keeps_bytes_and_derives_output_name(
-    tmp_path, li_bulk, input_name, output_name, potential
+def test_automatic_output_name_follows_reused_input_basename(
+    tmp_path, li_bulk, input_name, output_name
 ):
     source = _calculator(tmp_path, li_bulk)
-    _, input_path, potential_path, _ = source.save_input(
+    _, saved_input, saved_potential, _ = source.save_input(
         input_file="inputs/" + input_name,
         potential_file="potentials/case.pot",
         output_file=False,
         create_subdirs=True,
     )
-    original = Path(input_path).read_bytes()
-    mtime = Path(input_path).stat().st_mtime_ns
-    selected = {"absolute": Path(potential_path),
-                "relative": Path("subdir/../potentials/case.pot")}.get(potential, False)
+    original = Path(saved_input).read_bytes()
     prepared = _calculator(tmp_path).prepare(
         input_parameters="inputs/" + input_name,
-        potential=selected,
+        potential=False,
         output_file=True,
     )
     try:
+        assert prepared.input_file.name == saved_input
+        assert prepared.potential_file == saved_potential
+        assert Path(saved_potential).is_file()
+        assert Path(saved_input).read_bytes() == original
         assert Path(prepared.output_file.name) == tmp_path / output_name
-        assert prepared.input_file.name == input_path
-        assert prepared.potential_file == potential_path
-        assert Path(potential_path).is_file()
-        assert Path(input_path).read_bytes() == original
-        assert Path(input_path).stat().st_mtime_ns == mtime
+        assert Path(prepared.potential_file) == tmp_path / "potentials/case.pot"
     finally:
         prepared.close()
 
 
-def test_fluctuation_file_is_serialized_relative_to_run_directory(tmp_path):
-    parameters = InputParameters.create("GILBERT")
-    parameters.CONTROL.POTFIL = "existing.pot"
-    parameters.TASK.SETFLUCT = "M_T"
-    fluctuation_file = tmp_path / "shared" / "magnetization.dat"
-    parameters.TASK.FLUCTFIL = str(fluctuation_file)
-    work = tmp_path / "work"
-    work.mkdir()
-
-    prepared = _calculator(work).prepare(input_parameters=parameters, potential=False)
-    try:
-        saved = InputParameters.from_file(prepared.input_file.name)
-        assert saved.TASK.FLUCTFIL() == "../shared/magnetization.dat"
-        assert tuple(map(str, prepared.input_parameters.input_files(work))) == (
-            str(fluctuation_file),
-        )
-        assert parameters.TASK.FLUCTFIL() == str(fluctuation_file)
-    finally:
-        prepared.close()
-
-
-@pytest.mark.parametrize("task", ["TDOBS", "POSANI", "COMPTON"])
-@pytest.mark.parametrize("parent, source, adsi", [
-    (parent, source, adsi)
-    for parent in (None, ".", "relative", "absolute")
-    for source in ("dataset", "absolute")
-    for adsi in (None, "", "CUSTOM")
-] + [("absolute", "relative", "")])
+@pytest.mark.parametrize("task, parent, from_dataset, adsi", [
+    ("TDOBS", None, True, None), ("TDOBS", ".", False, ""),
+    ("TDOBS", "relative", True, "CUSTOM"), ("TDOBS", "absolute", False, None),
+    ("POSANI", "relative", False, None), ("POSANI", "absolute", True, ""),
+    ("COMPTON", None, True, "CUSTOM"), ("COMPTON", ".", False, None),
+    *((task, "relative_taudir", False, "") for task in ("TDOBS", "POSANI", "COMPTON")),
+])
 def test_tau_path_pair_keeps_native_and_declared_paths_equal(
-    tmp_path, task, parent, source, adsi
+    tmp_path, task, parent, from_dataset, adsi
 ):
     work = tmp_path / "work"
     work.mkdir()
@@ -221,20 +198,17 @@ def test_tau_path_pair_keeps_native_and_declared_paths_equal(
     if adsi is not None:
         parameters.CONTROL.ADSI = adsi
     dataset = tmp_path / "shared" / "existing"
-    from_dataset = source == "dataset"
     suffix = parameters.CONTROL.ADSI() if from_dataset else ""
     tau_directory = Path(str(dataset) + (f"_{suffix}" if suffix else "") + ".tau.dir")
-    if source == "relative":
-        tau_directory = tmp_path / "shared" / "explicit.tau.dir"
-        parameters.CONTROL.DATASET = str(tmp_path / "results" / "Fe")
-        parameters.TAU.TAUDIR = tau_directory.name
+    tau_directory.mkdir(parents=True)
+    if from_dataset:
+        parameters.CONTROL.DATASET = str(dataset)
     else:
-        tau_directory.mkdir(parents=True)
-        if from_dataset:
-            parameters.CONTROL.DATASET = str(dataset)
-        else:
-            parameters.TAU.TAUDIR = str(tau_directory)
-    if parent == "relative":
+        parameters.TAU.TAUDIR = str(tau_directory)
+    if parent == "relative_taudir":
+        parameters.TAU.TAUDIR = tau_directory.name
+        parameters.TAU.TAUPATH = str(tau_directory.parent)
+    elif parent == "relative":
         (work / "cache").mkdir()
         parameters.TAU.TAUPATH = "cache"
     elif parent == "absolute":
@@ -249,12 +223,12 @@ def test_tau_path_pair_keeps_native_and_declared_paths_equal(
         taudir = saved.TAU.TAUDIR()
         assert not os.path.isabs(taupath)
         assert not os.path.isabs(taudir)
+        if parent == "relative_taudir":
+            assert taudir == tau_directory.name and taupath == "../shared"
+            assert saved.CONTROL.ADSI() == ""
         # Native kkrmain.f concatenates TAUPATH, '/', and TAUDIR.
         assert (work / taupath / taudir).resolve() == tau_directory
-        if source == "relative":
-            assert (taupath, taudir, saved.CONTROL.ADSI()) == ("../shared", "explicit.tau.dir", "")
-        else:
-            assert (work / taupath / taudir).is_dir()
+        assert (work / taupath / taudir).is_dir()
         declared = (
             prepared.input_parameters.cache_files(work)
             if task == "TDOBS"
@@ -266,22 +240,31 @@ def test_tau_path_pair_keeps_native_and_declared_paths_equal(
         prepared.close()
 
 
-def test_absolute_dataset_prefix_is_serialized_relative_to_run_directory(tmp_path):
+@pytest.mark.parametrize("task", ("DOS", "GILBERT"))
+def test_external_file_references_are_relative_to_run_directory(tmp_path, task):
     work = tmp_path / "work"
     work.mkdir()
-    dataset = tmp_path / "results" / "Fe"
-    parameters = InputParameters.create("DOS")
+    parameters = InputParameters.create(task)
     parameters.CONTROL.POTFIL = "existing.pot"
-    parameters.CONTROL.DATASET = str(dataset)
-
+    if task == "GILBERT":
+        path = tmp_path / "shared" / "magnetization.dat"
+        parameters.TASK.SETFLUCT = "M_T"
+        parameters.TASK.FLUCTFIL = str(path)
+        select = lambda p: p.TASK.FLUCTFIL()
+        declared = lambda p: p.input_files(work)
+        expected = str(path)
+    else:
+        path = tmp_path / "results" / "Fe"
+        parameters.CONTROL.DATASET = str(path)
+        select = lambda p: p.CONTROL.DATASET()
+        declared = lambda p: p.output_files(work)
+        expected = str(path) + "_DOS.dos"
     prepared = _calculator(work).prepare(input_parameters=parameters, potential=False)
     try:
         saved = InputParameters.from_file(prepared.input_file.name)
-        assert saved.CONTROL.DATASET() == "../results/Fe"
-        assert tuple(map(str, prepared.input_parameters.output_files(work))) == (
-            str(dataset) + "_DOS.dos",
-        )
-        assert parameters.CONTROL.DATASET() == str(dataset)
+        assert select(saved) == os.path.relpath(path, work)
+        assert tuple(map(str, declared(prepared.input_parameters))) == (expected,)
+        assert select(parameters) == str(path)
     finally:
         prepared.close()
 

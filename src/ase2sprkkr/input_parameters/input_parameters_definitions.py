@@ -381,11 +381,11 @@ class InputParametersDefinition(ConfigurationFileDefinition):
 
     @maybeclassmethod
     def from_file(self, cls, file, allow_dangerous=False, *,
-                  allow_incomplete=False, report_invalid=None):
+                  allow_incomplete=False, report_invalid=None, require_task_selector=False):
         """Read one input; on the class autodetect an IPD, on an instance use it.
 
         Read a bounded snapshot of the input once, independently of path/stream.
-        A missing TASK selector selects SCF, not an ADSI-derived definition.
+        A missing TASK selector selects SCF unless explicit selection is required.
         """
         filename = filename_from_file(file, None)
         text = _read_input_text(file)
@@ -400,6 +400,8 @@ class InputParametersDefinition(ConfigurationFileDefinition):
 
         selectors = _scan_task_selectors(text, _task_selector_map())
         if not selectors:
+            if require_task_selector:
+                raise NativeInputError("Missing explicit TASK selector")
             if allow_incomplete:
                 raise NativeInputError("Cannot autodetect incomplete input without TASK selector; supply an explicit definition or task")
             selectors = ("SCF",)

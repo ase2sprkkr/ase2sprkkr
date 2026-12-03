@@ -3,6 +3,7 @@
 import numpy as np
 from ...common.grammar_types import Integer, SetOf, DefKeyword, Keyword, Range, Array, flag
 from ._sections import CONTROL, TAU, ENERGY, SITES
+from ..tasks._spec_files import spec_result_files
 from ..input_parameters_definitions import (
     InputParametersDefinition as InputParameters,
     InputValueDefinition as V,
@@ -16,6 +17,8 @@ class ArpesInputParametersDefinition(InputParameters):
     """Shared SPEC_INPUT schema for ARPES-family tasks."""
 
     task_selectors = ("ARPES",)
+
+    result_files = staticmethod(spec_result_files)
 
     def task_definition_name(self, parameters):
         return str(parameters.TASK.TASK() or "ARPES").upper()
@@ -274,47 +277,39 @@ def _electron_spol_default(option):
     return 1 if option._container._container.TASK.TASK() == 'SPLEED' else 2
 
 
-def angular_scan_errors(parameters):
-    """Return inconsistencies rejected by SPEC_INPUT, using its unset defaults."""
-    task, electron = parameters.TASK, parameters.SPEC_EL
-    if task.INPVER() == 0 or task.TASK() != 'ARPES' or electron.K1() is not None:
-        return []
-    errors = []
-    for angle, count in (('THETA', 'NT'), ('PHI', 'NP')):
-        bounds = electron[angle]()
-        span = 0. if bounds is None else abs(bounds[-1] - bounds[0])
-        points = electron[count]()
-        points = 1 if points is None else points
-        if (span > 1e-5) != (points > 1):
-            if angle == 'PHI' and span <= 1e-5 and 'BETA1' in electron and electron.BETA1() is not None:
-                continue
-            errors.append(f'SPEC_EL.{angle} and SPEC_EL.{count} must specify a consistent angular scan: '
-                          'a nonzero range requires more than one point, and vice versa.')
-    return errors
-
-
 def _validate_angular_scan(parameters, _container, why):
-    if why != 'set':
-        errors = [DataValidityError(message) for message in angular_scan_errors(parameters)]
-        if parameters.TASK.INPVER() == 0:
-            return errors
-        for section, names in ((parameters.ENERGY, ("EWORK_EV", "IMV_INI_EV", "IMV_FIN_EV")), (parameters.SPEC_PH, ("EPHOT",))):
-            for name in names:
-                value = section[name]()
-                if not np.isfinite(value) or value < 0 or (name == "EPHOT" and value == 0):
-                    errors.append(DataValidityError(f"{section.name}.{name} must be finite and nonnegative (EPHOT strictly positive)."))
-        electron = parameters.SPEC_EL
-        if parameters.TASK.TASK() == "ARPES" and any(electron[name]() is not None for name in ("K3", "K4", "NK3", "NK4")):
-            errors.append(DataValidityError("SPR-KKR 9.7 SPEC_INPUT does not read K3/K4/NK3/NK4; use K1/K2."))
-        if electron.K1() is not None:
-            for vector, count in (("K1", "NK1"), ("K2", "NK2")):
-                if electron[vector]() is not None and electron[count]() is None:
-                    errors.append(DataValidityError(f"SPEC_EL.{vector} requires {count}."))
-        for name in ("THETA", "PHI", "KA", "K1", "K2"):
-            value = electron[name]()
-            if value is not None and not np.all(np.isfinite(value)):
-                errors.append(DataValidityError(f"SPEC_EL.{name} must be finite."))
-        return errors
+    if why == 'set' or parameters.TASK.INPVER() == 0:
+        return
+    task, electron = parameters.TASK, parameters.SPEC_EL
+    errors = []
+    if task.TASK() == 'ARPES' and electron.K1() is None:
+        for angle, count in (('THETA', 'NT'), ('PHI', 'NP')):
+            bounds = electron[angle]()
+            span = 0. if bounds is None else abs(bounds[-1] - bounds[0])
+            points = electron[count]()
+            points = 1 if points is None else points
+            if (span > 1e-5) != (points > 1):
+                if angle == 'PHI' and span <= 1e-5 and 'BETA1' in electron and electron.BETA1() is not None:
+                    continue
+                errors.append(DataValidityError(
+                    f'SPEC_EL.{angle} and SPEC_EL.{count} must specify a consistent angular scan: '
+                    'a nonzero range requires more than one point, and vice versa.', path=('SPEC_EL', angle)))
+    for section, names in ((parameters.ENERGY, ("EWORK_EV", "IMV_INI_EV", "IMV_FIN_EV")), (parameters.SPEC_PH, ("EPHOT",))):
+        for name in names:
+            value = section[name]()
+            if not np.isfinite(value) or value < 0 or (name == "EPHOT" and value == 0):
+                errors.append(DataValidityError(f"{section.name}.{name} must be finite and nonnegative (EPHOT strictly positive)."))
+    if task.TASK() == "ARPES" and any(electron[name]() is not None for name in ("K3", "K4", "NK3", "NK4")):
+        errors.append(DataValidityError("SPR-KKR 9.7 SPEC_INPUT does not read K3/K4/NK3/NK4; use K1/K2."))
+    if electron.K1() is not None:
+        for vector, count in (("K1", "NK1"), ("K2", "NK2")):
+            if electron[vector]() is not None and electron[count]() is None:
+                errors.append(DataValidityError(f"SPEC_EL.{vector} requires {count}."))
+    for name in ("THETA", "PHI", "KA", "K1", "K2"):
+        value = electron[name]()
+        if value is not None and not np.all(np.isfinite(value)):
+            errors.append(DataValidityError(f"SPEC_EL.{name} must be finite."))
+    return errors
 
 
 definition = ArpesInputParametersDefinition

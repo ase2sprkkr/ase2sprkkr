@@ -55,70 +55,45 @@ class TestRepeatedCountParsing:
         root.create_object()
         assert value.added_count == 1
 
-    def test_non_repeated_section_rejects_multiple_occurrences(self):
+    def test_single_section_cannot_repeat(self):
         item = S("ITEM", members=[V("VAL", int, name_in_grammar=False)])
         parent = S("PARENT", members=[V("N", int), item])
         root = IP([parent])
-        parsed = root.read_from_string("PARENT\n\tN=3\n\tITEM\n\t\t1\n\t")
-        assert parsed.PARENT.ITEM.VAL() == 1
+        data = "PARENT\n\tN=3\n\tITEM\n\t\t1\n\t"
+        assert root.read_from_string(data).PARENT.ITEM.VAL() == 1
         with pytest.raises(Exception):
-            parent.parse("PARENT\n\tN=2\n\tITEM\n\t\t10\n\tITEM\n\t\t20\n")
+            parent.parse("PARENT\n\tITEM\n\t\t10\n\tITEM\n\t\t20\n")
 
-    @pytest.mark.parametrize(
-        ("count_mode", "parent_values", "values"),
-        (
-            ("unlimited", {"N": 2}, (10, 20, 30)),
-            ("fixed", {"N": 2}, (10, 20)),
-            ("dependency", {"N": 1}, (10,)),
-            ("dependency", {"N": 3}, (1, 2, 3)),
-            ("double", {"N": 2}, (1, 2, 3, 4)),
-            ("sum", {"N": 2, "M": 1}, (10, 20, 30)),
-        ),
-        ids=("unlimited", "fixed", "single", "value-dependency", "callable-double", "callable-multiple-dependencies"),
-    )
-    def test_repeated_count(self, count_mode, parent_values, values):
-        def double_n(N):
-            return int(N) * 2
-
-        def total(N, M):
-            return int(N) + int(M)
-
-        repeated_count = {
-            "unlimited": None,
-            "fixed": 2,
-            "dependency": "N",
-            "double": double_n,
-            "sum": total,
-        }[count_mode]
-        item = S(
-            "ITEM",
-            members=[V("VAL", int, name_in_grammar=False)],
-            is_repeated=Repeated.REPEATED,
-            repeated_with_name=True,
-            **({"repeated_count": repeated_count} if repeated_count is not None else {}),
-        )
-        parent = S(
-            "PARENT",
-            members=[*(V(name, int) for name in parent_values), item],
-        )
+    @pytest.mark.parametrize(("count", "parent_values", "values"), [
+        (None, {"N": 2}, (10, 20, 30)),
+        (2, {"N": 2}, (10, 20)),
+        ("N", {"N": 1}, (10,)),
+        ("N", {"N": 3}, (1, 2, 3)),
+        (lambda N: int(N) * 2, {"N": 2}, (1, 2, 3, 4)),
+        (lambda N, M: int(N) + int(M), {"N": 2, "M": 1}, (10, 20, 30)),
+    ], ids=("unbounded", "fixed", "one", "dependency", "double", "sum"))
+    def test_repeated_count(self, count, parent_values, values):
+        kwargs = {} if count is None else {"repeated_count": count}
+        item = S("ITEM", members=[V("VAL", int, name_in_grammar=False)],
+                 is_repeated=Repeated.REPEATED, repeated_with_name=True, **kwargs)
+        parent = S("PARENT", members=[*(V(name, int) for name in parent_values), item])
         root = IP([parent])
 
         def input_data(rows):
-            return (
-                "PARENT\n"
-                + "".join(f"\t{name}={value}\n" for name, value in parent_values.items())
-                + "".join(f"\tITEM\n\t\t{value}\n" for value in rows)
-            )
+            return ("PARENT\n"
+                    + "".join(f"\t{name}={value}\n" for name, value in parent_values.items())
+                    + "".join(f"\tITEM\n\t\t{value}\n" for value in rows))
 
-        for _ in range(2):
-            parsed = root.read_from_string(input_data(values))
-            assert [it["VAL"]() for it in parsed.PARENT.ITEM.values()] == list(values)
+        def check(rows):
+            parsed = root.read_from_string(input_data(rows))
+            assert [it.VAL() for it in parsed.PARENT.ITEM.values()] == list(rows)
 
-        if repeated_count is not None:
-            with pytest.raises(Exception):
-                parent.parse(input_data(values[:-1]))
-            with pytest.raises(Exception):
-                parent.parse(input_data((*values, 99)))
+        check(values)
+        if count is not None:
+            for rows in (values[:-1], (*values, 99)):
+                with pytest.raises(Exception):
+                    parent.parse(input_data(rows))
+            check(values)
 
     def test_repeated_count_dependency_from_parent_section(self):
         item = S(

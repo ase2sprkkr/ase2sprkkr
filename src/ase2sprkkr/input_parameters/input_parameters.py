@@ -290,36 +290,38 @@ class InputParameters(ConfigurationFile):
         task = self.task_definition
         return task is not None and task.name == "COMPTON"
 
-    def _task_files(self, directory, kind):
+    def file_declarations(self, directory, *kinds):
+        """Resolve the requested file roles under one validated task identity."""
         task = self.task_definition_required()
-        return self.input_parameters_registry.files_for_task(
-            task, self, directory, kind
-        )
+        files = {
+            kind: self.input_parameters_registry.files_for_task(task, self, directory, kind)
+            for kind in kinds
+        }
+        if "input" in files and self.cluster_type == "embedded":
+            cluster_file = self.CONTROL.POTFIL_CLU()
+            if not cluster_file:
+                raise ValueError(
+                    "Embedded calculation requires CONTROL.POTFIL_CLU"
+                )
+            cluster_path = (
+                cluster_file if os.path.isabs(cluster_file)
+                else os.path.join(directory, cluster_file)
+            )
+            files["input"] = (*files["input"], TaskFile(cluster_path))
+        return files
 
     def input_files(self, directory):
-        files = self._task_files(directory, "input")
-        if self.cluster_type != "embedded":
-            return files
-        cluster_file = self.CONTROL.POTFIL_CLU()
-        if not cluster_file:
-            raise ValueError(
-                "Embedded calculation requires CONTROL.POTFIL_CLU"
-            )
-        cluster_path = (
-            cluster_file if os.path.isabs(cluster_file)
-            else os.path.join(directory, cluster_file)
-        )
-        return (*files, TaskFile(cluster_path))
+        return self.file_declarations(directory, "input")["input"]
 
     def output_files(self, directory):
-        return self._task_files(directory, "output")
+        return self.file_declarations(directory, "output")["output"]
 
     def result_files(self, directory):
         """Output files that should appear as user-facing scientific results."""
-        return self._task_files(directory, "result")
+        return self.file_declarations(directory, "result")["result"]
 
     def cache_files(self, directory):
-        return self._task_files(directory, "cache")
+        return self.file_declarations(directory, "cache")["cache"]
 
     def output_reader(self, calculator=None, print_info=False, directory=None):
         """Create the reader for the effective task represented by these values."""

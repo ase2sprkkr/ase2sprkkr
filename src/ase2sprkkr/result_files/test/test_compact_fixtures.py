@@ -63,97 +63,52 @@ def test_compact_arpes_parses_consistent_native_grid(
         assert target.stat().st_size > 0
 
 
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    ("name", "mode"),
-    (
-        ("SnTe_BLOCHSF_small.bsf", "BSF"),
-        ("SnTe_BLOCHSF_spol_small.bsf", "BSF-SPOL"),
-    ),
-)
-def test_compactor_round_trip_bsf(tmp_path, name, mode):
-    from .compact_spectral_data import compact_bsf
-
-    reduced = compact_bsf((DATA / name).read_text(), max_e=3, max_k=3)
-    path = tmp_path / name
-    path.write_text(reduced)
-    result = ResultFile.from_file(path, unknown=False)
-    assert result.KEYWORD() == mode
-    assert result.NE() == 3
-    assert result.NK() == 3
-    assert result.INDKDIR()[-1] == 3
-    assert result.I().shape == (4, 3, 3)
-
-
-@pytest.mark.smoke
-@pytest.mark.parametrize(
-    ("name", "mode"),
-    (
-        ("Mo2Se4_ARPES_small.spc", "energy"),
-        ("Mo2Se4_ARPES_kx_ky_small.spc", "kx_ky"),
-    ),
-)
-def test_compactor_round_trip_spc(tmp_path, name, mode):
-    from .compact_spectral_data import compact_spc
-
-    reduced = compact_spc((DATA / name).read_text(), max_e=4, max_k=3)
-    path = tmp_path / name
-    path.write_text(reduced)
-    result = ResultFile.from_file(path, unknown=False)
-    assert result.MODE() == mode
-    assert np.isfinite(result.TOTAL()).all()
-    if mode == "energy":
-        assert result.NE() == 4
-    else:
-        assert result.NP() == 3
-        assert result.NT() == 3
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize(
-    ("original", "expected_mode"),
-    (
-        ("FePt.new_BSFEK_BLOCHSF.bsf", "EK-REL"),
-        ("FePt.new_BSFEK_BLOCHSF_spol.bsf", "EK-REL"),
-        ("WSe2_BLOCHSF_spol_kx_ky.bsf", "CONST-E"),
-        ("WSe2_ARPES.spc", "energy"),
-        ("Au_kx_ky_ARPES_data.spc", "kx_ky"),
-    ),
-)
-def test_compact_large_native_example(tmp_path, original, expected_mode):
-    """Full-size source -> strict reducer -> standard reader, including channel geometry."""
+@pytest.mark.parametrize("name, mode, small", [
+    pytest.param("SnTe_BLOCHSF_small.bsf", "EK-REL", True, marks=pytest.mark.smoke),
+    pytest.param("SnTe_BLOCHSF_spol_small.bsf", "EK-REL", True, marks=pytest.mark.smoke),
+    pytest.param("Mo2Se4_ARPES_small.spc", "energy", True, marks=pytest.mark.smoke),
+    pytest.param("Mo2Se4_ARPES_kx_ky_small.spc", "kx_ky", True, marks=pytest.mark.smoke),
+    pytest.param("FePt.new_BSFEK_BLOCHSF.bsf", "EK-REL", False, marks=pytest.mark.slow),
+    pytest.param("FePt.new_BSFEK_BLOCHSF_spol.bsf", "EK-REL", False, marks=pytest.mark.slow),
+    pytest.param("WSe2_BLOCHSF_spol_kx_ky.bsf", "CONST-E", False, marks=pytest.mark.slow),
+    pytest.param("WSe2_ARPES.spc", "energy", False, marks=pytest.mark.slow),
+    pytest.param("Au_kx_ky_ARPES_data.spc", "kx_ky", False, marks=pytest.mark.slow),
+])
+def test_compactor_round_trip(tmp_path, name, mode, small):
+    import re
     from .compact_spectral_data import compact_bsf, compact_spc
 
-    source = Path(__file__).resolve().parents[1] / "examples" / original
+    source = (DATA if small else DATA.parents[1] / "examples") / name
+    bsf = source.suffix == ".bsf"
     text = source.read_text()
-    reduced = (compact_bsf(text, max_e=6, max_k=8)
-               if source.suffix == ".bsf"
-               else compact_spc(text, max_e=6, max_k=8))
-    assert len(reduced) < len(text) / 4
-    dest = tmp_path / original
+    reducer = compact_bsf if bsf else compact_spc
+    reduced = reducer(text, max_e=(3 if bsf else 4) if small else 6, max_k=3 if small else 8)
+    if not small:
+        assert len(reduced) < len(text) / 4
+    dest = tmp_path / name
     dest.write_text(reduced)
     result = ResultFile.from_file(dest, unknown=False)
-    if source.suffix == ".bsf":
-        assert result.MODE() == expected_mode
-        if original.startswith("FePt.new_BSFEK_"):
-            import re
-            original_boundaries = re.findall(
-                r"(?m)^\s*INDKDIR\s+(\d+)\s*$", text)
-            compact_boundaries = re.findall(
-                r"(?m)^\s*INDKDIR\s+(\d+)\s*$", reduced)
-            assert len(compact_boundaries) == len(original_boundaries)
-            assert list(map(int, compact_boundaries)) == sorted(
-                set(map(int, compact_boundaries)))
-            assert int(compact_boundaries[-1]) == result.NK()
-        assert result.I().size > 0
-        assert np.isfinite(result.I()).all()
-        if result.KEYWORD() == "BSF":
-            channels = ("I_UP", "I_DOWN")
-        else:
-            channels = ("I_X", "I_Y", "I_Z")
+    assert result.MODE() == mode
+    if bsf:
+        if small:
+            assert result.KEYWORD() == ("BSF-SPOL" if "spol" in name else "BSF")
+            assert result.NE() == result.NK() == 3
+            assert result.INDKDIR()[-1] == 3
+            assert result.I().shape == (4, 3, 3)
+        elif name.startswith("FePt.new_BSFEK_"):
+            original = re.findall(r"(?m)^\s*INDKDIR\s+(\d+)\s*$", text)
+            boundaries = list(map(int, re.findall(r"(?m)^\s*INDKDIR\s+(\d+)\s*$", reduced)))
+            assert len(boundaries) == len(original)
+            assert boundaries == sorted(set(boundaries))
+            assert boundaries[-1] == result.NK()
+        assert result.I().size > 0 and np.isfinite(result.I()).all()
+        channels = ("I_UP", "I_DOWN") if result.KEYWORD() == "BSF" else ("I_X", "I_Y", "I_Z")
         for channel in channels:
             assert result[channel]().shape == result.I().shape
     else:
-        assert result.MODE() == expected_mode
-        assert result.TOTAL().size > 0
-        assert np.isfinite(result.TOTAL()).all()
+        assert result.TOTAL().size > 0 and np.isfinite(result.TOTAL()).all()
+        if small:
+            if mode == "energy":
+                assert result.NE() == 4
+            else:
+                assert result.NP() == result.NT() == 3

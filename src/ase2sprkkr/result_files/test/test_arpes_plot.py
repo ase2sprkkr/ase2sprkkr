@@ -56,27 +56,28 @@ def test_real_single_angle_spectrum_is_not_blank(single_angle_spc):
         plt.close("all")
 
 
-def _multi_azimuth_file(tmp_path):
-    """Turn a small real NP=1 SPC fixture into an NP=3 native SPC input."""
-    text = _EXAMPLE.read_text()
-    header, payload = text.split("#######################", 1)
-    header = header.replace("NP                 1", "NP                 3")
-    assert "NP                 3" in header
-    output = tmp_path / "synthetic_np3.spc"
+def _multi_azimuth_file(tmp_path, np_points=3, nt_points=1):
+    """Expand native NP=NT=1 records into a small angular grid."""
+    header, payload = _EXAMPLE.read_text().split("#######################", 1)
+    for name, count in (("NP", np_points), ("NT", nt_points)):
+        header = header.replace(f"{name}                 1", f"{name}                 {count}")
+        assert f"{name}                 {count}" in header
+    output = tmp_path / "synthetic.spc"
     lines = []
     for line in payload.splitlines():
         if not line.strip():
             continue
         values = np.fromstring(line, sep=" ")
         assert len(values) == 8
-        for ip in range(3):
-            modified = values.copy()
-            modified[2:5] *= ip + 1
-            modified[5] = (
-                (modified[3] - modified[4]) /
-                (modified[3] + modified[4])
-            )
-            lines.append(" ".join(f"{x:.9E}" for x in modified))
+        for ip in range(np_points):
+            for it in range(nt_points):
+                modified = values.copy()
+                if nt_points > 1:
+                    modified[0] = -10 + 10 * it
+                modified[2:5] *= (ip + 1) * (it + 1)
+                if nt_points == 1:
+                    modified[5] = (modified[3] - modified[4]) / (modified[3] + modified[4])
+                lines.append(" ".join(f"{x:.9E}" for x in modified))
     output.write_text(header + "#######################\n" + "\n".join(lines) + "\n")
     return output
 
@@ -104,45 +105,9 @@ def test_real_parser_multi_azimuth_slider_draws_all_four_panels(multi_azimuth_sp
         plt.close("all")
 
 
-def test_multi_azimuth_static_slice_count(multi_azimuth_spc):
-    spc = multi_azimuth_spc
-    for options, indices in (
-        ({}, [0]),
-        ({"azimuths": 2}, [0, 2]),
-        ({"azimuths": [15., 45.], "phi_range": (15., 45.)}, [0, 2]),
-    ):
-        try:
-            spc.plot(show=False, live=False, **options)
-            fig = plt.gcf()
-            panels = _artists(fig)
-            assert len(panels) == 4 * len(indices)
-            assert not hasattr(fig, "_ase2sprkkr_controls")
-            # Each selected azimuth has its own total intensity panel.
-            totals = [ax.lines[0].get_ydata() for ax in panels[::4]]
-            np.testing.assert_allclose(totals, [spc.TOTAL()[:, i, 0] for i in indices])
-        finally:
-            plt.close("all")
-
-
-
 def test_controls_switch_np_nt_on_real_parser_grid(tmp_path):
     """A parsed NP x NT spectrum changes slice direction and slider limits."""
-    header, payload = _EXAMPLE.read_text().split("#######################", 1)
-    header = header.replace("NT                 1", "NT                 3")
-    header = header.replace("NP                 1", "NP                 4")
-    lines = []
-    for line in payload.splitlines():
-        if not line.strip():
-            continue
-        values = np.fromstring(line, sep=" ")
-        for ip in range(4):
-            for it in range(3):
-                point = values.copy()
-                point[0] = -10 + 10 * it
-                point[2:5] *= (ip + 1) * (it + 1)
-                lines.append(" ".join(f"{v:.9E}" for v in point))
-    path = tmp_path / "two_angles.spc"
-    path.write_text(header + "#######################\n" + "\n".join(lines) + "\n")
+    path = _multi_azimuth_file(tmp_path, np_points=4, nt_points=3)
     spc = ResultFile.from_file(str(path), unknown=False)
     assert spc.TOTAL().shape == (spc.NE(), 4, 3)
     try:
@@ -184,18 +149,22 @@ def test_controls_switch_np_nt_on_real_parser_grid(tmp_path):
         plt.close("all")
 
 
-def test_live_azimuth_selection_keeps_requested_indices(multi_azimuth_spc):
-    """An explicit NP selection stays the slider domain in live mode."""
+@pytest.mark.parametrize("live", (False, True))
+def test_azimuth_selection_keeps_requested_indices(multi_azimuth_spc, live):
     spc = multi_azimuth_spc
     try:
-        spc.plot(show=False, live=True, azimuths=2, phi_range=(15., 45.))
-        controls = plt.gcf()._ase2sprkkr_controls
-        assert controls._slider_values["slice"] == (0, 2)
-        widget = controls.widgets["slice"]
-        assert widget.valtext.get_text() == "15°"
-        widget.set_val(1)
-        assert controls.state["slice"] == 2
-        assert widget.valtext.get_text() == "45°"
+        spc.plot(show=False, live=live, azimuths=2, phi_range=(15., 45.))
+        fig = plt.gcf()
+        if live:
+            controls = fig._ase2sprkkr_controls
+            assert controls._slider_values["slice"] == (0, 2)
+            widget = controls.widgets["slice"]
+            assert widget.valtext.get_text() == "15°"
+            widget.set_val(1)
+            assert controls.state["slice"] == 2
+            assert widget.valtext.get_text() == "45°"
+        else:
+            assert len(_artists(fig)) == 8
+            assert not hasattr(fig, "_ase2sprkkr_controls")
     finally:
         plt.close("all")
-

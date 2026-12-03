@@ -10,7 +10,7 @@ def test_bsf_aliases_share_native_output_manifest(task, tmp_path):
     parameters = InputParameters.create(task)
     parameters.CONTROL.DATASET = "manifest_test"
 
-    assert tuple(os.path.basename(os.fspath(path)) for path in parameters.output_files(tmp_path)) == (
+    assert tuple(os.path.basename(path.pathname) for path in parameters.output_files(tmp_path)) == (
         "manifest_test_BLOCHSF.bsf",
         "manifest_test_BLOCHSF_spol.bsf",
     )

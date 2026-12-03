@@ -7,28 +7,29 @@ calculation-file generation belong to the runner and preparation respectively.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from kkrunner.files import FileVersion
 
+from ..common.file_utils import calculation_path
 from ..input_parameters.input_parameters import InputParameters
 from ..potentials.potentials import PeriodicPotential, Potential
+from ..potentials.potential_base import require_unchanged_potential
 from ..potentials.cluster_potentials import EmbeddedPotential
 
 
 @dataclass(frozen=True)
 class ExistingPotentialInput:
-    """One parsed native input and the versions used to construct its structure."""
+    """Parsed native input; versions contain the primary source followed by dependencies."""
 
     potential: Potential
     parameters: InputParameters
-    versions: tuple[FileVersion, ...]
+    versions: tuple[tuple[Path, FileVersion], ...]
 
 
 def existing_potential_files(parameters, directory):
-    """Resolve required native potential paths relative to the execution directory."""
+    """Resolve native potential paths and an optional existing shape input."""
     control = parameters.CONTROL
     names = ["POTFIL"]
     if parameters.cluster_type == "embedded":
@@ -36,13 +37,13 @@ def existing_potential_files(parameters, directory):
     elif "POTFIL_CLU" in control and control.POTFIL_CLU():
         raise ValueError("CONTROL.POTFIL_CLU requires CONTROL.CLUTYPE=embedded")
 
-    directory = Path(directory).expanduser().absolute()
+    directory = Path(directory).expanduser()
     files = {}
     for name in names:
         value = control[name]()
         if not value:
             raise ValueError(f"Set CONTROL.{name} to an existing file.")
-        path = Path(os.path.abspath(directory / value))
+        path = Path(calculation_path(value, directory))
         if not path.is_file():
             raise ValueError(f"File for CONTROL.{name} does not exist: {path}")
         files[name] = path
@@ -50,7 +51,7 @@ def existing_potential_files(parameters, directory):
     # The shape function can also be produced by full-potential SCF. It is
     # not a source of the structure; task cache/input declarations own it.
     if control.SFNFIL.is_set():
-        shape = Path(os.path.abspath(directory / control.SFNFIL()))
+        shape = Path(calculation_path(control.SFNFIL(), directory))
         if shape.is_file():
             files["SFNFIL"] = shape
     return files
@@ -63,24 +64,22 @@ def load_existing_potential_input(parameters, directory):
     immediately before submission. Never reinterpret the source files then.
     """
     files = existing_potential_files(parameters, directory)
-    source_paths = [files[name] for name in ("POTFIL", "POTFIL_CLU") if name in files]
-    versions = tuple(FileVersion.capture(path, require_digest=True) for path in source_paths)
+    host_path, cluster_path = files["POTFIL"], files.get("POTFIL_CLU")
+    paths = (cluster_path, host_path) if cluster_path else (host_path,)
+    versions = tuple((path, FileVersion.capture(path, strict=True)) for path in paths)
 
-    host = PeriodicPotential.from_file(files["POTFIL"], check_file_unchanged=True)
-    potential = host
-    if "POTFIL_CLU" in files:
-        if not host.is_scf_converged():
+    potential = PeriodicPotential.from_file(host_path)
+    if cluster_path:
+        if not potential.is_scf_converged():
             raise ValueError("Converge the host potential before running an embedded calculation.")
-        potential = EmbeddedPotential.from_file(
-            files["POTFIL_CLU"], host=host, check_file_unchanged=True,
-        )
-
-    if any(not version.is_current() for version in versions):
-        raise ValueError("A source potential changed while being loaded.")
+        potential = EmbeddedPotential.from_file(cluster_path, host=potential)
 
     prepared = parameters.copy(copy_values=True)
     for name, path in files.items():
         prepared.CONTROL[name].set(str(path))
+    atoms = potential.atoms
     if not prepared.CONTROL.DATASET.is_set():
-        prepared.CONTROL.DATASET = potential.atoms.get_chemical_formula(empirical=True)
+        prepared.CONTROL.DATASET = atoms.get_chemical_formula(empirical=True)
+    for path, version in versions:
+        require_unchanged_potential(path, version.fingerprint)
     return ExistingPotentialInput(potential, prepared, versions)

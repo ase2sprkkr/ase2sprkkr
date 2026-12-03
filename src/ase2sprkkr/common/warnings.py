@@ -12,7 +12,7 @@ from typing import Any, Callable, Generator, List, Literal, Optional, Sequence, 
 from .backward_compatibility import ExceptionGroup
 
 
-ValidationReason = Literal["set", "parse", "save"]
+ValidationReason = Literal["set", "parse", "setup", "save"]
 RetainInvalidPolicy = Literal["none", "typed", "all"]
 ReportInvalidPolicy = Literal["raise", "warn", "ignore"]
 
@@ -148,10 +148,13 @@ class DataValidityWarning(ValidationResult):
 
 
 class DataValidityError(DataValidityWarning):
-    """Errors of this class will be considered to be 'Errors'.
-    The current action will be interrupted."""
+    """Validation error, optionally identifying the affected configuration path."""
 
-    pass
+    path = None
+
+    def __init__(self, *args, path=None):
+        super().__init__(*args)
+        self.path = path
 
 
 class DataValidityErrors(DataValidityError, ExceptionGroup):

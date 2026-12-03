@@ -6,11 +6,14 @@ on:
   push:
     branches-ignore:
       - 'chatgpt-**'
+      # Audit branches are tested as PRs against the integration snapshot.
+      - 'audit8-*'
   pull_request:
     branches:
       - cluster
       - develop
       - workflow
+      - refactor-independent-run-states
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -21,6 +24,7 @@ jobs:
     # Python 3.9 is not available through setup-python on Ubuntu 26.04.
     runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
         python-version: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
@@ -31,6 +35,16 @@ jobs:
     - run: |
          mkdir -p ~/.config/matplotlib
          echo "text.usetex : False" >> ~/.config/matplotlib/matplotlibrc
+    - name: Checkout matching KKRunner refactor
+      if: github.repository == 'lokik/ase2sprkkr-chat'
+      uses: actions/checkout@v6
+      with:
+        repository: lokik/kkrunner-chat
+        ref: 12a869000bc91093d3caa97e5b32aa1c41ccf587
+        path: .ci/kkrunner
+    - name: Install matching KKRunner
+      if: github.repository == 'lokik/ase2sprkkr-chat'
+      run: python -m pip install ./.ci/kkrunner
     - name: Install ASE2SPRKKR with declared KKRunner dependency
       run: ./install_dependencies.sh '.[psij]'
     - name: Test installed wheel
@@ -47,11 +61,24 @@ jobs:
     - run: |
          mkdir -p ~/.config/matplotlib
          echo "text.usetex : False" >> ~/.config/matplotlib/matplotlibrc
+    - name: Checkout matching KKRunner refactor
+      if: github.repository == 'lokik/ase2sprkkr-chat'
+      uses: actions/checkout@v6
+      with:
+        repository: lokik/kkrunner-chat
+        ref: 12a869000bc91093d3caa97e5b32aa1c41ccf587
+        path: .ci/kkrunner
+    - name: Install matching KKRunner
+      if: github.repository == 'lokik/ase2sprkkr-chat'
+      run: python -m pip install ./.ci/kkrunner
     - name: Install ASE2SPRKKR with declared KKRunner dependency
       run: ./install_dependencies.sh '.[psij]'
     - name: Test SSH and PSI/J Slurm execution
       env:
         ASE2SPRKKR_RUN_DOCKER_TESTS: '1'
+        ASE2SPRKKR_TEST_KKRUNNER_REQUIREMENT: >-
+          ${{ github.repository == 'lokik/ase2sprkkr-chat'
+              && 'kkrunner[psij] @ git+https://github.com/lokik/kkrunner-chat.git@12a869000bc91093d3caa97e5b32aa1c41ccf587' || '' }}
       run: >-
         "$GITHUB_WORKSPACE/run_tests"
         -k
@@ -76,6 +103,16 @@ jobs:
     - run: |
         mkdir -p ~/.config/matplotlib
         echo "text.usetex : False" >> ~/.config/matplotlib/matplotlibrc
+    - name: Checkout matching KKRunner refactor
+      if: github.repository == 'lokik/ase2sprkkr-chat'
+      uses: actions/checkout@v6
+      with:
+        repository: lokik/kkrunner-chat
+        ref: 12a869000bc91093d3caa97e5b32aa1c41ccf587
+        path: .ci/kkrunner
+    - name: Install matching KKRunner
+      if: github.repository == 'lokik/ase2sprkkr-chat'
+      run: python -m pip install ./.ci/kkrunner
     - name: Install ASE2SPRKKR with declared KKRunner dependency
       run: ./install_dependencies.sh '.[psij]'
     - name: Install NeXus writers and independent reader

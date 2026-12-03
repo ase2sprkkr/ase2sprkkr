@@ -3,19 +3,19 @@
 from tempfile import TemporaryDirectory
 
 from ase.build import bulk
-from kkrunner.client import EndpointClient
+from kkrunner.backends import BackendConfig
 from kkrunner import RunState
 from ase2sprkkr.sprkkr.calculator import SPRKKR
 
 
 def main():
-    executor = EndpointClient("psij", backend_options={"executor_name": "slurm"})
+    backend = BackendConfig("psij", {"executor_name": "slurm"})
 
     with TemporaryDirectory(prefix="ase2sprkkr-psij-") as directory:
         calculator = SPRKKR(
             atoms=bulk("Al"),
             directory=directory,
-            executor=executor,
+            backend=backend,
             executable_dir="/opt/sprkkr",
             executable_suffix="",
             mpi=False,
@@ -25,7 +25,7 @@ def main():
         runner = calculator.create_run(
             options={"NITER": 2, "NKTAB": 5, "NE": 5},
         )
-        assert runner.client is executor
+        assert runner.record.execution.backend == backend
         assert runner.state == RunState.NEW
 
         runner.submit()

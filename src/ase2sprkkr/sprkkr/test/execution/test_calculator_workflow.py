@@ -25,41 +25,6 @@ class _Runner:
         return self.result
 
 
-@pytest.mark.parametrize('case', ('standard', 'explicit-file-names', 'project'))
-def test_create_run_only_prepares_runner(tmp_path, monkeypatch, case):
-    project = object()
-    if case == 'standard':
-        calculator = SPRKKR(atoms=bulk('Al'), directory=tmp_path, mpi=False, empty_spheres=False)
-        options = dict(input_file='custom.inp', potential_file='custom.pot', create_subdirs=True)
-    elif case == 'explicit-file-names':
-        calculator = SPRKKR(directory=False, empty_spheres=False)
-        options = dict(input_file='custom.inp', potential_file='custom.pot', output_file='custom.out', directory=False)
-    else:
-        calculator = SPRKKR(directory=tmp_path)
-        options = dict(project=project)
-    runner = _Runner()
-    seen = {}
-
-    def create_run(**kwargs):
-        seen['run'] = kwargs
-        return runner
-    prepared = SimpleNamespace(create_run=create_run)
-
-    def prepare(**kwargs):
-        seen['prepare'] = kwargs
-        return prepared
-    monkeypatch.setattr(calculator, 'prepare', prepare)
-    created = calculator.create_run(**options)
-    assert created is runner
-    assert not runner.ran
-    if case == 'project':
-        assert seen['run']['project'] is project
-    else:
-        for name, value in options.items():
-            assert seen['prepare'][name] == value
-    assert seen['run']['result_context'] is calculator
-
-
 @pytest.fixture
 def scf_result(tmp_path):
     package = Path(__file__).resolve().parents[3]
@@ -74,32 +39,22 @@ def scf_result(tmp_path):
     return result
 
 
-def test_calculate_runs_and_updates_state(monkeypatch, scf_result):
-    calculator = SPRKKR(atoms=bulk('Al'), mpi=False, empty_spheres=False)
-    result = scf_result
-    new_potential = result.potential
-    energy = result.energy
-    runner = _Runner(result)
+@pytest.mark.parametrize("physical", ("implicit", "atoms", "potential"))
+def test_calculate_runs_and_updates_state(monkeypatch, scf_result, physical):
+    calculator = SPRKKR(atoms=bulk("Al"), mpi=False, empty_spheres=False)
+    expected_potential = scf_result.potential if physical == "implicit" else calculator.potential
+    runner = _Runner(scf_result)
     callback_state = []
-    monkeypatch.setattr(calculator, 'create_run', lambda **kwargs: runner)
-    returned = calculator.calculate(callback=lambda out: callback_state.append((out, calculator.results['energy'], calculator._potential)))
-    assert returned is result
-    assert runner.ran
-    assert calculator.results['energy'] == energy
-    assert calculator._potential is new_potential
-    assert callback_state == [(result, energy, new_potential)]
-
-
-@pytest.mark.parametrize("options", [{"atoms": bulk("Al")}, {"atoms": Atoms()}, {"potential": False}])
-def test_calculate_does_not_adopt_potential_when_explicit_atoms_are_used(monkeypatch, scf_result, options):
-    calculator = SPRKKR(atoms=bulk('Al'), mpi=False, empty_spheres=False)
-    old_potential = calculator.potential
-    result = scf_result
-    runner = _Runner(result)
-    monkeypatch.setattr(calculator, 'create_run', lambda **kwargs: runner)
-    assert calculator.calculate(**options) is result
-    assert runner.ran
-    assert calculator._potential is old_potential
+    monkeypatch.setattr(calculator, "create_run", lambda **kwargs: runner)
+    kwargs = {"atoms": Atoms()} if physical == "atoms" else {"potential": False} if physical == "potential" else {}
+    returned = calculator.calculate(
+        callback=lambda out: callback_state.append((out, calculator.results["energy"], calculator._potential)),
+        **kwargs,
+    )
+    assert returned is scf_result and runner.ran
+    assert calculator.results["energy"] == scf_result.energy
+    assert calculator._potential is expected_potential
+    assert callback_state == [(scf_result, scf_result.energy, expected_potential)]
 
 
 @pytest.mark.parametrize("task", ["SCF", "DOS"])

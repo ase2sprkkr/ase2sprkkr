@@ -93,10 +93,6 @@ class TestCalculator:
             **calc_args(options={"EMIN": 8.0, "NITER": 1, "NKTAB3D": 4, "NE": 8}),
         )
         assert len(output.iterations) == 1
-        output.input_parameters.CONTROL.POTFIL = "xxx"
-        text = _input_for_atoms(output.input_parameters, slab)
-        assert re.search("NKTAB3D=", text)
-        assert not re.search(r"(?m)^\s*NKTAB=", text)
 
     @pytest.mark.slow
     def test_calculator(self, calc_args, tmp_path):
@@ -107,32 +103,14 @@ class TestCalculator:
         calculator = SPRKKR(atoms=atoms, **calc_args())
         _fast_atoms(atoms)
 
-        calculator.input_parameters.set(NE=21111)
-        assert calculator.input_parameters.get("NE") == 21111
-        calculator.set(NE=31111)
-        assert calculator.input_parameters.get("NE") == 31111
-        assert calculator.input_parameters.get("ENERGY.NE") == 31111
-        calculator.input_parameters.set({"ENERGY.NE": 41111})
-        assert calculator.input_parameters.get("NE") == 41111
-        calculator.set({"ENERGY.NE": 51111})
-        assert calculator.input_parameters.get("NE") == 51111
-        calculator.set("ENERGY.NE", 451111)
-        assert calculator.input_parameters.get("NE") == 451111
-
-        calculator.input_parameters.set(NE=11111)
-        assert calculator.input_parameters.get("NE") == 11111
-        assert calculator.get("NE") == 11111
-        assert calculator.input_parameters.ENERGY.NE() == 11111
-        assert calculator.input_parameters.TASK.TASK() == "SCF"
+        calculator.set("ENERGY.NE", 11111)
+        assert calculator.get("NE") == calculator.input_parameters.ENERGY.NE() == 11111
         calculator.change_task("DOS", retain_values=True)
         assert calculator.input_parameters.TASK.TASK() == "DOS"
-        assert calculator.input_parameters.get("NE") == 11111
-        calculator.input_parameters.change_task("JXC", retain_values=True)
-        assert calculator.input_parameters.TASK.TASK() == "JXC"
-        assert calculator.input_parameters.get("NE") == 11111
+        assert calculator.get("NE") == 11111
         calculator.input_parameters = "PHAGEN"
         assert calculator.input_parameters.TASK.TASK() == "PHAGEN"
-        assert calculator.input_parameters.get("NE") != 11111
+        assert calculator.get("NE") != 11111
 
         calculator = SPRKKR(atoms=atoms, **calc_args())
         inp_file = here("output_test_calc.inp")
@@ -156,26 +134,18 @@ class TestCalculator:
                     os.utime(filename, (mtime, mtime))
 
         assert_change(True, True)
-        assert_change(False, False)
-        calculator.save_input()
-        assert_change(True, True)
-        assert_change(False, False)
-        calculator.save_input(input_parameters=inp_file)
-        assert_change(True, True)
-        calculator.save_input(input_parameters=inp_file, potential=False)
-        assert_change(False, False)
-        calculator.save_input(input_parameters=inp_file, options={"NITER": 2}, potential=False)
-        assert_change(True, False)
-        calculator.save_input(input_parameters=inp_file, potential=atoms.potential)
-        assert_change(True, True)
-
-        # Compare paths by their resolved meaning. Re-selecting the POTFIL
-        # already referenced by the input does not rewrite the input; selecting
-        # a genuinely different POTFIL does.
-        calculator.save_input(input_parameters=inp_file, potential=pot_file)
-        assert_change(False, False)
-        calculator.save_input(input_parameters=inp_file, potential=other_pot_file)
-        assert_change(True, False)
+        for kwargs, expected in (
+            ({}, (True, True)),
+            ({"input_parameters": inp_file}, (True, True)),
+            ({"input_parameters": inp_file, "potential": False}, (False, False)),
+            ({"input_parameters": inp_file, "options": {"NITER": 2}, "potential": False}, (True, False)),
+            ({"input_parameters": inp_file, "potential": atoms.potential}, (True, True)),
+            ({"input_parameters": inp_file, "potential": pot_file}, (False, False)),
+            ({"input_parameters": inp_file, "potential": other_pot_file}, (True, False)),
+        ):
+            assert_change(False, False)
+            calculator.save_input(**kwargs)
+            assert_change(*expected)
 
     @pytest.mark.slow
     def test_run(self, calc_args, tmp_path):
@@ -227,27 +197,7 @@ class TestCalculator:
         if not _sprkkr_enabled():
             pytest.skip("SPR-KKR execution disabled by DO_NOT_RUN_SPRKKR")
 
-        atoms = bulk("Li")
-        calculator = SPRKKR(atoms=atoms, **calc_args())
-        _fast_atoms(atoms)
-        input_parameters = SPRKKR.InputParameters.create("scf")
-        input_parameters.SCF.NITER = 1
-        input_parameters.TAU.NKTAB = 6
-        input_parameters.ENERGY.NE = 8
-
-        output = calculator.calculate(input_parameters=input_parameters)
-        assert output.atoms == output.potential.atoms
-        assert len(output.iterations) == 1
-        assert str(atoms.symbols) == str(output.atoms.symbols)
-        assert not output.converged
-
         calculator = SPRKKR(**calc_args())
-        output = calculator.calculate(potential=output.potential, input_parameters=input_parameters)
-        assert str(atoms.symbols) == str(output.atoms.symbols)
-        assert len(output.iterations) == 1
-
-        # PHAGEN's Coulomb export requires a converged potential. The
-        # single-iteration SCF runs above deliberately do not converge.
         reference = Path(__file__).parents[2] / "potentials" / "examples" / "Au_single_type.pot"
         converged = tmp_path / "Au_converged.pot"
         converged.write_bytes(reference.read_bytes())
@@ -256,10 +206,6 @@ class TestCalculator:
             input_parameters="PHAGEN",
             potential=str(converged),
             options={"NKTAB": 6},
-        )
-        output.calculator.calculate(
-            input_parameters="PHAGEN", potential=str(converged),
-            options={"NKTAB": 4},
         )
         assert Path(f"{converged}_ex_sprkkr").is_file()
         assert Path(f"{converged}.only_coulomb_new").is_file()

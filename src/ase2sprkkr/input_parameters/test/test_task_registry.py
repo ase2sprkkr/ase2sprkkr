@@ -274,7 +274,7 @@ def test_expected_task_does_not_supply_missing_shared_task_selector():
     spleed = InputParameters.task_registry["SPLEED"]
 
     # Strict parsing still requires the native task selector.
-    with pytest.raises(pp.ParseSyntaxException, match=r"Missing non-optional input item TASK.TASK"):
+    with pytest.raises(pp.ParseBaseException, match=r"Missing non-optional input item TASK.TASK"):
         registry.read_for_task(spleed, io.StringIO(incomplete))
 
     # Incomplete parsing is an explicit opt-in, with a diagnostic.
@@ -306,11 +306,11 @@ def test_file_template_callbacks_skip_none_and_support_pickle(tmp_path):
         input_files=("{dataset}.required", _optional_task_file),
     )
     registry = InputParameters.input_parameters_registry
-    assert registry.files_for_task(task, parameters, str(tmp_path), "input") == (
+    assert tuple(map(str, registry.files_for_task(task, parameters, str(tmp_path), "input"))) == (
         str(tmp_path / "Fe.required"),
     )
     parameters.CONTROL.PRINT = 1
-    assert registry.files_for_task(task, parameters, str(tmp_path), "input") == (
+    assert tuple(map(str, registry.files_for_task(task, parameters, str(tmp_path), "input"))) == (
         str(tmp_path / "Fe.required"), str(tmp_path / "Fe.optional"),
     )
     restored = pickle.loads(pickle.dumps(task))

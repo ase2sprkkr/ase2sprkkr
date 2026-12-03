@@ -76,36 +76,33 @@ def test_set_values():
     assert parameters.ENERGY.ENERGYY() == 7.0
 
 
-@pytest.mark.parametrize("numbered,ordered,array,rows", [
+@pytest.mark.parametrize(("vector", "numbered", "ordered", "values"), [
     (False, False, False, [2]),
     (False, False, False, [2, 5, 8]),
-    (False, True, False, [2, 5, 8]),
-    (True, True, False, [2, 5, 8]),
-    (False, False, True, [[2, 3], [5, 9], [8, 16]]),
-    (True, False, True, [[2, 3], [5, 9], [8, 16]]),
+    (False, False, True, [2, 5, 8]),
+    (False, True, True, [2, 5, 8]),
+    (True, False, False, [[2, 3], [5, 9], [8, 16]]),
+    (True, True, False, [[2, 3], [5, 9], [8, 16]]),
 ])
-def test_repeated_value(numbered, ordered, array, rows):
-    definition = cd.InputParametersDefinition.definition_from_dict({
-        "ENERGY": [V("A", 1), V("B", gt.Array(int, length=2) if array else 2,
-                               is_repeated=V.Repeated.NUMBERED if numbered else True), V("C", 3)]
-    })
+def test_repeated_value_roundtrip(vector, numbered, ordered, values):
+    member = V("B", gt.Array(int, length=2) if vector else 2,
+               is_repeated=V.Repeated.NUMBERED if numbered else True)
+    definition = cd.InputParametersDefinition.definition_from_dict(
+        {"ENERGY": [V("A", 1), member, V("C", 3)]}
+    )
     definition["ENERGY"].force_order = ordered
-
-    def text_for(indices, *, with_numbers=numbered):
-        return "ENERGY A=3\n    " + "\n    ".join(
-            f"B{index + 1 if with_numbers else ''}=" +
-            (" ".join(map(str, rows[index])) if array else str(rows[index]))
-            for index in indices
-        ) + "\n    C=77"
-
-    data = text_for(range(len(rows)))
-    expected = {"ENERGY": {"A": 3, "B": np.asarray(rows), "C": 77}}
-    parameters = definition.read_from_string(data)
-    assert_equal(parameters.to_dict(), expected)
-    assert compact(parameters.ENERGY.to_string()) == compact(data)
-    if numbered:
-        assert_not_valid(text_for(range(len(rows)), with_numbers=False), definition.grammar())
-        assert_parse(text_for(reversed(range(len(rows)))), expected, definition.grammar())
+    entries = [" ".join(map(str, v)) if vector else str(v) for v in values]
+    text = "ENERGY A=3\n    " + "\n    ".join(
+        f"B{i + 1 if numbered else ''}={v}" for i, v in enumerate(entries)
+    ) + "\n    C=77"
+    parameters = definition.read_from_string(text)
+    assert_equal(parameters.to_dict(), {"ENERGY": {"A": 3, "B": np.asarray(values), "C": 77}})
+    assert compact(parameters.ENERGY.to_string()) == compact(text)
+    if numbered and vector:
+        assert_not_valid(re.sub(r"B\d=", "B=", text), definition.grammar())
+    if numbered and not vector:
+        assert_parse("ENERGY A=3 B1=2 B3=5 B2=8 C=77",
+                     {"ENERGY": {"A": 3, "B": [2, 8, 5], "C": 77}}, definition.grammar())
 
 
 def test_numbered_if():
@@ -124,17 +121,14 @@ def test_numbered_if():
         }
     )
 
-    parameters = definition.read_from_string("ENERGY MODE=0 KA1=4")
-    assert np.array_equal(parameters.ENERGY.KA(), [4])
-    assert compact(parameters.to_string()) == "ENERGY MODE=0 KA=4"
-
-    parameters = definition.read_from_string("ENERGY KA=4 MODE=1")
-    assert np.array_equal(parameters.ENERGY.KA(), [4])
-    assert compact(parameters.to_string()) == "ENERGY MODE=1 KA1=4"
-
-    parameters = definition.read_from_string("ENERGY MODE=1 KA1=4 KA2=5")
-    assert np.array_equal(parameters.ENERGY.KA(), [4, 5])
-    assert compact(parameters.to_string()) == "ENERGY MODE=1 KA1=4 KA2=5"
+    for text, expected, written in (
+        ("ENERGY MODE=0 KA1=4", [4], "ENERGY MODE=0 KA=4"),
+        ("ENERGY KA=4 MODE=1", [4], "ENERGY MODE=1 KA1=4"),
+        ("ENERGY MODE=1 KA1=4 KA2=5", [4, 5], "ENERGY MODE=1 KA1=4 KA2=5"),
+    ):
+        parameters = definition.read_from_string(text)
+        assert np.array_equal(parameters.ENERGY.KA(), expected)
+        assert compact(parameters.to_string()) == written
 
     with pytest.warns(DataValidityError, match="can contain only one value"):
         unnumbered = definition.read_from_string("ENERGY KA1=4 KA2=5 MODE=0")
@@ -218,13 +212,24 @@ def test_sparse_numbered():
         {"ENERGY": {"NE": as_array(1), "Ime": {1: 0.4, 5: 0.8}}},
     )
     check_invalid("ENERGY NE=1 Ime=0.5 Ime=2.0")
+    check_parse(
+        "ENERGY NE=1 Ime=0.5 Ime1=0.4 Ime5=0.8",
+        {
+            "ENERGY": {
+                "NE": as_array(1),
+                "Ime": {"def": 0.5, 1: 0.4, 5: 0.8},
+            }
+        },
+    )
+
     parameters = definition.read_from_file(
         io.StringIO("ENERGY NE=1 Ime=0.5 Ime1=0.4 Ime5=0.8")
     )
     assert parameters.ENERGY.Ime() == 0.5
     assert parameters.ENERGY.Ime[5] == 0.8
     assert_equal(parameters.ENERGY.Ime[:], [0.4, 0.5, 0.5, 0.5, 0.8])
-    assert parameters.ENERGY.Ime.as_dict() == parameters.ENERGY.Ime(all_values=True) == {"def": 0.5, 1: 0.4, 5: 0.8}
+    assert parameters.ENERGY.Ime.as_dict() == {"def": 0.5, 1: 0.4, 5: 0.8}
+    assert parameters.ENERGY.Ime(all_values=True) == {"def": 0.5, 1: 0.4, 5: 0.8}
 
     parameters.ENERGY.Ime[1] = 0.7
     parameters.ENERGY.Ime[9] = 0.9
@@ -232,17 +237,18 @@ def test_sparse_numbered():
         "ENERGY GRID={3} NE={1} Ime=0.5 Ime1=0.7 Ime5=0.8 Ime9=0.9"
     )
 
+    parameters.ENERGY.Ime[[1, 4, 9]] = 0.2
+    assert_equal(parameters.ENERGY.Ime[1, 5, 9], [0.2, 0.8, 0.2])
     parameters.ENERGY.Ime[[1, 4, 9]] = 0.3
-    assert_equal(parameters.ENERGY.Ime[1, 5, 9], [0.3, 0.8, 0.3])
     assert_equal(parameters.ENERGY.Ime[[1, 5, 9]], [0.3, 0.8, 0.3])
     parameters.ENERGY.Ime[5:9] = 0.2
     assert_equal(parameters.ENERGY.Ime[5:10], [0.2, 0.2, 0.2, 0.2, 0.3])
 
-    for invalid_index in (5.0, "5"):
+    for index in (5.0, "5"):
         with pytest.raises(KeyError):
-            _ = parameters.ENERGY.Ime[invalid_index]
+            _ = parameters.ENERGY.Ime[index]
         with pytest.raises(KeyError):
-            parameters.ENERGY.Ime[invalid_index] = 1
+            parameters.ENERGY.Ime[index] = 1
 
     assert_equal(parameters.ENERGY.Ime[[1, 5, 9]], [0.3, 0.2, 0.3])
     parameters.ENERGY.Ime = {3: 5.0, "def": 3.0}

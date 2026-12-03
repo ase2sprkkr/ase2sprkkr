@@ -54,29 +54,19 @@ class TestSPRKKRAtoms:
         assert deep.custom_state == first.custom_state
         assert deep.custom_state is not first.custom_state
 
-    def test_extend(self):
-        atoms = SPRKKRAtoms("NaCl")
-        atoms.set_cell([[2, 0, 0], [0, 2, 0], [0, 0, 2]])
-        atoms.set_positions([[0, 0, 0], [0, 1, 0]])
-
-        added = SPRKKRAtoms("Na")
-        added.set_cell([[2, 0, 0], [0, 2, 0], [0, 0, 2]])
-        added.set_positions([[1, 0, 0]])
-
-        original_site_type_id = id(atoms.sites[0].site_type)
-        added_site_type_id = id(added.sites[0].site_type)
+    @pytest.mark.parametrize("promoted", (False, True))
+    def test_extend(self, promoted):
+        cls = SPRKKRAtoms if promoted else Atoms
+        atoms = cls("NaCl", cell=[2, 2, 2], positions=[[0, 0, 0], [0, 1, 0]])
+        added = SPRKKRAtoms("Na", cell=[2, 2, 2], positions=[[1, 0, 0]])
+        original = atoms.sites[0].site_type if promoted else None
+        added_type = added.sites[0].site_type
         atoms.extend(added)
-
-        assert id(atoms.sites[0].site_type) == original_site_type_id
-        assert id(atoms.sites[2].site_type) != added_site_type_id
-        assert added.sites[0] is not atoms.sites[2]
-
-        ase_atoms = Atoms("NaCl")
-        ase_atoms.set_cell([[2, 0, 0], [0, 2, 0], [0, 0, 2]])
-        ase_atoms.set_positions([[0, 0, 0], [0, 1, 0]])
-        ase_atoms.extend(added)
-        SPRKKRAtoms.promote_ase_atoms(ase_atoms)
-        assert id(ase_atoms.sites[2].site_type) != added_site_type_id
+        SPRKKRAtoms.promote_ase_atoms(atoms)
+        if promoted:
+            assert atoms.sites[0].site_type is original
+        assert atoms.sites[2].site_type is not added_type
+        assert atoms.sites[2] is not added.sites[0]
 
     def test_extend_spacegroup_kinds(self):
         atoms = SPRKKRAtoms("NaCl")
@@ -134,63 +124,49 @@ class TestSPRKKRAtoms:
 
     def test_symmetry(self, licl_supercell):
         atoms = licl_supercell.copy()
-        # The second promotion scenario must start from pristine ASE atoms.
-        unpromoted = atoms.copy()
         SPRKKRAtoms.promote_ase_atoms(atoms)
-        def check(shared):
-            first, second = atoms.sites[1], atoms.sites[3]
-            assert first is not second
-            assert (first.site_type is second.site_type) == shared
 
-        check(True)
+        def shared(expected):
+            first, second = atoms.sites[1], atoms.sites[3]
+            assert (first.site_type is second.site_type) == expected
+            assert first is not second
+
+        shared(True)
         atoms.symmetry = False
-        check(False)
+        shared(False)
         atoms.symmetry = True
-        check(True)
+        shared(True)
         atoms.sites[3].site_type = atoms.sites[3].site_type.copy()
         atoms.symmetry = True
-        check(False)
+        shared(False)
         atoms.compute_sites_symmetry()
-        check(True)
+        shared(True)
         atoms.symmetry = False
-        check(False)
+        shared(False)
         atoms.sites[3].site_type = atoms.sites[1].site_type
         atoms.symmetry = False
-        check(True)
+        shared(True)
         atoms.breaks_sites_symmetry()
-        check(False)
+        shared(False)
 
-        atoms = unpromoted
-        SPRKKRAtoms.promote_ase_atoms(atoms, symmetry=False)
-        assert atoms.sites[1].site_type != atoms.sites[3].site_type
-
-        SPRKKRAtoms.promote_ase_atoms(atoms)
-        assert atoms.sites[1].site_type != atoms.sites[3].site_type
-
-        SPRKKRAtoms.promote_ase_atoms(atoms, symmetry=True)
-        assert atoms.sites[1].site_type == atoms.sites[3].site_type
-
-    def test_occupancy(self, licl_supercell):
         atoms = licl_supercell.copy()
-        unpromoted = atoms.copy()
-        atoms.info["occupancy"] = {
-            0: {"Li": 1},
-            1: {"Cl": 1},
-            2: {"Li": 1},
-            3: {"Cl": 1},
-        }
-        atoms.arrays["spacegroup_kinds"] = np.array([0, 1, 0, 1])
+        SPRKKRAtoms.promote_ase_atoms(atoms, symmetry=False)
+        shared(False)
         SPRKKRAtoms.promote_ase_atoms(atoms)
-        assert atoms.sites[1].site_type == atoms.sites[3].site_type
+        shared(False)
+        SPRKKRAtoms.promote_ase_atoms(atoms, symmetry=True)
+        shared(True)
 
-        atoms = unpromoted
+    @pytest.mark.parametrize("mixed", (False, True))
+    def test_occupancy(self, licl_supercell, mixed):
+        atoms = licl_supercell.copy()
         atoms.info["occupancy"] = {
             0: {"Li": 1},
-            1: {"Cl": 0.5, "I": 0.5},
-            2: {"Li": 1},
-            3: {"Cl": 1},
+            1: {"Cl": 0.5, "I": 0.5} if mixed else {"Cl": 1},
+            2: {"Cl": 1},
         }
-        atoms.arrays["spacegroup_kinds"] = np.array([0, 1, 0, 2])
+        atoms.arrays["spacegroup_kinds"] = np.array([0, 1, 0, 2 if mixed else 1])
         SPRKKRAtoms.promote_ase_atoms(atoms)
-        assert atoms.sites[1].site_type != atoms.sites[3].site_type
-        assert atoms.sites[1].occupation.as_dict == {"Cl": 0.5, "I": 0.5}
+        assert (atoms.sites[1].site_type is atoms.sites[3].site_type) == (not mixed)
+        if mixed:
+            assert atoms.sites[1].occupation.as_dict == {"Cl": 0.5, "I": 0.5}

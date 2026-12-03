@@ -3,7 +3,7 @@
 import os
 
 from ..input_parameters_definitions import InputParametersDefinition
-from kkrunner.files import TaskFile
+from ..task_file import TaskFile
 from ._filenames import dataset_adsi
 
 
@@ -106,13 +106,13 @@ class NrSpectroscopyInputParametersDefinition(InputParametersDefinition):
         files.append(resolve_file(directory, name))
 
         if parameters.TASK.CALCLS():
-            files.append(resolve_file(directory, f"{name}.??"))
+            files.append(TaskFile(resolve_file(directory, f"{name}.??"), kind="pattern"))
 
         if parameters.TASK.OUTGNU():
             # D/E/W carry L1,L2 and the two-spin label; DE carries only L1,L2.
-            files.extend(resolve_file(directory, f"{prefix}??[UD][UD]")
+            files.extend(TaskFile(resolve_file(directory, f"{prefix}??[UD][UD]"), kind="pattern")
                          for prefix in ("D", "E", "W"))
-            files.append(resolve_file(directory, "DE??"))
+            files.append(TaskFile(resolve_file(directory, "DE??"), kind="pattern"))
 
         if self.broadened_dos:
             gamma = _optional_value(parameters.TASK, "GAMMA")

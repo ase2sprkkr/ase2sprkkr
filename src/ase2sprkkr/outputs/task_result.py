@@ -1,11 +1,12 @@
 """This module contains classes used by parsers of SPR-KKR output files."""
 
-import asyncio
 import os
+import stat
 from enum import Enum
 from ..common.decorators import cached_property, maybeclassmethod
-from ..common.file_utils import FilePath, filename_from_file
+from ..common.file_utils import filename_from_file
 from ..potentials.potentials import Potential
+from kkrunner.files import FileVersion
 from ..input_parameters import input_parameters as input_parameters
 from .result_options import OutputFileOption, create_files_section
 
@@ -26,6 +27,11 @@ class OutputMatch(Enum):
     YES = "yes"
 
 
+def run_result_version(record):
+    """Identify the immutable capture, independently of lifecycle and availability."""
+    return record.key, record.created_at, record.files.outputs.captured_at, record.return_code
+
+
 class TaskResult:
     """A base class for a result of a runned task (kkrscf executable)"""
 
@@ -44,11 +50,14 @@ class TaskResult:
         input_file=None,
         task_name=None,
     ):
+        self._workspace = None
+        self._host_potential = None
         self.run_record = None
         self.file_manifest = None
-        self._source_snapshot = None
+        self._imported_manifest = False
         self.return_code = None
-        self._input_parameters = input_parameters
+        if input_parameters is not None:
+            self.input_parameters = input_parameters
         self._calculator = calculator
         self._task_name = (
             str(task_name).strip().lower() if task_name is not None else None
@@ -57,21 +66,65 @@ class TaskResult:
         self._directory = filename_from_file(directory, None, realpath=True)
 
         output_filename = filename_from_file(output_file, None)
-        self.output_file = None
         if output_filename is not None:
             if self._directory is None and os.path.isabs(output_filename):
                 self._directory = os.path.dirname(output_filename)
-            self.output_file = FilePath(output_filename, self.directory)
-            self.files.add_file("output", self.output_file)
+            self.files.add_file("output", output_filename)
 
         input_filename = filename_from_file(input_file, None)
-        self.input_file = FilePath(input_filename, self.directory) if input_filename is not None else None
-        if self.input_file is not None:
-            self.files.add_file("input", self.input_file)
+        self.input_file = self.files.add_file("input", input_filename)() if input_filename is not None else None
+
+    def _bind_run_record(self, record):
+        """Bind committed provenance; return_code remains the parser's exit status."""
+        self.run_record, self.file_manifest = record, None
+        return self
+
+    @property
+    def native_result_version(self):
+        """Parsed evidence, not a live filesystem or native-state observation.
+
+        Lifecycle refinements do not invalidate the captured parse. The
+        parser's exit code must still match the committed record.
+        """
+        record = self.run_record
+        if record is not None and self.return_code == record.return_code:
+            return run_result_version(record)
+
+    def captured_sources_are_current(self):
+        """Check only the recorded OUT and the input actually selected for parsing."""
+        from .file_provenance import result_file_manifest
+        from .output_only_result import OutputOnlyResult
+        from kkrunner.files.versions import current_input_file
+
+        manifest = result_file_manifest(self)
+        return (manifest is not None and "output" in self.files and self.files["output"].is_current()
+                and (isinstance(self, OutputOnlyResult) or
+                     current_input_file(manifest) == (None if self.input_file is None
+                                                      else os.fspath(self.input_file))))
+
+    def _own_workspace(self, workspace):
+        """Keep application-owned temporary files until this result is released."""
+        from weakref import finalize
+
+        self._workspace = finalize(self, workspace.close)
+
+    def close(self):
+        """Release temporary files owned by this result, if any.
+
+        Persistent paths are never removed. Lazy file-backed result access
+        must finish before closing the result.
+        """
+        if self._workspace is not None:
+            self._workspace()
 
     @cached_property
     def directory(self):
         return self._directory or os.getcwd()
+
+    @property
+    def output_file(self):
+        """The registered main OUT, including for results assembled manually."""
+        return self.files["output"]() if "output" in self.files else None
 
     def path_to(self, file):
         """return full path to a given file
@@ -83,7 +136,7 @@ class TaskResult:
         >>> t.path_to("input")
         '/example/input.txt'
         """
-        return os.fspath(self.files[file]())
+        return self.files[file].path()
 
     @property
     def task_name(self):
@@ -97,8 +150,6 @@ class TaskResult:
 
     @cached_property
     def input_parameters(self):
-        if self._input_parameters is not None:
-            return self._input_parameters
         source = self.input_parameters_file
         if source is None:
             return None
@@ -107,12 +158,17 @@ class TaskResult:
         return input_parameters.InputParameters.from_file(source)
 
     @property
+    def known_input_parameters(self):
+        """Already available parameters, without reading the native input file."""
+        return vars(self).get("input_parameters")
+
+    @property
     def input_parameters_file(self):
         """Registered input path. Native-input discovery belongs to ResultLoader."""
         if "input" not in self.files:
             return None
-        filename = self.path_to("input")
-        return filename if self.file_is_current(filename) else None
+        option = self.files["input"]
+        return option.path() if option.is_current() else None
 
     @property
     def is_embedded(self):
@@ -128,19 +184,6 @@ class TaskResult:
         if not filename:
             raise MissingPotentialError("An embedded calculation needs a host POTFIL")
         return os.path.join(self.directory, os.fspath(filename))
-
-    @cached_property
-    def host_potential(self):
-        """Parse the shared host once for input and converged CLUPOT files."""
-        self.require_current_file(self.host_potential_filename)
-        return Potential.from_file(self.host_potential_filename)
-
-    def _read_potential(self, filename):
-        if not self.is_embedded:
-            return Potential.from_file(filename)
-        from ..potentials.cluster_potentials import ClusterPotential
-
-        return ClusterPotential.from_file(filename, host=self.host_potential)
 
     def _input_potential_filename(self):
         """Native POTFIL used as input, independent of any produced file."""
@@ -175,32 +218,38 @@ class TaskResult:
         """
         return (self.host_potential_filename,) if self.is_embedded else ()
 
-    def _load_result_potential(self, loader=None):
-        """Read the potential belonging to this result, optionally using a cache.
+    def _interpret_potential(self, potential):
+        return potential
 
-        The result is responsible for choosing its own native files and
-        verifying their provenance. A ResultLoader merely shares unmodified
-        parsed file data; it does not interpret the calculation.
-        """
-        filename = self.potential_filename
-        self.require_current_file(filename)
-        if loader is None:
-            return self._read_potential(filename)
+    def _load_potential(self, filename, *, loader=None, original_input=False):
+        """Read a potential and verify the selected native sources around the read."""
+        host = self.host_potential_filename if self.is_embedded else None
 
-        if self.is_embedded:
-            host = self.host_potential_filename
-            self.require_current_file(host)
-            potential = loader.potential(filename, host=host)
-            self.require_current_file(host)
+        primary = self.require_current_file(filename, original_input=original_input)
+        host_version = self.require_current_file(host, original_input=True) if host is not None else None
+        if loader is not None:
+            potential = loader.potential(filename, host=host, fingerprints=(primary, host_version))
+        elif host is None:
+            potential = Potential.from_file(filename)
         else:
-            potential = loader.potential(filename)
-        self.require_current_file(filename)
+            from ..potentials.cluster_potentials import ClusterPotential
+            cached = self._host_potential
+            if cached is None or cached[0] != host_version:
+                cached = self._host_potential = (
+                    host_version, Potential.from_file(host, check_file_unchanged=host_version))
+            potential = ClusterPotential.from_file(filename, host=cached[1])
+        if not original_input:
+            potential = self._interpret_potential(potential)
+        potential.atoms  # Complete reconstruction before verifying the sources.
+        for path, fingerprint in ((filename, primary), (host, host_version)):
+            if fingerprint is not None and not FileVersion(fingerprint).is_current(path):
+                raise OSError(f"Result file changed during potential read: {path}")
         return potential
 
     @cached_property
     def potential(self):
         """Scientifically interpreted potential belonging to this result."""
-        return self._load_result_potential()
+        return self._load_potential(self.potential_filename)
 
     def get_atoms(self, *, loader=None):
         """Return this result's atoms, optionally sharing raw parses via loader.
@@ -208,9 +257,8 @@ class TaskResult:
         Passing a loader changes performance, never scientific interpretation.
         The loader is not retained on the result.
         """
-        if loader is None:
-            return self.potential.atoms
-        return self._load_result_potential(loader).atoms
+        potential = self.potential if loader is None else self._load_potential(self.potential_filename, loader=loader)
+        return potential.atoms
 
     @property
     def any_potential(self):
@@ -225,38 +273,40 @@ class TaskResult:
         requested = os.path.abspath(os.fspath(path))
         return tuple(
             option for option in self.files.items().values()
-            if os.path.abspath(os.fspath(option.path())) == requested
+            if option.path() == requested
         )
 
-    def file_is_current(self, path):
-        """Whether the current contents can be used by this result.
+    def _observe_file(self, path, *, original_input=False):
+        """Return the usable current fingerprint, retaining each role's attribution."""
+        from .file_provenance import result_file_manifest, manifest_file_version
 
-        A registered file delegates its attribution and version check to
-        OutputFileOption. Only unregistered dependencies (e.g. a cluster's
-        host potential) use the manifest fallback here.
-        """
-        options = self._file_options(path)
-        if options:
-            # A pathname alone does not identify a role.  Refuse it if any
-            # registered role identifies today's bytes as another result.
-            return all(option.is_current() for option in options)
+        manifest = result_file_manifest(self)
+        recorded = manifest is not None or self.run_record is not None
+        if not (original_input and recorded):
+            options = self._file_options(path)
+            if options:
+                fingerprints = {option._assess_file()[2] for option in options}
+                return next(iter(fingerprints)) if len(fingerprints) == 1 else None
+        version = manifest_file_version(manifest, path, original_input=original_input)
+        if recorded and version is None:
+            return None
+        try:
+            observed = FileVersion.capture(path, expected=version, digest=version is not None and version.digest is not None)
+        except OSError:
+            return None
+        fingerprint = observed.fingerprint
+        return fingerprint if fingerprint is not None and stat.S_ISREG(fingerprint.mode) else None
 
-        from .file_provenance import result_file_manifest, result_file_version
-        if result_file_manifest(self) is None and self.run_record is None:
-            return os.path.isfile(path)
-        version = result_file_version(self, path)
-        return version is not None and version.is_current()
+    def file_is_current(self, path, *, original_input=False):
+        """Whether the current contents can be used by this result."""
+        return self._observe_file(path, original_input=original_input) is not None
 
-    def require_current_file(self, path):
-        """Validate a registered file once, otherwise check its run manifest."""
-        options = self._file_options(path)
-        if options:
-            for option in options:
-                option.require_current()
-            return
-        if not self.file_is_current(path):
-            from kkrunner.runs import HistoricalFileMismatchError
-            raise HistoricalFileMismatchError(f"Result file is unavailable or changed: {path}")
+    def require_current_file(self, path, *, original_input=False):
+        """Validate the selected file role and return its current fingerprint."""
+        fingerprint = self._observe_file(path, original_input=original_input)
+        if fingerprint is None:
+            raise OSError(f"Result file is missing, overwritten, or not attributed: {path}")
+        return fingerprint
 
     def parse_result_file(self, file, potential=None):
         """Parse a registered structured result file in this calculation context."""
@@ -265,11 +315,11 @@ class TaskResult:
 
         if not isinstance(file, OutputFileOption) or file._container.result is not self:
             raise ValueError("A parsed result file must belong to this TaskResult")
-        file.require_current()
+        path = file.require_current()
         # An associated result provides the authoritative potential lazily.
         # Merely asking for its filename must not parse the potential either.
         return read_plottable_file(
-            file.path(),
+            path,
             try_only=file.file_type,
             potential=potential,
             potential_source=self if potential is None else None,
@@ -298,18 +348,6 @@ class TaskResult:
     def complete(self, error, return_code):
         self.error = error
         self.return_code = return_code
-        # Completed results are parsed from locally available output files.
-        # Absent declared outputs are not results; diagnose required ones only
-        # for calculations that report successful completion.
-        self.enrich_declared_output_files(warn_missing=return_code == 0)
-
-    def enrich_declared_output_files(self, *, warn_missing=True, file_operations=None):
-        """Expose existing task-declared outputs, preserving parsed FILES entries."""
-        from .file_provenance import register_declared_result_files
-
-        return register_declared_result_files(
-            self, warn_missing=warn_missing, file_operations=file_operations
-        )
 
     @property
     def atoms(self):
@@ -322,82 +360,24 @@ class TaskResult:
 
     @property
     def result_values(self):
-        """Scientific outputs only, selected by the task's result declarations.
-
-        Auxiliary outputs (such as SCF's ``*_new`` potential), input/output logs
-        and caches stay available through output_values and the file manifest,
-        but are not standalone end-of-run result tabs.
-        """
-        from fnmatch import fnmatchcase
-        from .file_provenance import task_file_declarations
-
-        _params, declarations = task_file_declarations(self, kinds=("result",))
-        patterns = tuple(
-            os.path.normcase(os.path.abspath(os.fspath(declaration)))
-            for _kind, declaration in declarations if declaration.collect
-        )
-        if not patterns:
-            return {}
-        # Several parser keys can refer to the same physical output. A
-        # scientific result represents a file, not an arbitrary alias key.
-        results = {}
-        seen_paths = set()
-        for name, value in self.output_values.items():
-            if not isinstance(value, OutputFileOption):
-                continue
-            path = os.path.normcase(os.path.abspath(os.fspath(value.path())))
-            if path in seen_paths or not any(fnmatchcase(path, pattern) for pattern in patterns):
-                continue
-            seen_paths.add(path)
-            results[name] = value
-        return results
+        """Registered scientific outputs, without reinterpreting task declarations."""
+        return {name: value for name, value in self.files.items().items()
+                if value.scientific}
 
     def _ordered_output_files(self):
         """Put actual result files first; omit internal, untyped task caches."""
-        from fnmatch import fnmatchcase
+        from .file_provenance import result_file_manifest
 
-        from .file_provenance import task_file_declarations
-
-        _parameters, declarations = task_file_declarations(self, kinds=("cache",))
-        cache_patterns = tuple(
-            os.fspath(value) for kind, value in declarations if kind == "cache"
-        )
-        files = self.files.items()
-        visible = {}
-        for name, value in files.items():
+        manifest = result_file_manifest(self)
+        cache_paths = {entry.local_path for entry in manifest.outputs.caches} if manifest else set()
+        task_files, other_files = {}, {}
+        for name, value in self.files.items().items():
             if value.file_type:
-                visible[name] = value
-                continue
-            if name.casefold() in {"taudir", "tau_dir"}:
-                # Native TAUDIR is a calculation cache, not a result file.
-                continue
-            if any(fnmatchcase(value.path(), pattern) for pattern in cache_patterns):
-                continue
-            visible[name] = value
-        task_files = {name: value for name, value in visible.items() if value.file_type}
-        task_files.update({name: value for name, value in visible.items() if not value.file_type})
+                task_files[name] = value
+            elif name.casefold() not in {"taudir", "tau_dir"} and value.path() not in cache_paths:
+                other_files[name] = value
+        task_files.update(other_files)
         return task_files
-
-    def to_file_manifest(
-        self,
-        *,
-        output_path=None,
-        potential_path=None,
-        result_files=None,
-        output_version=None,
-        file_operations=None,
-    ):
-        """Capture the files used or produced by this result as a KKRunner manifest."""
-        from .file_provenance import capture_result_file_manifest
-
-        return capture_result_file_manifest(
-            self,
-            output_path=output_path,
-            potential_path=potential_path,
-            result_files=result_files,
-            output_version=output_version,
-            file_operations=file_operations,
-        )
 
     @classmethod
     def from_file(cls, file):
@@ -407,12 +387,15 @@ class TaskResult:
         return ResultLoader().load_file(file)
 
     @classmethod
-    def _parse_file(cls, file, *, on_files_parsed=None):
+    def _parse_file(cls, file, *, on_files_parsed=None, file_manifest=None, input_file=None):
         """Parse stdout, optionally resolving inputs before finalization."""
         from .reader_registry import reader_registry
 
         filename = os.fspath(file)
-        task = reader_registry.detect(filename)
+        if file_manifest is not None or input_file is not None:
+            task = reader_registry.detect(filename, input_candidates=(input_file,) if input_file is not None else ())
+        else:
+            task = reader_registry.detect(filename)
         reader_class = reader_registry.class_for_task_name(task)
         reader = reader_class(
             None,
@@ -420,7 +403,9 @@ class TaskResult:
             os.path.dirname(filename),
             task_name=task,
         )
-        return reader.read_from_file(filename, on_files_parsed=on_files_parsed)
+        return reader.read_from_file(filename, on_files_parsed=on_files_parsed,
+                                     file_manifest=file_manifest, input_file=input_file,
+                                     imported_manifest=file_manifest is not None)
 
     @classmethod
     def from_run(cls, run, manager=None, *, allow_unparsed=False, restore_missing=True):
@@ -438,37 +423,6 @@ class TaskResult:
         return load_project_result(
             manager, run, allow_unparsed=allow_unparsed, restore_missing=restore_missing,
         )
-
-    @classmethod
-    def from_run_record(
-        cls, record, *, output_file=None, error_file=None, return_code=None
-    ):
-        """Parse a locally available run using its persisted task metadata.
-
-        File retrieval and fingerprint verification are handled by
-        :meth:`from_run` through the project run manager, not by this method.
-        """
-        files = record.files
-        if files is None:
-            raise FileNotFoundError(f"Run {record.id} has no recorded output files")
-        output = files.output_file if output_file is None else output_file
-        if output is None:
-            raise FileNotFoundError(f"Run {record.id} has no recorded output file")
-
-        from .project_results import _reader_for_record
-        reader = _reader_for_record(None, record)
-        available_input = files.input_file if reader.input_parameters is not None else None
-
-        result = reader.read_from_file(
-            output,
-            error_file,
-            return_code=record.return_code if return_code is None else return_code,
-            input_file=available_input,
-            run_record=record,
-        )
-        result.run_record = record
-        from .result_loader import ResultLoader
-        return ResultLoader().associate_result(result)
 
 
 class KkrOutputReader:
@@ -490,14 +444,10 @@ class KkrOutputReader:
         self.input_parameters = input_parameters
         self.calculator = calculator
         self.directory = directory
-        task = input_parameters.task_definition if input_parameters is not None else None
-        self.task_name = (
-            task_name
-            if task_name is not None
-            else task.name
-            if task is not None
-            else None
-        )
+        if task_name is None and input_parameters is not None:
+            task = input_parameters.task_definition
+            task_name = task.name if task is not None else None
+        self.task_name = task_name
         self.parser = self.parser_class(print_info=print_info, on_info=on_info)
 
     @classmethod
@@ -516,62 +466,29 @@ class KkrOutputReader:
             task_name=self.task_name,
         )
 
-    async def parse_streams(self, stdout, stderr, result):
-        """Parse simultaneously growing stdout and stderr streams.
-
-        Parser failures are returned to the execution backend rather than
-        raised immediately. The backend must first observe the process exit
-        status: a truncated output stream is often only a symptom of the
-        executable having failed, and that failure is the more useful error.
-        """
-        return await asyncio.gather(
-            self.parser.read_output(stdout, result),
-            self.parser.read_error(stderr, result),
-            return_exceptions=True,
-        )
-
-    def complete_result(self, result, output, error, return_code):
-        """Finalize a result after the execution backend completes."""
-        if return_code in (0, None):
-            if isinstance(output, BaseException):
-                raise output
-            if isinstance(error, BaseException):
-                raise error
-
-        # A nonzero exit takes precedence over parser/stream errors. Ask the
-        # parser to classify the exit once, then rethrow an earlier stream
-        # failure only if it accepted the exit status.
-        _output, parsed_error, parsed_return_code = self.parser.result(
-            None if isinstance(output, BaseException) else output,
-            None if isinstance(error, BaseException) else error,
-            return_code,
-        )
-        if isinstance(output, BaseException):
-            raise output
-        if isinstance(error, BaseException):
-            raise error
-
-        error, return_code = parsed_error, parsed_return_code
-        result.complete(error, return_code)
-        return result
-
     @maybeclassmethod
-    def read_from_file(self, cls, output, error=None, return_code=None, input_file=None, directory=None, *, run_record=None, on_files_parsed=None):
+    def read_from_file(self, cls, output, error=None, return_code=None, input_file=None, directory=None, *, file_manifest=None, on_files_parsed=None, imported_manifest=False):
         """Parse output of an already finished SPR-KKR calculation."""
         if self is None:
             self = cls(None, None, directory)
         standalone_loader = None
-        if (on_files_parsed is None and run_record is None
-                and self.input_parameters is None
-                and isinstance(output, (str, os.PathLike))):
+        result = self.create_result(output, input_file)
+        if on_files_parsed is None and file_manifest is None:
             from .result_loader import ResultLoader
 
             standalone_loader = ResultLoader()
-            on_files_parsed = standalone_loader._prepare_input
-        result = self.create_result(output, input_file)
-        if run_record is not None:
-            result.run_record = run_record
+            on_files_parsed = standalone_loader._discover_input
+        result.file_manifest = file_manifest
+        result._imported_manifest = imported_manifest
+        if file_manifest is not None and input_file is None and self.input_parameters is None:
+            # Do not read an original input not selected for this parse.
+            result.input_parameters = None
         output_source = output if hasattr(output, "read") else result.path_to("output")
+        output_version = None
+        if standalone_loader is not None and result.output_file is not None:
+            from kkrunner.files import FileVersion
+
+            output_version = FileVersion.capture(result.path_to("output"), digest=False)
 
         if on_files_parsed is not None:
             self.parser._on_files_parsed = on_files_parsed
@@ -583,6 +500,16 @@ class KkrOutputReader:
             if on_files_parsed is not None:
                 del self.parser._on_files_parsed
         result.complete(parsed_error, parsed_return_code)
+        if file_manifest is not None and file_manifest.input_path is not None:
+            # Register missing original input for inspection only, after the
+            # parser has finished using the selected input (or none).
+            if "input" not in result.files:
+                result.files.add_file("input", file_manifest.input_path)
         if standalone_loader is not None:
-            return standalone_loader.associate_result(result)
+            return standalone_loader._assemble(result, output_version=output_version)
+        if file_manifest is not None:
+            from .file_provenance import register_declared_result_files, task_file_declarations
+
+            _, declarations = task_file_declarations(result, kinds=("output",))
+            register_declared_result_files(result, declarations.get("output", ()), file_manifest)
         return result

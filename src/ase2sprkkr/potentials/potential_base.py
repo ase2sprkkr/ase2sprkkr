@@ -8,7 +8,6 @@ grammar. No NQ/NQCLU text probe, file rewind or parser retry is involved.
 from functools import lru_cache
 from io import StringIO
 from os import PathLike
-from pathlib import Path
 import re
 
 import pyparsing as pp
@@ -27,6 +26,15 @@ from .scf_state import PotentialScfState
 
 class PotentialFileChanged(RuntimeError):
     """A potential file changed while it was being parsed."""
+
+
+def require_unchanged_potential(path, fingerprint):
+    try:
+        if file_fingerprint(path) == fingerprint:
+            return
+    except OSError:
+        pass
+    raise PotentialFileChanged(f"Potential file changed while it was being read: {path}")
 
 
 class _NativeAlternative(pp.ParseElementEnhance):
@@ -104,7 +112,8 @@ class Potential(PotentialScfState, ConfigurationFile):
 
         A base-class call uses one alternative grammar; a concrete subclass accepts
         only its own native grammar. A host is optional for parsing CLUPOT,
-        but required to reconstruct its ASE atoms.
+        but required to reconstruct its ASE atoms. A supplied FileFingerprint
+        in check_file_unchanged reuses the caller's initial observation.
         """
         from .potentials import PeriodicPotential
         from .cluster_potentials import EmbeddedPotential, _from_start_native
@@ -120,15 +129,11 @@ class Potential(PotentialScfState, ConfigurationFile):
         else:
             raise TypeError(f"Unsupported Potential subclass: {cls!r}")
 
-        path = None
-        fingerprint = None
         if check_file_unchanged:
             if not isinstance(filename, (str, bytes, PathLike)):
-                raise TypeError(
-                    "check_file_unchanged=True requires a filesystem path"
-                )
-            path = Path(filename)
-            fingerprint = file_fingerprint(path)
+                raise TypeError("check_file_unchanged requires a filesystem path")
+            if check_file_unchanged is True:
+                check_file_unchanged = file_fingerprint(filename)
 
         if hasattr(filename, "read"):
             contents = filename.read()
@@ -182,16 +187,9 @@ class Potential(PotentialScfState, ConfigurationFile):
                 potential.atoms = atoms
 
         if check_file_unchanged:
-            try:
-                current = file_fingerprint(path)
-            except OSError as exc:
-                raise PotentialFileChanged(
-                    f"Potential file changed while it was being read: {path}"
-                ) from exc
-            if current != fingerprint:
-                raise PotentialFileChanged(
-                    f"Potential file changed while it was being read: {path}"
-                )
+            if atoms is not False and selected == "embedded" and host is not None:
+                potential.atoms  # complete lazy reconstruction before verification
+            require_unchanged_potential(filename, check_file_unchanged)
         return potential
 
     @classmethod

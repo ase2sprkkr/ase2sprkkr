@@ -8,12 +8,11 @@ import pytest
 from ase2sprkkr.configuration import definition
 from ase2sprkkr.profiles import ProfilesConfigurationContainer
 from ase2sprkkr.sprkkr.profile import (
-    SPRKKRProfile, executor_from_profile, resolve_sprkkr_profile,
+    LaunchParameters, SPRKKRProfile, resolve_sprkkr_profile,
 )
-from kkrunner.client import EndpointClient
-from kkrunner.backends.config import BackendConfig
+from kkrunner import FileSpec
 from kkrunner.execution import MpiSpec
-from kkrunner.transports import LocalTransport, SshTransport
+from kkrunner.targets import LocalTarget, SshTarget
 
 
 def fresh_config(monkeypatch):
@@ -28,7 +27,8 @@ def test_named_ssh_profile_resolves_client_and_staging(monkeypatch):
     configuration.profiles.set({
         "cluster": {
             "executor": "ssh", "host": "user@cluster",
-            "backend": "psij", "psij_backend": "slurm", "psij_url": "local://slurm",
+            "backend": "psij", "psij_backend": "slurm", "psij_url": "ssh://scheduler",
+            "executable_dir": "/opt/sprkkr", "executable_suffix": "_v8",
             "local_root": "/home/user/work",
             "remote_root": "/scratch/user/work",
             "ssh_options": ["-p", "2222"], "ssh_zstd": True,
@@ -37,70 +37,94 @@ def test_named_ssh_profile_resolves_client_and_staging(monkeypatch):
         },
     })
     profile = resolve_sprkkr_profile("cluster", configuration=configuration)
-    assert profile.executor == "ssh"
-    assert profile.host == "user@cluster"
-    assert profile.backend == "psij"
-    assert profile.local_root == "/home/user/work"
-    assert profile.remote_root == "/scratch/user/work"
-    assert profile.ssh_options == ("-p", "2222")
-    assert profile.ssh_zstd is True
-    assert profile.remote_python == ("python3",)
-    assert profile.input_sync == "missing"
-    assert profile.output_sync == "always"
-    assert profile.mpi == 16
-
-    client = executor_from_profile(profile)
-    assert isinstance(client, EndpointClient)
-    assert client.transport == SshTransport(
-        host="user@cluster", options=("-p", "2222"), zstd=True, python_command=("python3",),
+    assert profile.target == SshTarget(
+        "user@cluster", options=("-p", "2222"), compression="zstd",
+        python_command=("python3",),
     )
-    assert profile.backend_config == BackendConfig(
-        "psij", {"executor_name": "slurm", "url": "local://slurm"},
+    assert profile.backend_config.name == "psij"
+    assert dict(profile.backend_config.options) == {"executor_name": "slurm", "url": "ssh://scheduler"}
+    assert profile.launch_parameters == LaunchParameters(
+        executable_dir="/opt/sprkkr", executable_suffix="_v8", mpi=16,
+        local_root="/home/user/work", remote_root="/scratch/user/work",
+        input_sync="missing", output_sync="always",
     )
-    assert client.backend.name == "psij"
-    assert client.backend.options == {"executor_name": "slurm", "url": "local://slurm"}
-    input_file = SimpleNamespace(name="/home/user/work/test.inp")
-    spec = profile.create_execution("kkrscf", input_file, "/home/user/work/out",
-                                    "/home/user/work", mpi_supported=True)
-    assert spec.staging.local_root == profile.local_root
-    assert spec.staging.remote_root == profile.remote_root
-    assert spec.staging.input_sync == profile.input_sync
-    assert spec.staging.output_sync == profile.output_sync
+    direct = replace(profile, backend="direct")
+    assert direct.target == profile.target and direct.backend_config.name == "direct"
+    spec = profile.create_execution(
+        "kkrscf", SimpleNamespace(name="/home/user/work/test.inp"),
+        "/home/user/work/out", "/home/user/work", mpi_supported=True,
+    )
+    assert spec.mapping.local_root == "/home/user/work"
+    assert spec.mapping.remote_root == "/scratch/user/work"
+    assert spec.files.input_sync == "missing"
+    assert spec.files.output_sync == "always"
+    assert spec.argv == ("/opt/sprkkr/kkrscf_v8",)
+    other = replace(profile, local_root="/another/local", remote_root="/another/remote",
+                    input_sync="always", mpi=64)
+    assert other.target == profile.target
+    assert other.backend_config == profile.backend_config
 
 
 def test_ssh_profile_requires_host():
     with pytest.raises(ValueError, match="requires 'host'"):
-        executor_from_profile(SPRKKRProfile(executor="ssh"))
+        SPRKKRProfile(executor="ssh").target
+    with pytest.raises(ValueError, match="remote_command"):
+        SPRKKRProfile(executor="ssh", host="cluster", remote_command=("custom-agent",)).target
 
 
-def test_psij_profile_creates_configured_backend():
-    client = executor_from_profile(SPRKKRProfile(
-        executor="psij", psij_backend="slurm", psij_url="local://scheduler",
-    ))
-    assert isinstance(client.transport, LocalTransport)
-    assert client.backend.name == "psij"
-    assert client.backend.options == {
-        "executor_name": "slurm", "url": "local://scheduler",
-    }
+@pytest.mark.parametrize(("executor", "url"), [("local", None), ("psij", None), ("psij", "local://scheduler")])
+def test_local_target_uses_selected_backend(executor, url):
+    profile = SPRKKRProfile(executor=executor, psij_backend="slurm", psij_url=url)
+    assert isinstance(profile.target, LocalTarget)
+    assert profile.backend_config.name == ("direct" if executor == "local" else "psij")
+    if executor == "psij":
+        assert dict(profile.backend_config.options) == {"executor_name": "slurm", "url": url}
 
 
 def test_unknown_runtime_executor_is_rejected():
     with pytest.raises(ValueError, match="Unknown execution location"):
-        executor_from_profile(SPRKKRProfile(executor="custom"))
+        SPRKKRProfile(executor="custom").target
 
 
-def test_mpi_intent_does_not_change_pooled_client(tmp_path):
-    profile = SPRKKRProfile(mpi=8)
-    one = executor_from_profile(profile)
-    other = executor_from_profile(replace(profile, mpi=16))
-    assert one is other
-    path = tmp_path / "run.inp"
-    path.write_text("input")
-    spec = profile.create_execution(
-        "kkrscf", path, tmp_path / "run.out", tmp_path, mpi_supported=True,
+def test_auto_mpi_preserves_optional_fallback(tmp_path):
+    path = tmp_path / "test.inp"
+    path.write_text("data")
+    spec = SPRKKRProfile(mpi="auto").create_execution(
+        "kkrscf", path, tmp_path / "test.out", tmp_path, mpi_supported=True
     )
-    assert spec.mpi.required
-    assert spec.mpi.process_count == 8
-    serial = profile.create_execution("kkrscf", path, tmp_path / "run.out", tmp_path, mpi_supported=False)
-    assert serial.mpi == MpiSpec()
-    assert serial.mpi_argv is None
+    assert spec.mpi == MpiSpec.from_value("auto")
+    assert spec.mpi_argv == ("kkrscfMPI", path.name)
+    assert spec.argv == ("kkrscf",)
+    assert spec.mpi_uses_stdin is False
+
+
+def test_explicit_mpi_process_count_and_serial_selection(tmp_path):
+    path = tmp_path / "test.inp"
+    path.write_text("data")
+    mpi = SPRKKRProfile(mpi=8).create_execution(
+        "kkrscf", path, tmp_path / "test.out", tmp_path, mpi_supported=True
+    )
+    assert mpi.mpi.process_count == 8
+    assert mpi.mpi.required
+    for profile, supported in ((SPRKKRProfile(mpi=8), False), (SPRKKRProfile(mpi=False), True)):
+        serial = profile.create_execution(
+            "kkrscf", path, tmp_path / "test.out", tmp_path, mpi_supported=supported,
+        )
+        assert serial.mpi == MpiSpec()
+        assert serial.mpi_argv is None
+        assert serial.argv == ("kkrscf",)
+        assert serial.files.stdin.local_path == str(path)
+
+
+def test_mpi_command_uses_same_input_path_on_local_and_ssh_targets(tmp_path):
+    path = tmp_path / "work" / "inputs" / "Fe.inp"
+    local = SPRKKRProfile(mpi=2)
+    remote = SPRKKRProfile(
+        mpi=2, executor="ssh", host="cluster",
+        local_root=str(tmp_path), remote_root="/scratch/calculations",
+    )
+    for profile, declaration in ((local, path), (local, str(path)), (local, FileSpec(path)), (remote, FileSpec(path))):
+        spec = profile.create_execution("kkrscf", declaration, None, tmp_path / "work", mpi_supported=True)
+        assert spec.mpi_argv == ("kkrscfMPI", "inputs/Fe.inp")
+        assert spec.files.input_path == str(path)
+        assert not spec.mpi_uses_stdin

@@ -1,7 +1,7 @@
 """Angle-integrated valence photoemission in KKRGEN (SPR-KKR 9.7)."""
 import math
 import numpy as np
-from kkrunner.files import TaskFile
+from ..task_file import TaskFile
 from ._filenames import dataset_adsi
 from ...common.grammar_types import Integer, Keyword, SetOf
 from ...common.warnings import DataValidityError, DataValidityWarning

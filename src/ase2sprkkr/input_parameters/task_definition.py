@@ -38,7 +38,7 @@ def _validate_executable(value: str) -> str:
     return value
 
 
-from kkrunner import TaskFile
+from .task_file import TaskFile
 
 
 class _MissingTaskFileValue(ValueError):
@@ -105,9 +105,11 @@ class TaskDefinition:
     supports: frozenset[str]
     output_reader_name: Optional[str]
     input_files: Tuple[TaskFile, ...]
-    output_files: Tuple[TaskFile, ...]
-    result_files: Tuple[TaskFile, ...]
+    output_files: Tuple[TaskFile, ...]  # Explicit output declarations.
+    result_files: Tuple[TaskFile, ...]  # Scientific outputs, resolved into the full output contract.
     cache_files: Tuple[TaskFile, ...]
+    infer_output_files: Optional[Callable]  # result -> optional native filenames
+    annotate_result_files: Optional[Callable]  # result, selected paths, declarations -> (path, TaskFile) pairs
 
     def __init__(
         self,
@@ -124,6 +126,8 @@ class TaskDefinition:
         output_files: Iterable[_FileTemplate] = (),
         result_files: Iterable[_FileTemplate] = (),
         cache_files: Iterable[_FileTemplate] = (),
+        infer_output_files: Optional[Callable] = None,
+        annotate_result_files: Optional[Callable] = None,
     ) -> None:
         schema_name = _normalize_identifier(
             input_parameters_definition_name, "input_parameters_definition_name"
@@ -167,6 +171,8 @@ class TaskDefinition:
         object.__setattr__(self, "experimental", experimental)
         object.__setattr__(self, "supports", supports)
         object.__setattr__(self, "output_reader_name", output_reader_name)
+        object.__setattr__(self, "infer_output_files", infer_output_files)
+        object.__setattr__(self, "annotate_result_files", annotate_result_files)
         for kind, values in (
             ("input", input_files),
             ("output", output_files),
@@ -177,15 +183,6 @@ class TaskDefinition:
                 self, f"{kind}_files",
                 _normalize_task_files(values, f"{kind}_files"),
             )
-
-        # Preserve TaskDefinition.output_files as the *complete* public file
-        # contract, including scientific results. result_files is additional
-        # semantic metadata, not a replacement for the existing field.
-        outputs = list(self.output_files)
-        for result_file in self.result_files:
-            if not any(file.pathname == result_file.pathname for file in outputs):
-                outputs.append(result_file)
-        object.__setattr__(self, "output_files", tuple(outputs))
 
     def output_reader(
         self,
@@ -459,15 +456,22 @@ class InputParametersRegistry(ModuleRegistry):
             for value in schema_files
         )
         files = (*declared, *schema_files)
+        if kind == "result":
+            return tuple(replace(file, scientific=True) for file in files)
         if kind == "output":
             # Scientific-result declarations are also ordinary outputs.
             # If an output was already declared explicitly, do not add a
             # duplicate (and retain its original ordering and metadata).
             # Duplicate declarations within one role remain validation errors.
             result_files = self.files_for_task(task, parameters, directory, "result")
-            explicit_paths = {os.fspath(file) for file in files}
-            return (*files, *(file for file in result_files
-                              if os.fspath(file) not in explicit_paths))
+            explicit_paths = {file.pathname for file in files}
+            scientific = {file.pathname: file for file in result_files if file.collect}
+            return (*(replace(file, scientific=True,
+                              result_name=file.result_name or scientific[file.pathname].result_name,
+                              type=file.type or scientific[file.pathname].type)
+                      if file.collect and file.pathname in scientific else file
+                      for file in files),
+                    *(file for file in result_files if file.pathname not in explicit_paths))
         return files
 
 

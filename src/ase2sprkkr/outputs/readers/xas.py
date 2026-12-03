@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from numbers import Integral
-import os
 import re
 
+from ...common.process_output_reader import LineProgressParser, ObservedLineStream
 from .default import DefaultResult, DefaultOutputParser
 from ..task_result import KkrOutputReader
 from ..progress import ProgressInfo
@@ -46,26 +46,6 @@ class XasEnergyInfo:
     index: int
     completed: int
     total: int | None
-
-
-class _XasHeaderStream:
-    """Forward header lines to INFO before read_commons consumes them."""
-
-    def __init__(self, source, on_line):
-        self.source = source
-        self.on_line = on_line
-
-    async def readline(self):
-        line = await self.source.readline()
-        if line:
-            self.on_line(line.decode("utf-8", errors="replace"))
-        return line
-
-    def __fspath__(self):
-        return os.fspath(self.source)
-
-    def __getattr__(self, key):
-        return getattr(self.source, key)
 
 
 class XasOutputParser(DefaultOutputParser):
@@ -133,7 +113,7 @@ class XasOutputParser(DefaultOutputParser):
             self._started = True
             self.emit_info("xas_started", None)
 
-    def _consume_line(self, line):
+    def observe_line(self, line):
         if match := self._rate_file.search(line):
             self._start()
             filename = match.group("filename")
@@ -189,38 +169,23 @@ class XasOutputParser(DefaultOutputParser):
             self.emit_info("xas_finished", None)
 
     async def read_output(self, stdout, result):
-        await self.read_commons(_XasHeaderStream(stdout, self._consume_line), result)
+        await self.read_commons(ObservedLineStream(stdout, self.observe_line), result)
         if self.total_points is None:
             self.total_points = xas_total_points_from_parameters(
                 result.input_parameters
             )
-        result.output_lines = []
-        async for raw_line in stdout:
-            line = raw_line.decode("utf-8", errors="replace").rstrip()
-            result.output_lines.append(line)
-            self._consume_line(line)
+        await self.read_output_lines(stdout, result, self.observe_line)
         result.xas_rate_filename = self.rate_filename
         result.xas_core = self.core
         result.xas_completed_points = self.completed_points
         return result
 
 
-class XasProgressParser(XasOutputParser):
+class XasProgressParser(LineProgressParser, XasOutputParser):
     """Incremental reader for GUI stdout chunks and attached-run replays."""
 
     def __init__(self, on_info=None, print_info=False, total_points=None):
-        super().__init__(print_info=print_info, on_info=on_info, total_points=total_points)
-        self._partial = ""
-
-    def feed(self, text):
-        *lines, self._partial = (self._partial + text).split("\n")
-        for line in lines:
-            self._consume_line(line)
-
-    def finish(self):
-        if self._partial:
-            self._consume_line(self._partial)
-            self._partial = ""
+        super().__init__(on_info=on_info, print_info=print_info, total_points=total_points)
 
 
 class XasOutputReader(KkrOutputReader):

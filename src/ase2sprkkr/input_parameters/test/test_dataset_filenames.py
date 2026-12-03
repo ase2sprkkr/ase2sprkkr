@@ -89,7 +89,7 @@ def test_native_datset0_outputs_ignore_adsi(tmp_path, task, suffix):
     parameters = InputParameters.create(task)
     parameters.CONTROL.DATASET = "Fe"
     parameters.CONTROL.ADSI = "CUSTOM"
-    assert str(tmp_path / ("Fe" + suffix)) in parameters.output_files(tmp_path)
+    assert str(tmp_path / ("Fe" + suffix)) in tuple(map(str, parameters.output_files(tmp_path)))
     assert parameters.CONTROL.SFNFIL() == "Fe.sfn"
 
 

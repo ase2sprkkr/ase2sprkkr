@@ -4,7 +4,7 @@ import numpy as np
 from functools import cache
 from typing import Any, List, Optional
 
-from kkrunner.files import TaskFile
+from ..task_file import TaskFile
 from ...common.generated_configuration_definitions import Length
 from ...common.grammar_types import Keyword, SetOf, Integer
 from ...common.warnings import DataValidityError, DataValidityWarning
@@ -152,32 +152,26 @@ def _validate_bsf(
         )
 
     if mode == EK:
-        if why != "set" and task["KPATH"]() is None and (
-            task["KA"]() is None or task["KE"]() is None
-        ):
-            issues.append(
-                DataValidityError(
-                    "Please, specify either TASK.KPATH or TASK.KA and TASK.KE"
-                )
-            )
         nkdir = task["NKDIR"]()
         if nkdir is not None and nkdir > 9:
-            issues.append(DataValidityError("TASK.NKDIR cannot be greater than 9"))
-    elif why != "set":
-        missing = [name for name in KK_TASK_ITEMS if task[name]() is None]
-        if missing:
-            issues.append(
-                DataValidityError(
-                    f"TASK.{', TASK.'.join(missing)} are required in BSFKK mode"
-                )
-            )
-    if why != "set" and mode == KK and not missing:
+            issues.append(DataValidityError("TASK.NKDIR cannot be greater than 9", path=("TASK", "NKDIR")))
+    if why == "set":
+        return issues or None
+
+    names = ("KA", "KE") if mode == EK else KK_TASK_ITEMS
+    missing = [name for name in names
+               if not task[name]._definition.is_optional_for(task[name]) and task[name]() is None]
+    for name in missing:
+        message = ("Please, specify either TASK.KPATH or TASK.KA and TASK.KE"
+                   if mode == EK else f"TASK.{name} is required in BSFKK mode")
+        issues.append(DataValidityError(message, path=("TASK", name)))
+    if mode == KK and not missing:
         origin = task["KA"]()
         origin = np.zeros(3) if origin is None else np.asarray(origin).reshape(-1, 3)[0]
         first = np.asarray(task["K1"]()) - origin
         second = np.asarray(task["K2"]()) - origin
         if not np.all(np.isfinite(first)) or not np.all(np.isfinite(second)) or np.linalg.norm(np.cross(first, second)) == 0:
-            issues.append(DataValidityError("K1 and K2 are endpoints relative to KA and must span a finite nondegenerate plane."))
+            issues.append(DataValidityError("K1 and K2 are endpoints relative to KA and must span a finite nondegenerate plane.", path=("TASK", "K1")))
     return issues or None
 
 

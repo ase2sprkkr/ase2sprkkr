@@ -1,6 +1,7 @@
 """JXC task definition."""
 
 from ._filenames import dataset_adsi
+from ..task_file import TaskFile
 from ._file_manifests import resolve_file
 from ._sections import CONTROL, TAU, ENERGY, SITES, STRCONST, MODE
 from ..input_parameters_definitions import (
@@ -10,6 +11,25 @@ from ..input_parameters_definitions import (
 from ...common.generated_configuration_definitions import GeneratedValueDefinition
 from ...common.grammar_types import flag, Integer, SetOf
 from ...common.warnings import DataValidityError
+
+
+_COUPLING_FILES = {
+    "_J_ij.dat": "jxc", "_JJij.dat": "jxc", "_XCPLTEN_Jij.dat": "jxc",
+    "_XCPLTEN_Dij.dat": "dij", "_DMIVEC_Dij.dat": "dmi",
+    "_Dij_x.dat": "dmi_x", "_Dij_y.dat": "dmi_y", "_Dij_z.dat": "dmi_z",
+}
+
+
+def jxc_file_kind(filename):
+    """Recognize the same native files when reading an existing OUT."""
+    name = filename.lower()
+    return next((key for suffix, key in _COUPLING_FILES.items()
+                 if name.endswith(suffix.lower())), None)
+
+
+def _coupling_file(directory, dataset, suffix):
+    return TaskFile(resolve_file(directory, dataset + suffix), type="jxc",
+                    result_name=_COUPLING_FILES[suffix])
 
 
 class JxcInputParametersDefinition(InputParametersDefinition):
@@ -31,30 +51,30 @@ class JxcInputParametersDefinition(InputParametersDefinition):
             # when only the DMI selector is requested. These are *not* the
             # XCPLTEN/DMIVEC filenames used by periodic KKRGEN.
             files.extend((
-                resolve_file(directory, f"{dataset}_JJij.dat"),
-                resolve_file(directory, f"{dataset}_Jij_*.agr"),
-                resolve_file(directory, f"{dataset}_Dij_x.dat"),
-                resolve_file(directory, f"{dataset}_Dij_y.dat"),
-                resolve_file(directory, f"{dataset}_Dij_z.dat"),
-                resolve_file(directory, f"{dataset}_Dij_[xyz]_*.agr"),
+                _coupling_file(directory, dataset, "_JJij.dat"),
+                TaskFile(resolve_file(directory, f"{dataset}_Jij_*.agr"), kind="pattern"),
+                _coupling_file(directory, dataset, "_Dij_x.dat"),
+                _coupling_file(directory, dataset, "_Dij_y.dat"),
+                _coupling_file(directory, dataset, "_Dij_z.dat"),
+                TaskFile(resolve_file(directory, f"{dataset}_Dij_[xyz]_*.agr"), kind="pattern"),
             ))
         else:
             if parameters.TASK.JXC():
                 if parameters.MODE.MODE() == "SP-SREL":
                     files.extend((
-                        resolve_file(directory, f"{dataset}_J_ij.dat"),
-                        resolve_file(directory, f"{dataset}_Jij_*.agr"),
+                        _coupling_file(directory, dataset, "_J_ij.dat"),
+                        TaskFile(resolve_file(directory, f"{dataset}_Jij_*.agr"), kind="pattern"),
                     ))
                 else:
                     files.extend((
-                        resolve_file(directory, f"{dataset}_XCPLTEN_Jij.dat"),
-                        resolve_file(directory, f"{dataset}_XCPLTEN_Jij_*.agr"),
-                        resolve_file(directory, f"{dataset}_XCPLTEN_Dij.dat"),
-                        resolve_file(directory, f"{dataset}_XCPLTEN_Dij_[xyz]_*.agr"),
+                        _coupling_file(directory, dataset, "_XCPLTEN_Jij.dat"),
+                        TaskFile(resolve_file(directory, f"{dataset}_XCPLTEN_Jij_*.agr"), kind="pattern"),
+                        _coupling_file(directory, dataset, "_XCPLTEN_Dij.dat"),
+                        TaskFile(resolve_file(directory, f"{dataset}_XCPLTEN_Dij_[xyz]_*.agr"), kind="pattern"),
                     ))
             if parameters.TASK.DMI():
-                files.append(resolve_file(directory, f"{dataset}_DMIVEC_Dij.dat"))
-                files.append(resolve_file(directory, f"{dataset}_DMIVEC_Dij_[xyz]_*.agr"))
+                files.append(_coupling_file(directory, dataset, "_DMIVEC_Dij.dat"))
+                files.append(TaskFile(resolve_file(directory, f"{dataset}_DMIVEC_Dij_[xyz]_*.agr"), kind="pattern"))
         return tuple(files)
 
 

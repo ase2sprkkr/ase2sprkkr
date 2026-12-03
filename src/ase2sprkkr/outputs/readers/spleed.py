@@ -1,15 +1,12 @@
-"""SPLEED INFO parser for native KKRSPEC two-column diagrams.
-
-The numerical spectrum remains owned by SpecResult; this parser reports
-observed milestones only and never guesses a percentage from ENERGY.NE.
-"""
+"""Native KKRSPEC SPLEED diagrams and their observed INFO milestones."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import re
 
-from .spec import SpecOutputParser, SpecOutputReader
+from ...common.process_output_reader import LineProgressParser
+from .spec import SpecOutputParser, SpecOutputReader, SpleedDiagram, SpleedIntensity
 
 
 @dataclass(frozen=True)
@@ -31,21 +28,12 @@ class SpleedDiagramInfo:
 
 
 class SpleedOutputParser(SpecOutputParser):
-    """Observe the first native two-column diagram, including common lines.
-
-    SPLOUT uses two 12-character Fortran D12.5 fields separated by two spaces.
-    Other tables, including seven-column diagrams, are not mistaken for
-    numerical data. The existing SpecResult parser retains the complete output.
-    """
+    """Read the first native SPLOUT diagram and report observed milestones."""
 
     def __init__(self, print_info=False, on_info=None):
         super().__init__(print_info=print_info, on_info=on_info)
         self._started = False
-        self._in_diagram = False
-        self._diagram_seen = False
-        self._diagram_complete = False
-        self._points = 0
-        self._diagram_name = None
+        self._diagram = SpleedDiagram()
         self._finished = False
 
     @staticmethod
@@ -65,83 +53,45 @@ class SpleedOutputParser(SpecOutputParser):
             return "SPLEED calculation finished"
         return None
 
-    def _complete_diagram(self):
-        if not self._diagram_complete and self._points:
-            self._diagram_complete = True
-            self._in_diagram = False
-            self.emit_info("spleed_diagram_complete",
-                           SpleedDiagramInfo(self._diagram_name, self._points))
-
     def observe_line(self, line):
         text = line.rstrip("\r\n")
         if not self._started and text.strip():
             self._started = True
             self.emit_info("spleed_started", None)
 
+        diagram = self._diagram
+        row = None
+        if not diagram.complete:
+            first = diagram.name is None
+            row = diagram.observe(text)
+            if first and diagram.name is not None:
+                self.emit_info("spleed_diagram", diagram.name)
+            if row is not None and (diagram.points == 1 or diagram.points % 25 == 0):
+                self.emit_info("spleed_point", SpleedPointInfo(diagram.points, *row, diagram.name))
+            if diagram.complete:
+                self.emit_info("spleed_diagram_complete", SpleedDiagramInfo(diagram.name, diagram.points))
+
         # Completion is an explicit native marker, not inferred from EOF.
-        if "program stopped regularly via STOP_REGULAR" in text:
-            self._complete_diagram()
-            if not self._finished:
-                self._finished = True
-                self.emit_info("spleed_finished", None)
-            return
-
-        if self._diagram_complete:
-            return
-
-        if self._DIAGRAM.fullmatch(text.strip()):
-            if self._points:
-                self._complete_diagram()
-                return
-            self._in_diagram = True
-            self._diagram_name = text.strip()
-            if not self._diagram_seen:
-                self._diagram_seen = True
-                self.emit_info("spleed_diagram", self._diagram_name)
-            return
-
-        row = self.parse_spleed_diagram_row(text)
-        if not self._in_diagram:
-            if row is None:
-                return
-            # Native WRITE(*,99004/99005) has no preceding diagram header;
-            # the header is written to NOUT1 = IFILSPECOU3 (SPEC.out).
-            self._in_diagram = True
-            self._diagram_name = "spectral output"
-            self._diagram_seen = True
-            self.emit_info("spleed_diagram", self._diagram_name)
-
-        if row is not None:
-            self._points += 1
-            # Milestones rather than one GUI event per numerical record.
-            if self._points == 1 or self._points % 25 == 0:
-                self.emit_info("spleed_point",
-                               SpleedPointInfo(self._points, *row, self._diagram_name))
-        elif text.strip():
-            self._complete_diagram()
+        if not self._finished and "program stopped regularly via STOP_REGULAR" in text:
+            self._finished = True
+            self.emit_info("spleed_finished", None)
+        return row
 
     async def read_output(self, stdout, result):
-        result = await super().read_output(stdout, result)
-        result.spleed_info_points = self._points
+        rows = []
+
+        def observe(line):
+            if (row := self.observe_line(line)) is not None:
+                rows.append(row)
+
+        result = await super().read_output(stdout, result, on_line=observe)
+        result._captured_spleed_intensity = SpleedIntensity(rows) if rows else None
+        result.spleed_info_points = self._diagram.points
         return result
 
 
-class SpleedProgressParser(SpleedOutputParser):
+class SpleedProgressParser(LineProgressParser, SpleedOutputParser):
     """Consume arbitrary stdout chunks, including attached-run replays."""
-
-    def __init__(self, on_info=None, print_info=False):
-        super().__init__(print_info=print_info, on_info=on_info)
-        self._partial = ""
-
-    def feed(self, text):
-        *lines, self._partial = (self._partial + text).split("\n")
-        for line in lines:
-            self.observe_line(line)
-
-    def finish(self):
-        if self._partial:
-            self.observe_line(self._partial)
-            self._partial = ""
 
 
 class SpleedOutputReader(SpecOutputReader):

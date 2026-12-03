@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from datetime import datetime, timezone
 from pathlib import Path
-from types import MappingProxyType
+from dataclasses import replace
 from typing import TYPE_CHECKING
-import glob
 import os
 
-from kkrunner.files import FileEntry, FileManifest, FileOperations, FileVersion
+from kkrunner.files import FileManifest, FileSpec, FileVersion
 
 if TYPE_CHECKING:
     from .task_result import TaskResult
@@ -22,50 +19,27 @@ def result_file_manifest(result: TaskResult) -> FileManifest | None:
     return record.files if record is not None else result.file_manifest
 
 
-def result_file_version(result: TaskResult, path, *, require_digest=False) -> FileVersion | None:
-    """Use the run's recorded provenance and capture only new imports.
+def result_file_version(result: TaskResult, path, *, require_digest=False,
+                        original_input=False) -> FileVersion | None:
+    """Select the final recorded version, or the original named input's version.
 
-    An absent version in a historical manifest is not permission to adopt the
-    bytes currently at that pathname as an output of the old calculation.
+    A collected output supersedes an input at the same path, as in KKRunner
+    historical restoration. An explicitly requested original input instead
+    requires the submitted bytes. Never adopt current bytes as new history.
     """
     files = result_file_manifest(result)
     if files is None and result.run_record is None:
-        return FileVersion.capture(path, require_digest=require_digest)
-    if files is None or files.captured_at is None:
+        return FileVersion.capture(path, strict=require_digest)
+    return manifest_file_version(files, path, original_input=original_input)
+
+
+def manifest_file_version(files, path, *, original_input=False) -> FileVersion | None:
+    """Select a recorded identity by pathname and role without filesystem I/O."""
+    if files is None or files.outputs.captured_at is None:
         return None
     path = os.path.abspath(os.fspath(path))
-    return next((version for version in files.all_versions
-                 if os.path.abspath(os.fspath(version.path)) == path), None)
-
-
-def capture_result_file_versions(result: TaskResult) -> Mapping[str, FileVersion]:
-    """Capture path-backed output values exposed by *result*.
-
-    Output options are owned by ASE2SPRKKR and expose ``path()`` when their
-    value is backed by a file. Provenance enrichment is deliberately best-effort:
-    an optional or unstable output is omitted rather than represented by a weak
-    metadata-only identity.
-    """
-    from .result_options import OutputFileOption
-
-    historical = (result_file_manifest(result) is not None
-                  or result.run_record is not None)
-    versions: dict[str, FileVersion] = {}
-    for key, value in result.output_values.items():
-        if not isinstance(value, OutputFileOption):
-            continue
-        try:
-            path = value.path()
-            if not historical and not value.is_current():
-                continue
-            version = result_file_version(result, path, require_digest=True)
-            if version is not None:
-                versions[str(key)] = version
-        except (OSError, ValueError):
-            # An optional or unstable file cannot establish content identity.
-            continue
-    return MappingProxyType(versions)
-
+    return next((entry.version for entry in files.versioned_entries(original_input=original_input)
+                 if entry.local_path == path), None)
 
 
 def task_file_declarations(result, *, kinds=("input", "cache", "output")):
@@ -79,287 +53,183 @@ def task_file_declarations(result, *, kinds=("input", "cache", "output")):
     try:
         parameters = result.input_parameters
     except NATIVE_INPUT_ERRORS:
-        return None, ()
+        return None, {}
     if parameters is None:
-        return None, ()
+        return None, {}
 
     if not isinstance(parameters, InputParameters):
-        return None, ()
+        return None, {}
     # Historical results may retain an original input schema even when the
     # effective TASK value selects another task. That input is useful for
     # inspection, but its values cannot safely resolve the new task's file
     # declarations. Keep observed output files available independently.
     try:
-        parameters.task_definition_required()
+        return parameters, parameters.file_declarations(str(result.directory), *kinds)
     except TaskSchemaError:
-        return parameters, ()
-    directory = str(result.directory)
-    declarations = tuple(
-        (kind, value)
-        for kind in kinds
-        for value in getattr(parameters, f"{kind}_files")(directory)
-    )
-    return parameters, declarations
+        return parameters, {}
 
 
 
-def register_declared_result_files(result, *, warn_missing=True, file_operations: FileOperations | None = None):
-    """Add existing task-declared outputs to the parsed result file registry.
+def _result_task(result):
+    from ..input_parameters.input_parameters import InputParameters, NATIVE_INPUT_ERRORS
+    from ..common.module_registry import RegistryEntryNotFound
 
-    The native OUT FILES table is authoritative for observed names and types.
-    A task declaration fills gaps but never overrides a file already registered
-    by the parser. Absent files are not registered; required ones can warn.
-    This must run after the calculation's outputs have been made available
-    locally (for persistent/remote runs, after result-file retrieval).
-    """
-    import warnings
+    try:
+        name = result.task_name
+    except NATIVE_INPUT_ERRORS + (ValueError,):
+        return None
+    try:
+        return InputParameters.task_registry[name]
+    except RegistryEntryNotFound:
+        return None
 
+
+def match_result_declarations(directory, declarations, paths):
+    """Match scientific metadata to already selected paths, without discovery."""
+    from kkrunner.files.paths import FileReference
+
+    # Manifest paths are already absolute and normalized. Preserve their order
+    # and lexical spelling, including on case-insensitive filesystems.
+    paths = {os.fspath(path): path for path in paths}
+    for declaration in declarations:
+        if not declaration.collect:
+            continue
+        declared = os.path.abspath(directory / Path(declaration.pathname).expanduser())
+        if declaration.kind == "file":
+            if declared in paths:
+                yield paths[declared], declaration
+            continue
+        reference = FileReference(declared, pattern=declaration.kind == "pattern",
+                                  directory=declaration.kind == "directory")
+        for name, path in paths.items():
+            if reference.matches(name):
+                yield path, declaration
+
+
+def register_declared_result_files(result, declarations, manifest):
+    """Apply task metadata to selected files, preserving native parser entries."""
     from ..result_files import ResultFile
 
-    operations = file_operations if file_operations is not None else FileOperations()
+    task = _result_task(result)
+    annotate = task.annotate_result_files if task is not None else None
+    if not declarations and annotate is None:
+        return
 
-    _parameters, declarations = task_file_declarations(result, kinds=("output",))
-    if not declarations:
-        return ()
+    directory = Path(result.directory)
+    # Literal expected names are inspectable even when not captured.
+    # Patterns, on the other hand, may only use frozen manifest membership.
+    captured = tuple(dict.fromkeys(
+        [Path(entry.local_path) for entry in manifest.outputs.entries
+         if entry.kind == "file" and entry.local_path is not None]
+        + [Path(os.path.abspath(directory / Path(declaration.pathname).expanduser()))
+           for declaration in declarations if declaration.collect and declaration.kind == "file"]
+    ))
+    registered = {}
+    for option in result.files.items().values():
+        path = Path(option.path())
+        if path not in registered or (option.file_type and not registered[path].file_type):
+            registered[path] = option
+
+    annotations = (annotate(result, captured, declarations) if annotate is not None
+                   else match_result_declarations(directory, declarations, captured))
+    for path, declaration in annotations:
+        file_type = declaration.type.lower() if declaration.type else None
+        if file_type and file_type not in ResultFile.definitions:
+            file_type = None
+        if path in registered:
+            option = registered[path]
+            # A task-specific format may refine the generic extension type.
+            # Preserve a more specific type supplied by the native parser.
+            if file_type and (current := option.file_type) != file_type and (
+                    not current or current == path.suffix[1:].lower()):
+                result.files.set_file_type(option.name, file_type)
+            option.scientific |= declaration.scientific
+            continue
+        key = declaration.result_name or path.name
+        if key in result.files:
+            candidate = os.path.relpath(path, directory)
+            key, index = candidate, 2
+            while key in result.files:
+                key = f"{candidate} ({index})"
+                index += 1
+        option = result.files.add_file(key, str(path), file_type)
+        option.scientific = declaration.scientific
+        registered[path] = option
+
+
+def import_declarations(result, parameters, declarations):
+    """Translate scientific roles into KKRunner declarations, without filesystem I/O."""
+    from kkrunner.files.paths import FileReference
 
     directory = Path(result.directory).expanduser().absolute()
-
-    def local_path(value):
-        path = Path(os.fspath(value)).expanduser()
-        return Path(os.path.abspath(path if path.is_absolute() else directory / path))
-
-    # A path is a stronger identity than a FILES-table key or extension:
-    # preserve parser-owned entries and prevent duplicate buttons in the GUI.
-    registered = {
-        local_path(option.path()): key
-        for key, option in result.files.items().items()
-    }
-    known_formats = ResultFile.definitions
-    task = result.task_name.upper()
-    registered_now = []
-    missing_required = set()
-
-    def result_key(path):
-        """Retain the historical accessors for recognized structured outputs."""
-        filename = path.name
-        if task == "DOS" and filename.lower().endswith(".dos"):
-            return "DOS"
-        if task in {"BSFEK", "BSFKK"} and filename.lower().endswith(".bsf"):
-            if not filename.lower().endswith("_spol.bsf"):
-                return "Bloch-SF"
-        if task in {"JXC", "DMI"}:
-            if filename.endswith(("_XCPLTEN_Jij.dat", "_J_ij.dat")):
-                return "jxc"
-            if filename.endswith("_XCPLTEN_Dij.dat"):
-                return "dij"
-            if filename.endswith("_DMIVEC_Dij.dat"):
-                return "dmi"
-        return filename
-
-    # The ARPES/SPEC result family already owns SPC registration (including
-    # multiple polarizations, BAND formats, and header-only SPLEED). Let it
-    # decide what is a useful spectrum rather than creating duplicate entries.
-    special_spc_tasks = {"ARPES", "AIPES", "BAND", "SPLEED", "CLPES"}
-
-    for _kind, declaration in declarations:
-        declared = local_path(declaration)
-        pattern = os.fspath(declared)
-        paths = (
-            tuple(local_path(match) for match in operations.glob(pattern, recursive=False))
-            if glob.has_magic(pattern)
-            else (declared,)
-        )
-        found = [path for path in paths if operations.is_file(path)]
-        if result.run_record is not None:
-            # Wildcards must not discover additional outputs of a newer run.
-            found = [path for path in found if result_file_version(result, path) is not None]
-        if not found and not declaration.optional:
-            missing_required.add(pattern)
-
-        hint = declaration.type
-        file_type = hint.lower() if hint and hint.lower() in known_formats else None
-        for path in found:
-            if path in registered:
-                if file_type and not result.files[registered[path]].file_type:
-                    result.files.set_file_type(registered[path], file_type)
-                continue
-            if task in special_spc_tasks and path.suffix.lower() == ".spc":
-                continue
-
-            key = result_key(path)
-            if key in result.files:
-                # Different directories can contain files with the same name.
-                # Keep the filename recognizable without shadowing an entry.
-                key = os.path.relpath(path, directory)
-                candidate = key
-                index = 2
-                while candidate in result.files:
-                    key = f"{candidate} ({index})"
-                    index += 1
-
-            result.files.add_file(key, str(path), file_type)
-            registered[path] = key
-            registered_now.append(key)
-
-    if warn_missing and missing_required:
-        warnings.warn(
-            f"{task} result is missing required output file(s): "
-            + ", ".join(sorted(missing_required)),
-            RuntimeWarning,
-            stacklevel=2,
-        )
-    return tuple(registered_now)
-
-
-def capture_result_file_manifest(
-    result: TaskResult,
-    *,
-    output_path: str | os.PathLike | None = None,
-    potential_path: str | os.PathLike | None = None,
-    result_files: Mapping[str, FileVersion] | None = None,
-    output_version: FileVersion | None = None,
-    file_operations: FileOperations | None = None,
-) -> FileManifest:
-    """Snapshot files declared by the task and observed by the parser.
-
-    InputParameters supplies resolved native input, output and cache files.
-    The parsed FILES section provides actual filenames and their roles.
-    Output wildcards are frozen to matching regular files at import time.
-    Missing literal paths remain declarations; unmatched patterns do not
-    become fictitious file paths.
-
-    This does not mutate result.files: a declaration does not prove that a
-    file was produced by this particular calculation.
-    """
-    from kkrunner.files import CacheEntry
-
-    operations = file_operations if file_operations is not None else FileOperations()
-    directory = Path(result.directory).expanduser().absolute()
-    source = output_path if output_path is not None else result.output_file
-    if source is None:
-        raise ValueError("Cannot create a result file manifest without an OUT file")
 
     def absolute(value):
-        path = Path(os.fspath(value)).expanduser()
-        return path.absolute() if path.is_absolute() else (directory / path).absolute()
+        return os.path.abspath(directory / Path(os.fspath(value)).expanduser())
 
-    output = absolute(source)
-    # Each path has one semantic role; observed roles take precedence.
-    entries: dict[Path, tuple[str, bool, str | None]] = {}
+    output = os.fspath(result.output_file) if result.output_file is not None else None
+    from ..input_parameters.task_file import as_file_spec
 
-    def add(value, role, *, optional=False, pattern=None, observed=False):
-        if value is None or not os.fspath(value):
+    # Resolve declaration paths once, before comparing native file references.
+    # KKRunner still owns duplicate and role validation.
+    def file_spec(declaration):
+        spec = as_file_spec(declaration)
+        path = absolute(spec.pathname)
+        return spec if path == spec.pathname else replace(spec, pathname=path)
+
+    specs = {role: list(map(file_spec, declarations.get(role, ())))
+             for role in ("input", "output", "cache")}
+
+    def covers(path, spec):
+        return FileReference(spec.pathname, pattern=spec.kind == "pattern",
+                             directory=spec.kind == "directory").matches(path)
+
+    def add_reference(path, role, *, explicit=False, kind="file", optional=False):
+        if path == output and not explicit:
             return
-        path = absolute(value)
-        if path == output:
-            return
-        if path not in entries or observed:
-            previous = entries.get(path)
-            entries[path] = (
-                role,
-                previous[1] if previous is not None else optional,
-                previous[2] if previous is not None else pattern,
-            )
-
-    parameters, declarations = task_file_declarations(result)
-    for kind, declaration in declarations:
-        path = absolute(declaration)
-        optional = declaration.optional
-        if glob.has_magic(str(path)):
-            for match in operations.glob(str(path), recursive=False):
-                if operations.is_file(match):
-                    add(match, kind, optional=optional, pattern=str(path))
-        else:
-            add(path, kind, optional=optional)
+        declared = specs[role] if explicit else (spec for group in specs.values() for spec in group)
+        if not any(covers(path, spec) for spec in declared):
+            specs[role].append(FileSpec(path, kind=kind, optional=optional))
 
     if parameters is not None:
-        # The primary starting potential is a CONTROL value, not necessarily
-        # an auxiliary TaskFile declaration or an item in the OUT FILES table.
-        potential = parameters.CONTROL.POTFIL()
-        if potential:
-            add(potential, "input")
+        if potential := parameters.CONTROL.POTFIL():
+            add_reference(absolute(potential), "input", explicit=True)
+    else:
+        task = _result_task(result)
+        if task is not None and task.infer_output_files is not None:
+            for filename in task.infer_output_files(result):
+                add_reference(absolute(filename), "output", optional=True)
 
+    primary = None if result.input_file is None else os.fspath(result.input_file)
     for name, option in result.files.items().items():
-        role = str(name).casefold()
-        if role == "output":
+        name = str(name).casefold()
+        path = option.path()
+        if name == "output":
             continue
-        location = option.path()
-        if role in {"input", "potential", "start_potential"}:
-            kind = "input"
-        elif role == "sfn":
-            if result.sfn_generated is True:
-                kind = "output"
-            elif result.sfn_generated is False:
-                kind = "input"
-            else:
-                kind = entries.get(absolute(location), ("input", False, None))[0]
-        elif role in {"taudir", "tau_dir"}:
-            kind = "cache"
-        else:
-            # A path which is a declared input/cache stays there even if
-            # SPR-KKR also lists it in the OUT FILES section.
-            kind = entries.get(absolute(location), ("output", False, None))[0]
-        add(location, kind, observed=True)
+        if name == "input":
+            if primary is None:
+                primary = path
+            if path == primary:
+                continue  # The named primary is already a declaration.
+        if name in {"input", "potential", "start_potential", "cluster_potential"}:
+            add_reference(path, "input", explicit=True)
+        elif name == "sfn" and result.sfn_generated is not None:
+            # Native evidence refines the task's provisional SFN cache role.
+            # Do not silently override other explicit task declarations.
+            cache = [spec for spec in specs["cache"]
+                     if spec.kind == "file" and spec.pathname == path]
+            if len(cache) == 1:
+                specs["cache"].remove(cache[0])
+            add_reference(path, "output" if result.sfn_generated else "input", explicit=True)
+        elif name in {"taudir", "tau_dir"}:
+            # TAUDIR may be a required input rather than a reusable cache.
+            add_reference(path, "cache", kind="directory")
+        elif path != primary:
+            add_reference(path, "input" if name == "sfn" else "output")
 
-    add(result.input_file, "input", observed=True)
-    if potential_path is not None:
-        potential = absolute(potential_path)
-        if potential not in entries:
-            add(
-                potential,
-                "output" if str(result.task_name).casefold() == "scf" else "input",
-            )
-
-    known = {absolute(v.path): v for v in (result_files or {}).values()}
-    for path in known:
-        if path != output and path not in entries:
-            add(path, "output")
-
-    def selected(kind):
-        return tuple(sorted(path for path, item in entries.items() if item[0] == kind))
-
-    def entry(path):
-        kind, optional, pattern = entries[path]
-        status = None
-        message = None
-        if kind in {"output", "cache"}:
-            if operations.is_file(path):
-                status = "available"
-            elif kind == "cache" or optional:
-                status = "skipped"
-            else:
-                status = "failed"
-                message = f"Required result file is missing: {path}"
-        return FileEntry(
-            local_path=str(path), optional=optional, source_pattern=pattern,
-            availability_state=status, availability_message=message,
-        )
-
-    def versions(paths, *, digest):
-        return tuple(
-            known.get(path) or FileVersion.capture(path, digest=digest)
-            for path in paths if operations.is_file(path)
-        )
-
-    inputs, outputs, caches = (selected(kind) for kind in ("input", "output", "cache"))
-    return FileManifest(
-        inputs=tuple(entry(path) for path in inputs),
-        outputs=tuple(entry(path) for path in outputs),
-        caches=tuple(CacheEntry(entry(path)) for path in caches),
-        stdout=FileEntry(
-            local_path=str(output),
-            availability_state="available" if operations.is_file(output) else "failed",
-            availability_message=(
-                None if operations.is_file(output) else f"Result OUT file is missing: {output}"
-            ),
-        ),
-        input_versions=versions(inputs, digest=False),
-        output_versions=(
-            output_version or known.get(output) or FileVersion.capture(output, require_digest=True),
-            *versions(outputs, digest=True),
-        ),
-        captured_at=datetime.now(timezone.utc).isoformat(),
+    return FileManifest.from_declarations(
+        directory=directory, input_file=primary, output_file=output,
+        input_files=specs["input"], output_files=specs["output"], cache_files=specs["cache"],
     )
 
 
-__all__ = ["capture_result_file_versions", "capture_result_file_manifest", "result_file_version"]
+__all__ = ["manifest_file_version", "result_file_version"]

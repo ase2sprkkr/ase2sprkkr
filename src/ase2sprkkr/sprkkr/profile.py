@@ -15,12 +15,11 @@ from typing import Any
 from ..configuration import config, ExecutionProfile
 from kkrunner import ExecutionSpec
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client import EndpointClient
-from kkrunner.client.pool import default_client_pool
-from kkrunner.client.staging import StagingSpec
-from kkrunner.transports import LocalTransport, SshTransport
+from kkrunner.files import FileMapping
+from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.execution import MpiSpec
 from ..profiles import ASEProfile, LegacyProfile, ase_command_profile_values
+from ..input_parameters.task_file import as_file_spec
 
 
 @dataclass(frozen=True)
@@ -35,6 +34,7 @@ class LaunchParameters:
     input_sync: str = "changed"
     output_sync: str = "changed"
     mpi_warning: bool = True
+    shared_filesystem: bool = False
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,7 @@ class SPRKKRProfile:
     """Describe how and where SPR-KKR executables are invoked.
 
     The public/runtime profile stays flat for configuration ergonomics. Code
-    that creates execution objects splits it into :attr:`transport`, :attr:`backend_config`, and
+    that creates execution objects splits it into :attr:`target`, :attr:`backend_config`, and
     per-run staging and MPI options internally.
     """
 
@@ -64,13 +64,14 @@ class SPRKKRProfile:
     mpi_warning: bool = True
     ssh_zstd: bool = False
     filesystem_id: str | None = None
+    shared_filesystem: bool = False
     # Provenance of the selected named configuration; not part of backend identity.
     name: str | None = None
     # Per-run option, deliberately not part of the pooled endpoint identity.
     detached: bool = False
 
     @property
-    def transport(self):
+    def target(self):
         """Client connection, independent of the selected execution backend."""
         if self.executor == "ssh" or (self.executor == "psij" and self.host):
             if not self.host:
@@ -82,14 +83,14 @@ class SPRKKRProfile:
                     "remote_command is no longer supported by KKRunner; "
                     "configure remote_python with the remote Python interpreter instead"
                 )
-            return SshTransport(
+            return SshTarget(
                 host=self.host,
                 options=self.ssh_options,
-                zstd=self.ssh_zstd,
+                compression="zstd" if self.ssh_zstd else "auto",
                 python_command=python_command,
             )
         if self.executor in ("local", "psij"):
-            return LocalTransport()
+            return LocalTarget()
         raise ValueError(f"Unknown execution location {self.executor!r}")
 
     @property
@@ -118,6 +119,7 @@ class SPRKKRProfile:
             input_sync=self.input_sync,
             output_sync=self.output_sync,
             mpi_warning=self.mpi_warning,
+            shared_filesystem=self.shared_filesystem,
         )
 
     def with_overrides(self, **overrides):
@@ -158,21 +160,27 @@ class SPRKKRProfile:
         mpi = MpiSpec.from_value(self.mpi) if mpi_supported else MpiSpec()
         if mpi_supported:
             mpi = replace(mpi, warning=self.mpi_warning)
-        staging = StagingSpec(
+        mapping = FileMapping(
             local_root=self.local_root,
             remote_root=self.remote_root,
-            input_sync=self.input_sync,
-            output_sync=self.output_sync,
             filesystem_id=self.filesystem_id,
+            shared_filesystem=self.shared_filesystem,
         )
         argv = [executable]
         mpi_argv = None
+        input_file = as_file_spec(input_file)
         stdin = input_file
 
         if mpi.requested:
-            input_name = input_file.name
-            if len(input_name) > 80:
-                input_name = os.path.relpath(input_name, directory)
+            input_name = os.fspath(input_file) if isinstance(input_file, (str, os.PathLike)) else input_file.name
+            # Keep paths inside the calculation directory target-independent;
+            # remote staging preserves their relative names. Never discard an
+            # input subdirectory merely because the caller passed a Path.
+            if os.path.isabs(input_name):
+                relative = os.path.relpath(input_name, directory)
+                if (relative != os.pardir and not relative.startswith(os.pardir + os.sep)
+                        or len(input_name) > 80):
+                    input_name = relative
             mpi_argv = [executable + "MPI", input_name]
             if gdb:
                 # Let the executor prepend whichever MPI launcher it uses.
@@ -183,22 +191,25 @@ class SPRKKRProfile:
             # This is also the serial command used by ``mpi='auto'`` when MPI
             # autodetection falls back to non-MPI execution.
             stdin = None
-            print(f"run <{input_file.name}")
+            input_name = os.fspath(input_file) if isinstance(input_file, (str, os.PathLike)) else input_file.name
+            print(f"run <{input_name}")
             argv = ["gdb", executable]
 
-        return ExecutionSpec(
+        return ExecutionSpec.from_declarations(
             argv=tuple(argv),
             input_file=input_file,
             output_file=output_file,
             error_file=error_file,
             directory=directory,
             stdin=stdin,
-            input_files=tuple(input_files),
-            output_files=tuple(output_files),
-            cache_files=tuple(cache_files),
+            input_files=tuple(map(as_file_spec, input_files)),
+            output_files=tuple(map(as_file_spec, output_files)),
+            cache_files=tuple(map(as_file_spec, cache_files)),
             mpi_argv=None if mpi_argv is None else tuple(mpi_argv),
             mpi=mpi,
-            staging=staging,
+            mapping=mapping,
+            input_sync=self.input_sync,
+            output_sync=self.output_sync,
             mpi_uses_stdin=False if mpi_argv is not None else True,
         )
 
@@ -326,25 +337,10 @@ def _configured_profile(profile, configuration):
         psij_backend=profile.psij_backend(),
         psij_url=profile.psij_url(),
         filesystem_id=profile.filesystem_id(),
+        shared_filesystem=bool(profile.shared_filesystem()),
         mpi_warning=mpi_warning,
         detached=bool(profile.detached()),
     )
-
-
-def create_client_from_profile(profile: SPRKKRProfile):
-    """Create a client combining independent transport and backend configuration."""
-    return EndpointClient.from_config(profile.transport, profile.backend_config)
-
-
-def client_from_profile(profile: SPRKKRProfile):
-    """Reuse a client based on its backend and connection, not staging or MPI."""
-    return default_client_pool().for_config(profile.transport, profile.backend_config)
-
-
-# Retain the calculator's existing executor= argument and import paths while
-# treating its value as a KKRunner EndpointClient from now on.
-create_executor_from_profile = create_client_from_profile
-executor_from_profile = client_from_profile
 
 
 def resolve_sprkkr_profile(profile=None, *, configuration=None):

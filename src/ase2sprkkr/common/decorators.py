@@ -5,9 +5,18 @@ import itertools
 import inspect
 import heapq
 import warnings
-from kkrunner.support.decorators import class_property
 from . import backward_compatibility  # NOQA
 from functools import cache  # NOQA
+
+
+class class_property:
+    """A non-cached property resolved against the accessing class."""
+
+    def __init__(self, method):
+        self.fget = method
+
+    def __get__(self, instance, cls=None):
+        return self.fget(cls)
 
 
 class cached_class_property:

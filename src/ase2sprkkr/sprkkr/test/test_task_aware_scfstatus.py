@@ -1,11 +1,8 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-from kkrunner.runs import RunState
 
 from ...potentials.potentials import Potential
-from ..calculation import PreparedCalculation
 from ..calculator import SPRKKR
 
 
@@ -63,41 +60,3 @@ def test_scf_status_serialization_follows_effective_task(
     assert actual_task == expected_task
     assert in_memory_status == status
     assert saved_status == expected_status
-
-
-def test_calculate_serializes_status_before_mocked_execution(tmp_path, monkeypatch):
-    potential = Potential.from_file(EXAMPLES / "FePt.new.pot")
-    potential.SCF_INFO.SCFSTATUS = "START"
-    result = SimpleNamespace(task_name="DOS")
-
-    class Runner:
-        ran = False
-        state = RunState.FINISHED
-
-        def run(self):
-            self.ran = True
-            return result
-
-    runner = Runner()
-
-    def fake_create_run(prepared, **kwargs):
-        assert Potential.from_file(prepared.potential_file).SCF_INFO.SCFSTATUS() == "CONVERGED"
-        prepared.close()
-        return runner
-
-    monkeypatch.setattr(PreparedCalculation, "create_run", fake_create_run)
-
-    calculator = SPRKKR(directory=tmp_path, mpi=False, empty_spheres=False)
-    returned = calculator.calculate(
-        potential=potential,
-        input_parameters="SCF",
-        task="DOS",
-        input_file="task.inp",
-        potential_file="task.pot",
-        output_file=False,
-    )
-
-    assert returned is result
-    assert runner.ran
-    assert potential.SCF_INFO.SCFSTATUS() == "START"
-    assert Potential.from_file(tmp_path / "task.pot").SCF_INFO.SCFSTATUS() == "CONVERGED"

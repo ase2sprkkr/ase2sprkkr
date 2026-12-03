@@ -71,7 +71,8 @@ output or input. For example:
 ``NOT_THIS_RESULT`` indicates that the file is attributed elsewhere
 (e.g. a newer SCF using the same filename); ``VERIFIED`` requires a
 matching historical content digest from the run manifest. Only the
-result-file option holds these values; there is no parallel provenance
+import observation is held by the result-file option; recorded identities are
+resolved from the manifest, not copied into options. There is no parallel provenance
 registry on ``TaskResult``.
 
 The version observed at import protects against later rewrites, but

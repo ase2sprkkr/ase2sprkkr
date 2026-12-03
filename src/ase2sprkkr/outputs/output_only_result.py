@@ -18,17 +18,18 @@ class OutputOnlyResult(TaskResult):
 
     def __init__(self, record: Any, parse_error: Exception) -> None:
         files = record.files
-        if files is None or files.output_file is None:
+        stdout = files.outputs.stdout
+        if stdout is None or stdout.local_path is None:
             raise FileNotFoundError("The run has no recorded output file")
         metadata = record.metadata.get("ase2sprkkr", {})
         super().__init__(
             None,
             None,
             record.execution.directory.local,
-            output_file=files.output_file,
+            output_file=stdout.local_path,
             task_name=metadata.get("task") or "unknown",
         )
-        self.run_record = record
+        self._bind_run_record(record)
         self.return_code = record.return_code
         self.parse_error = f"{type(parse_error).__name__}: {parse_error}"
 

@@ -12,11 +12,18 @@ class DefaultResult(TaskResult):
 class DefaultOutputParser(SprKkrOutputParser):
     async def read_output(self, stdout, result):
         await self.read_commons(stdout, result)
-        # just consume the whole rest of output
+        return await self.read_output_lines(stdout, result)
 
+    @staticmethod
+    async def read_output_lines(stdout, result, on_line=None):
+        """Collect body lines and optionally report task-specific observations."""
         result.output_lines = []
-        async for line in stdout:
-            result.output_lines.append(line.decode("utf8").rstrip())
+        errors = "strict" if on_line is None else "replace"
+        async for raw_line in stdout:
+            line = raw_line.decode("utf-8", errors=errors).rstrip()
+            result.output_lines.append(line)
+            if on_line is not None:
+                on_line(line)
         return result
 
 

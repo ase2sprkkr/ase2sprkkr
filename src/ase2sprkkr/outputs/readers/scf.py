@@ -16,7 +16,7 @@ from ..output_definitions import (
 from ...common.grammar_types import Table, integer, string, Real, RealWithUnits, String, Sequence, Array
 from ..task_result import TaskResult
 from ..result_options import DataOutputOption, create_output_section, generated_output
-from ...common.process_output_reader import readline, readline_until
+from ...common.process_output_reader import LineProgressParser, ObservedLineStream, readline, readline_until
 from ..sprkkr_output_reader import SprKkrOutputParser
 from ...common.decorators import cached_property
 from ...sprkkr.calculator import SPRKKR
@@ -72,7 +72,7 @@ class ScfResult(TaskResult):
         self.iterations = scf_section.create_object()
         self.scf_tolerance = None
 
-    def _with_output_scf_status(self, potential):
+    def _interpret_potential(self, potential):
         """Project the final SCF convergence onto this result's embedded state.
 
         Native CLUPOT can retain SCFSTATUS=ITERATING after its OUT converges.
@@ -103,10 +103,6 @@ class ScfResult(TaskResult):
         selected.potential.SCF_INFO.SCFSTATUS = "CONVERGED"
         selected.info["sprkkr_embedding_scf_status"] = "CONVERGED"
         return selected.potential
-
-    def _load_result_potential(self, loader=None):
-        """Return the SCF potential with result-specific convergence applied."""
-        return self._with_output_scf_status(super()._load_result_potential(loader))
 
     @cached_property
     def calculator(self):
@@ -149,8 +145,7 @@ class ScfResult(TaskResult):
     def start_potential(self):
         """Potential used as input for the SCF calculation."""
 
-        self.require_current_file(self.start_potential_filename)
-        return self._read_potential(self.start_potential_filename)
+        return self._load_potential(self.start_potential_filename, original_input=True)
 
     @property
     def any_potential(self):
@@ -403,26 +398,6 @@ class ScfIterationInfo:
         )
 
 
-class _ScfInfoStream:
-    """Observe lines discarded by the full SCF parser's section readers."""
-
-    def __init__(self, source, on_line):
-        self.source = source
-        self.on_line = on_line
-
-    async def readline(self):
-        line = await self.source.readline()
-        if line:
-            self.on_line(line.decode("utf8", errors="replace"))
-        return line
-
-    def __fspath__(self):
-        return os.fspath(self.source)
-
-    def __getattr__(self, name):
-        return getattr(self.source, name)
-
-
 class ScfOutputParser(SprKkrOutputParser):
     """
     This class reads and parses the output of the SCF task of the SPR-KKR.
@@ -508,7 +483,7 @@ class ScfOutputParser(SprKkrOutputParser):
 
     async def read_output(self, stdout, result):
         result.scf_tolerance = None
-        stdout = _ScfInfoStream(stdout, lambda line: self._note_tolerance(line, result))
+        stdout = ObservedLineStream(stdout, lambda line: self._note_tolerance(line, result))
         await self.read_commons(stdout, result)
         # For embedded calculations the converged file belongs to
         # POTFIL_CLU, not the host POTFIL reported in the FILES header.
@@ -613,7 +588,7 @@ class ScfOutputParser(SprKkrOutputParser):
             raise EOFError("The output ends unexpectedly") from exc
 
 
-class ScfProgressParser(ScfOutputParser):
+class ScfProgressParser(LineProgressParser, ScfOutputParser):
     """Incrementally read *completed* iterations from a growing SCF output.
 
     This lightweight descendant uses the complete parser's numerical extraction
@@ -627,21 +602,8 @@ class ScfProgressParser(ScfOutputParser):
         self.last_iteration = None
         self._started = False
         self._pending = None
-        self._line_buffer = ""
 
-    def feed(self, text):
-        self._line_buffer += text
-        *lines, self._line_buffer = self._line_buffer.split("\n")
-        for line in lines:
-            self._consume(line)
-
-    def finish(self):
-        """Consume an unterminated final line when the source reaches EOF."""
-        if self._line_buffer:
-            self._consume(self._line_buffer)
-            self._line_buffer = ""
-
-    def _consume(self, line):
+    def observe_line(self, line):
         if self._note_tolerance(line):
             return
         if not self._started and "SPRKKR-run for:" in line:

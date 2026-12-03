@@ -255,15 +255,13 @@ class PresetStore:
             expected = task_definition
 
         if owner is not None:
-            if scope is None:
-                valid_scopes = self._valid_owner_scopes(owner)
-                if not valid_scopes:
-                    raise ValueError(f"Unknown preset owner {owner!r}")
-            else:
-                valid_scopes = (scope,)
-                if scope not in self._valid_owner_scopes(owner):
-                    raise ValueError(f"Unknown {scope} {owner!r}")
-            candidates = [(kind, owner, bare) for kind in valid_scopes]
+            # Storage-only lookup (show/delete) must also find presets of
+            # removed definitions. Validate scientific owners only for loading.
+            valid_scopes = _SCOPES if expected is None else self._valid_owner_scopes(owner)
+            candidates = [
+                (kind, owner, bare) for kind in valid_scopes
+                if scope is None or kind == scope
+            ]
         elif expected is not None:
             candidates = [("input_parameters", expected, bare)]
             candidates.extend(
@@ -287,8 +285,8 @@ class PresetStore:
                 )
             ]
         paths = [
-            self._path(*entry) for entry in set(candidates)
-            if self._path(*entry).is_file() and not self._path(*entry).is_symlink()
+            path for path in (self._path(*entry) for entry in set(candidates))
+            if path.is_file() and not path.is_symlink()
         ]
         if not paths:
             raise FileNotFoundError(f"Preset {name!r} does not exist or is incompatible")
@@ -417,11 +415,11 @@ class PresetStore:
                 )
 
         values = _yaml_value(parameters.as_dict(only_changed="explicit") or {})
-        neutral = self._neutral_for_tasks(definition, values)
         if scope is None:
-            scope = "input_parameters" if neutral or is_derived else "task"
+            scope = ("input_parameters" if is_derived or self._neutral_for_tasks(definition, values)
+                     else "task")
             owner = definition if scope == "input_parameters" else self._part(parameters.task_name)
-        elif scope == "input_parameters" and not neutral:
+        elif scope == "input_parameters" and not self._neutral_for_tasks(definition, values):
             raise ValueError(
                 f"These settings select a specific task within {definition.upper()}; "
                 "save under task:<task> instead"

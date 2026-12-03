@@ -11,6 +11,7 @@ from typing import Dict
 from ..task_result import KkrOutputReader
 from .arpes import ArpesResult
 from .default import DefaultOutputParser
+from ...common.process_output_reader import ObservedLineStream
 from ...common.decorators import cached_property
 
 
@@ -43,6 +44,14 @@ class SpecResult(ArpesResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._file_content = None
+        self._body_offset = 0
+
+    @property
+    def output_lines(self):
+        """Body lines, derived only when requested from the exact snapshot."""
+        return [line.rstrip() for line in io.StringIO(
+            (self._file_content or "")[self._body_offset:]
+        )]
 
     @property
     def lattice_constants(self) -> Dict[str, float]:
@@ -58,16 +67,14 @@ class SpecResult(ArpesResult):
     def spleed_intensity(self):
         """Current two-column SPLEED diagram from the main text output, if any.
 
-        Do not cache: callers may inspect a result while SPEC.out is growing.
+        Parsed streams are immutable; direct disk reads may still be growing.
         """
         if self.task_name != "spleed":
             return None
         # A parsed SPEC stream is authoritative even when its output file is
         # unavailable or has different contents.
         if self._file_content is not None:
-            return SpecOutputParser.parse_spleed_intensity(
-                self._file_content.splitlines()
-            )
+            return self._captured_spleed_intensity
         if self.output_file is None:
             return None
         filename = self.path_to("output")
@@ -77,16 +84,9 @@ class SpecResult(ArpesResult):
         with open(filename, encoding="utf-8", errors="replace") as stream:
             return SpecOutputParser.parse_spleed_intensity(stream)
 
-    @property
-    def spc_filenames(self):
-        """SPLEED's header-only SPC is not a separate spectrum."""
-        if self.task_name == "spleed":
-            parameters = self.input_parameters
-            if parameters is not None and str(parameters.SPEC_EL.TYP()) == "0":
-                return ()
-            if self.spleed_intensity is not None:
-                return ()
-        return super().spc_filenames
+    @cached_property
+    def _captured_spleed_intensity(self):
+        return SpecOutputParser.parse_spleed_intensity(io.StringIO(self._file_content))
 
     @property
     def spectral_data(self) -> np.ndarray:
@@ -176,65 +176,28 @@ class SpecResult(ArpesResult):
             return stream.read()
 
 
-class _CapturedSpecStream:
-    """Tee readline-based common-header parsing and the remaining async lines."""
-
-    def __init__(self, source, on_line=None):
-        self.source = source
-        self.on_line = on_line
-        # Accumulate decoded text directly rather than holding a second list
-        # of raw byte lines alongside DefaultOutputParser.output_lines.
-        self._text = io.StringIO()
-
-    async def readline(self):
-        line = await self.source.readline()
-        if line:
-            decoded = line.decode("utf-8", errors="replace")
-            self._text.write(decoded)
-            if self.on_line is not None:
-                self.on_line(decoded)
-        return line
-
-    def captured_text(self):
-        return self._text.getvalue()
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        line = await self.readline()
-        if not line:
-            raise StopAsyncIteration
-        return line
-
-    def __fspath__(self):
-        return os.fspath(self.source)
-
-    def __getattr__(self, name):
-        return getattr(self.source, name)
-
-
 class SpecOutputParser(DefaultOutputParser):
     """Reader for the main text output produced by KKRSPEC."""
 
-    def observe_line(self, line):
-        """Hook for task-specific INFO parsing, including the common header."""
+    async def read_output(self, stdout, result, *, on_line=None):
+        with io.StringIO() as capture:
+            def observe(line):
+                capture.write(line)
+                if on_line is not None:
+                    on_line(line)
 
-    async def read_output(self, stdout, result):
-        # read_commons consumes the FILES header before DefaultOutputParser
-        # collects output_lines. Capture both parts from the same stream.
-        captured = _CapturedSpecStream(stdout, self.observe_line)
-        parsed = await super().read_output(captured, result)
-        result._file_content = captured.captured_text()
-        return parsed
+            await self.read_commons(ObservedLineStream(stdout, observe), result)
+            result._body_offset = capture.tell()
+            async for line in stdout:
+                observe(line.decode("utf-8"))
+            result._file_content = capture.getvalue()
+        return result
 
     _DIAGRAM = re.compile(
         r"^\s*(?:i\s*\(e\)\s*-?diagram|rotation diagram|"
         r"scattering-angle diagram,?)\s*$",
         re.IGNORECASE,
     )
-    _D_NUMBER = re.compile(r"\s*[+-]?\d\.\d{5}[dD][+-]\d{2}\s*\Z")
-
     _NATIVE_SPLOUT_NUMBER = re.compile(
         r"\s*[+-]?\d\.\d{5}[dDeE][+-]\d{2}\s*\Z"
     )
@@ -277,23 +240,13 @@ class SpecOutputParser(DefaultOutputParser):
         stdout (spec_rslab.f sets NOUT1 = IFILSPECOU3). Accept strict
         formatted numerical rows with or without the header.
         """
-        in_diagram = False
+        diagram = SpleedDiagram()
         rows = []
         for line in lines:
-            if cls._DIAGRAM.fullmatch(line.strip()):
-                if rows:
-                    break
-                in_diagram = True
-                continue
-            row = cls.parse_spleed_diagram_row(line)
-            if row is not None:
-                in_diagram = True
+            if (row := diagram.observe(line)) is not None:
                 rows.append(row)
-                continue
-            if in_diagram and line.strip():
-                in_diagram = False
-                if rows:
-                    break
+            if diagram.complete:
+                break
         return SpleedIntensity(rows) if rows else None
 
     @staticmethod
@@ -318,6 +271,33 @@ class SpecOutputParser(DefaultOutputParser):
                     break
                 rows.append(values)
         return np.asarray(rows) if rows else np.array([])
+
+class SpleedDiagram:
+    """Select the first native diagram, independently of storage and INFO events."""
+
+    def __init__(self):
+        self.name = None
+        self.points = 0
+        self.complete = False
+
+    def observe(self, line):
+        if self.complete:
+            return None
+        text = line.strip()
+        if SpecOutputParser._DIAGRAM.fullmatch(text):
+            if self.points:
+                self.complete = True
+            else:
+                self.name = text
+            return None
+        row = SpecOutputParser.parse_spleed_diagram_row(line)
+        if row is not None:
+            self.name = self.name or "spectral output"
+            self.points += 1
+        elif self.points and text:
+            self.complete = True
+        return row
+
 
 class SpecOutputReader(KkrOutputReader):
     """Process class for spectral function calculations."""
