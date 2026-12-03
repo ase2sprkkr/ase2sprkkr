@@ -101,6 +101,9 @@ def _storage_configuration(values):
             profile["mpi"] = _shell_string(profile["mpi"])
         if "ssh_options" in profile:
             profile["ssh_options"] = _shell_string(profile["ssh_options"])
+        for name in ("remote_python", "remote_command"):
+            if isinstance(profile.get(name), np.ndarray):
+                profile[name] = profile[name].tolist()
     return values
 
 

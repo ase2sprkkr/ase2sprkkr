@@ -5,20 +5,18 @@ import ase2sprkkr.configuration_yaml as configuration_yaml
 from ase2sprkkr.configuration import definition
 
 
-def fresh_config():
-    return definition.create_object()
+@pytest.fixture
+def preferences(tmp_path, monkeypatch):
+    yaml_path, legacy_path = tmp_path / "config.yaml", tmp_path / "__init__.py"
+    monkeypatch.setattr(configuration, "config", definition.create_object())
+    monkeypatch.setattr(configuration, "user_preferences_file", lambda: str(yaml_path))
+    monkeypatch.setattr(configuration, "legacy_user_preferences_file", lambda: str(legacy_path))
+    return yaml_path, legacy_path
 
 
 @pytest.mark.parametrize("source", ("yaml", "legacy-python"))
-def test_user_preferences_propagate_loader_errors(tmp_path, monkeypatch, source):
-    yaml_path = tmp_path / "config.yaml"
-    legacy_path = tmp_path / "__init__.py"
-
-    monkeypatch.setattr(configuration, "config", fresh_config())
-    monkeypatch.setattr(configuration, "user_preferences_file", lambda: str(yaml_path))
-    monkeypatch.setattr(
-        configuration, "legacy_user_preferences_file", lambda: str(legacy_path),
-    )
+def test_user_preferences_propagate_loader_errors(preferences, monkeypatch, source):
+    yaml_path, legacy_path = preferences
 
     if source == "yaml":
         yaml_path.write_text("profiles: {}\n", encoding="utf8")
@@ -40,22 +38,19 @@ def test_user_preferences_propagate_loader_errors(tmp_path, monkeypatch, source)
     "profiles: [\n", "- not a mapping\n",
 ))
 def test_unparseable_user_yaml_warns_but_preserves_file(
-    tmp_path, monkeypatch, bad_yaml,
+    preferences, bad_yaml,
 ):
     from ase2sprkkr.configuration_yaml import (
         YamlConfigurationWarning, InvalidYamlDocumentError,
     )
     from ruamel.yaml.error import YAMLError
 
-    path = tmp_path / "config.yaml"
+    path, _ = preferences
     path.write_text(bad_yaml, encoding="utf8")
-    monkeypatch.setattr(configuration, "config", fresh_config())
-    monkeypatch.setattr(configuration, "user_preferences_file", lambda: str(path))
-    monkeypatch.setattr(
-        configuration, "legacy_user_preferences_file",
-        lambda: str(tmp_path / "__init__.py"),
-    )
 
+    if bad_yaml.startswith("-"):
+        with pytest.raises(ValueError, match="must contain a mapping"):
+            configuration_yaml.load_yaml_document(path)
     with pytest.warns(YamlConfigurationWarning, match="were not loaded"):
         configuration.load_user_preferences()
     assert configuration.config.default_profile() is None

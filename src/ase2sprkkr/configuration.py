@@ -25,6 +25,14 @@ class ExecutionProfile(ConfigurationSection):
 
     read_only = False
 
+    @property
+    def name(self):
+        if isinstance(self._container, ProfilesConfigurationContainer):
+            for name, profile in self._container._raw_items():
+                if profile is self:
+                    return name
+        return super().name
+
 
 class ProfilesSection(Section):
     """Definition of the dict-like named execution-profile section."""

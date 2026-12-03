@@ -108,15 +108,18 @@ def ase_config_target(*, system: bool = False) -> Path:
     """Select the highest-priority *permitted* ASE file with [sprkkr].
 
     By default, Linux /etc and Windows shared system configuration are
-    excluded. Do not write a lower-priority user file if a protected
-    higher-priority [sprkkr] section would override the edit.
+    excluded. With system=True, select only system configuration. Do not
+    write a lower-priority user file if a protected higher-priority
+    [sprkkr] section would override the edit.
     """
     paths = ase_config_candidates()
     permitted = [
         (index, path) for index, path in enumerate(paths)
-        if system or not _is_system_config_path(path)
+        if _is_system_config_path(path) == system
     ]
     if not permitted:
+        if system:
+            raise PermissionError("No system-level ASE configuration path is available.")
         raise PermissionError(
             "No user-level ASE configuration path is available. "
             "Configure a user path in ASE_CONFIG_PATH, or explicitly "

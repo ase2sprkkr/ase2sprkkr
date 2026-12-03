@@ -6,7 +6,7 @@ import pytest
 
 from ase2sprkkr.configuration import definition
 from ase2sprkkr.configuration_migration import migrate_legacy_configuration
-from ase2sprkkr.configuration_yaml import load_yaml_document
+from ase2sprkkr.configuration_yaml import load_configuration_yaml, load_yaml_document
 from ase2sprkkr.profiles import ProfilesConfigurationContainer
 
 
@@ -34,11 +34,21 @@ def test_migration_preserves_profile_identity_and_explicit_settings(
     for name, value in assignments.items():
         field = "executables.suffix" if name == "executable_suffix" else f"running.{name}"
         body += f"config.{field} = {value!r}\n"
+    via_cli = not ase and not existing and assignments.get("executable_suffix") == "_v8"
+    if via_cli:
+        body += "custom_python_hook = 42\n"
     source.write_text(body, encoding="utf8")
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", FutureWarning)
-        migrated = migrate_legacy_configuration(source, destination, definition)
+        if via_cli:
+            from ase2sprkkr_cli.commands.config import _migrate
+            _migrate(SimpleNamespace(keep_init=False, clean_init=False, delete_init=False),
+                     str(source), str(destination))
+            migrated = definition.create_object()
+            load_configuration_yaml(migrated, destination)
+        else:
+            migrated = migrate_legacy_configuration(source, destination, definition)
     assert caught == []
     assert migrated.default_profile() == default
     assert migrated.profiles.resolve_name() == ("ase" if ase else default)
@@ -57,5 +67,5 @@ def test_migration_preserves_profile_identity_and_explicit_settings(
     assert data.get("default_profile") == default
     assert "legacy" not in data["profiles"]
     assert data["profiles"][name] == {"executable_dir": directory, **expected}
-    assert source.read_text(encoding="utf8") == body
+    assert source.read_text(encoding="utf8").strip() == ("custom_python_hook = 42" if via_cli else body.strip())
     assert source.with_suffix(".py.bak").read_text(encoding="utf8") == body
