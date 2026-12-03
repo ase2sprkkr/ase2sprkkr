@@ -146,10 +146,9 @@ class PreparedCalculation:
         )
 
     @property
-    def input_declarations(self):
+    def written_inputs(self):
         # A caller-supplied prepared input may still contain buffered writes.
-        path = preparation.execution_path(self.input_file, self.directory)
-        return _input_declarations(self, (path,))
+        return (preparation.execution_path(self.input_file, self.directory),)
 
     @property
     def closed(self):
@@ -357,16 +356,10 @@ class CalculationPlan:
             preparation.validate_task_system(task, resolved_input, resolved_potential)
             task_name = task.name
             preparation.validate_restart(resolved_potential.potential, task_name, restart_scf)
-            if isinstance(resolved_potential.potential, ClusterPotential):
-                requested_spheres = (
-                    default_empty_spheres if empty_spheres is None else empty_spheres
-                )
-                if requested_spheres not in (None, False, "auto"):
-                    raise ValueError(
-                        "Empty-sphere generation is not supported for an embedded cluster"
-                    )
-            else:
-                requested_spheres = default_empty_spheres if empty_spheres is None else empty_spheres
+            requested_spheres = default_empty_spheres if empty_spheres is None else empty_spheres
+            if (isinstance(resolved_potential.potential, ClusterPotential)
+                    and requested_spheres not in (None, False, "auto")):
+                raise ValueError("Empty-sphere generation is not supported for an embedded cluster")
 
             templator = preparation.FilenameTemplator(
                 label,
@@ -459,10 +452,6 @@ class CalculationPlan:
         ) if file is not None)
 
     @property
-    def input_declarations(self):
-        return _input_declarations(self, self.written_inputs)
-
-    @property
     def input_file(self):
         return self.input_plan.path
 
@@ -481,7 +470,8 @@ class CalculationPlan:
 
     def reservation(self, *, run_manager=None):
         """Reserve standalone preparation without starting a native backend."""
-        primary, inputs = self.input_declarations
+        primary, inputs = _input_declarations(
+            self, self.input_parameters.input_files(self.directory))
         files = FileManifest.from_declarations(
             directory=self.directory, input_file=primary, input_files=inputs,
             output_file=self.output_file,
@@ -521,25 +511,23 @@ class CalculationPlan:
             raise RuntimeError("Calculation plan was already materialized or closed")
         try:
             version = self.resolved_input.source_version
-            if version is not None and not version.is_current(self.resolved_input.input_file):
-                raise ValueError(f"Input parameters changed after planning: {self.resolved_input.input_file}")
+            if version is not None and not version.is_current(self.input_plan.path):
+                raise ValueError(f"Input parameters changed after planning: {self.input_plan.path}")
             # A path-only potential may have changed since planning. Validate
             # the geometry under reservation, before opening any write target.
             preparation.validate_task_system(
                 self.input_parameters.task_definition_required(),
                 self.resolved_input, self.resolved_potential,
             )
-            if not isinstance(self.resolved_potential.potential, ClusterPotential):
-                preparation.resolve_empty_spheres(
-                    input_parameters=self.input_parameters,
-                    atoms=self.resolved_potential.atoms,
-                    empty_spheres=self.empty_spheres,
-                    default_empty_spheres=False,
+            if (not isinstance(self.resolved_potential.potential, ClusterPotential)
+                    and preparation.resolve_empty_spheres(
+                        input_parameters=self.input_parameters,
+                        atoms=self.resolved_potential.atoms,
+                        empty_spheres=self.empty_spheres,
+                    ) and self.resolved_input.write):
+                self.input_parameters.set_from_atoms(
+                    self.resolved_potential.atoms if self.resolved_potential.potential is not None else None
                 )
-                if self.resolved_input.write and self.empty_spheres:
-                    self.input_parameters.set_from_atoms(
-                        self.resolved_potential.atoms if self.resolved_potential.potential is not None else None
-                    )
             opened_input = self.files.open(self.input_plan)
             if self.cluster_plan is not None:
                 preparation.write_cluster_potentials(
@@ -600,14 +588,14 @@ class CalculationPlan:
                 self.directory_resources.close()
 
 
-def _input_declarations(calculation, written_inputs):
+def _input_declarations(calculation, input_files):
     """Attach the resolved write intent without duplicating input declarations."""
     directory = calculation.directory
-    written = set(written_inputs)
+    written = set(calculation.written_inputs)
     primary = preparation.execution_path(calculation.input_file, directory)
     primary = FileSpec(primary, write=primary in written)
     declarations = []
-    for value in (calculation.potential_file, *calculation.input_parameters.input_files(directory)):
+    for value in (calculation.potential_file, *input_files):
         if value is None:
             continue
         declaration = value if isinstance(value, TaskFile) else TaskFile(value)
@@ -629,10 +617,8 @@ def _plan_error_file(error_file, output_file, directory):
     return preparation.execution_path(error_file, directory), False
 
 
-def _run_cache_files(parameters, directory, *, clear_cache=False):
-    """Return output/cache declarations for one run without mutating task metadata."""
-    outputs = tuple(parameters.output_files(directory))
-    caches = tuple(parameters.cache_files(directory))
+def _run_cache_files(outputs, caches, *, clear_cache=False):
+    """Apply cache invalidation without mutating task metadata."""
     if not clear_cache:
         return outputs, caches
     # An invalidated cache is an optional output: the native executable may
@@ -674,7 +660,6 @@ def _create_sprkkr_run(
     workspace = None
     unstarted = None
     try:
-        input_file = preparation.execution_path(calculation.input_file, calculation.directory)
         output_file = preparation.execution_path(calculation.output_file, calculation.directory)
         if error_file is calculation.output_file and error_file is not None:
             error_file = True
@@ -707,16 +692,10 @@ def _create_sprkkr_run(
             if calculation.has_temporary_inputs:
                 raise ValueError("Recoverable runs require persistent input and potential files")
 
-        input_file, input_files = calculation.input_declarations
-        auxiliary_outputs, cache_files = _run_cache_files(
-            input_parameters, calculation.directory, clear_cache=calculation.clear_cache,
-        )
-        output_files = tuple(
-            file for file in (
-                output_file,
-                error_path if error_path != output_file else None,
-                *auxiliary_outputs,
-            ) if file is not None
+        declarations = input_parameters.file_declarations(calculation.directory, "input", "output", "cache")
+        input_file, input_files = _input_declarations(calculation, declarations["input"])
+        output_files, cache_files = _run_cache_files(
+            declarations["output"], declarations["cache"], clear_cache=calculation.clear_cache,
         )
 
         spec = profile.create_execution(

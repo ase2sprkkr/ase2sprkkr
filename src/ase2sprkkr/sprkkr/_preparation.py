@@ -291,7 +291,7 @@ def resolve_potential_and_atoms(
             potential_file = source
             potential = None
 
-    if isinstance(potential, (Potential, ClusterPotential)):
+    if isinstance(potential, Potential):
         atoms = potential.atoms
     elif atoms is not None:
         atoms = SPRKKRAtoms.promote_ase_atoms(atoms)
@@ -353,11 +353,12 @@ def resolve_input_parameters(
                 write_input = False
                 source_version = version
             value = parsed
-
-    if value is None:
+    elif value is None:
         raise ValueError("No input parameters are available for the calculation")
+    else:
+        value = value.copy(copy_values=True)
 
-    input_parameters = value.copy(copy_values=True)
+    input_parameters = value
     input_parameters.directory = directory
     if task:
         input_parameters.change_task(task)
@@ -419,12 +420,8 @@ def validate_task_system(task, resolved_input, resolved_potential):
         raise ValueError(error)
 
 
-def resolve_empty_spheres(
-    *, input_parameters, atoms, empty_spheres, default_empty_spheres
-):
-    """Apply the configured empty-sphere preparation policy."""
-    if empty_spheres is None:
-        empty_spheres = default_empty_spheres
+def resolve_empty_spheres(*, input_parameters, atoms, empty_spheres):
+    """Apply the selected policy and report whether it added sites."""
     if empty_spheres == "auto":
         empty_spheres = (
             input_parameters.task_name == "SCF"
@@ -438,7 +435,7 @@ def resolve_empty_spheres(
             empty_spheres = not any(site.is_vacuum() for site in atoms.sites)
 
     if not empty_spheres or atoms is None:
-        return
+        return False
 
     if isinstance(empty_spheres, tuple):
         if len(empty_spheres) != 2:
@@ -452,7 +449,9 @@ def resolve_empty_spheres(
     if not isinstance(empty_spheres, collections.abc.Mapping):
         empty_spheres = {}
 
+    count = len(atoms)
     add_empty_spheres(atoms, **empty_spheres)
+    return len(atoms) != count
 
 
 def symbols_for_filenames(
@@ -573,7 +572,7 @@ def validate_restart(potential, task_name, restart_scf):
         return
     if task_name != "SCF":
         raise ValueError("restart_scf=True is only valid for an SCF calculation.")
-    if not isinstance(potential, (Potential, ClusterPotential)):
+    if not isinstance(potential, Potential):
         raise ValueError(
             "restart_scf=True requires a writable Potential/ClusterPotential "
             "or atoms from which one can be generated."

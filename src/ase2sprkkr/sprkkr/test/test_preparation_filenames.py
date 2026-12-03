@@ -81,53 +81,46 @@ def test_nested_files_use_calculation_directory_for_serialized_references(
         prepared.close()
 
 
-@pytest.mark.parametrize("selection", ("absolute", "relative", "override"))
-def test_reused_input_is_not_rewritten_when_selecting_potential(tmp_path, li_bulk, selection):
-    _, input_name, potential_name, _ = _calculator(tmp_path, li_bulk).save_input(
-        input_file="source.inp", potential_file="source.pot", output_file=False
+@pytest.mark.parametrize("selection,input_name,output_name", [
+    ("absolute", "case.inp", "case.out"),
+    ("relative", "case.in", "case.out"),
+    ("reuse", "case.data", "case.data.out"),
+    ("override", "case.inp", None),
+])
+def test_reused_input_paths_and_output_name(tmp_path, li_bulk, selection, input_name, output_name, monkeypatch):
+    _, saved_input, saved_potential, _ = _calculator(tmp_path, li_bulk).save_input(
+        input_file="inputs/" + input_name,
+        potential_file="potentials/case.pot",
+        output_file=False,
+        create_subdirs=True,
     )
-    original = Path(input_name).read_bytes()
-    mtime = Path(input_name).stat().st_mtime_ns
-    expected = Path(potential_name)
+    original = Path(saved_input).read_bytes()
+    mtime = Path(saved_input).stat().st_mtime_ns
+    expected = Path(saved_potential)
     if selection == "override":
         expected = tmp_path / "replacement.pot"
         expected.write_text("existing potential, not to be rewritten\n")
-        kwargs = dict(potential=False, input_file="modified.inp",
-                      options={"POTFIL": expected.name})
+        kwargs = dict(potential=False, input_file="modified.inp", options={"POTFIL": expected.name})
     else:
-        kwargs = dict(potential=expected if selection == "absolute" else Path("subdir/../source.pot"))
-    prepared = _calculator(tmp_path).prepare(input_parameters="source.inp", **kwargs)
+        potential = {"absolute": expected, "relative": Path("subdir/../potentials/case.pot"),
+                     "reuse": False}[selection]
+        kwargs = dict(potential=potential, output_file=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(InputParameters, "copy", lambda *args, **kw: pytest.fail("freshly parsed input must not be copied"))
+        prepared = _calculator(tmp_path).prepare(input_parameters="inputs/" + input_name, **kwargs)
     try:
         assert prepared.potential_file == str(expected)
-        assert Path(input_name).read_bytes() == original
+        assert Path(saved_input).read_bytes() == original
         if selection == "override":
             assert InputParameters.from_file(prepared.input_file.name).CONTROL.POTFIL() == expected.name
             assert expected.read_text() == "existing potential, not to be rewritten\n"
         else:
-            assert prepared.input_file.name == input_name
-            assert Path(input_name).stat().st_mtime_ns == mtime
+            assert prepared.input_file.name == saved_input
+            assert Path(saved_input).stat().st_mtime_ns == mtime
+            assert expected.is_file()
+            assert Path(prepared.output_file.name) == tmp_path / output_name
     finally:
         prepared.close()
-
-
-def test_caller_owned_file_names_keep_their_process_cwd_base(
-    tmp_path, monkeypatch, li_bulk
-):
-    monkeypatch.chdir(tmp_path)
-    work = tmp_path / "work"
-    work.mkdir()
-
-    with open("external.inp", "w+") as input_file, open("external.pot", "w+") as potential_file:
-        prepared = _calculator(work, li_bulk).prepare(
-            input_file=input_file, potential_file=potential_file
-        )
-        try:
-            assert prepared.input_file is input_file
-            assert prepared.potential_file == str(tmp_path / "external.pot")
-            saved = InputParameters.from_file("external.inp")
-            assert saved.CONTROL.POTFIL() == "../external.pot"
-        finally:
-            prepared.close()
 
 
 def test_filename_templates_share_one_counter_per_preparation(tmp_path, li_bulk):
@@ -148,37 +141,6 @@ def test_filename_templates_share_one_counter_per_preparation(tmp_path, li_bulk)
             assert saved.CONTROL.DATASET() == f"input_{number}"
         finally:
             prepared.close()
-
-
-@pytest.mark.parametrize(
-    ("input_name", "output_name"),
-    [("case.inp", "case.out"), ("case.in", "case.out"), ("case.data", "case.data.out")],
-)
-def test_automatic_output_name_follows_reused_input_basename(
-    tmp_path, li_bulk, input_name, output_name
-):
-    source = _calculator(tmp_path, li_bulk)
-    _, saved_input, saved_potential, _ = source.save_input(
-        input_file="inputs/" + input_name,
-        potential_file="potentials/case.pot",
-        output_file=False,
-        create_subdirs=True,
-    )
-    original = Path(saved_input).read_bytes()
-    prepared = _calculator(tmp_path).prepare(
-        input_parameters="inputs/" + input_name,
-        potential=False,
-        output_file=True,
-    )
-    try:
-        assert prepared.input_file.name == saved_input
-        assert prepared.potential_file == saved_potential
-        assert Path(saved_potential).is_file()
-        assert Path(saved_input).read_bytes() == original
-        assert Path(prepared.output_file.name) == tmp_path / output_name
-        assert Path(prepared.potential_file) == tmp_path / "potentials/case.pot"
-    finally:
-        prepared.close()
 
 
 @pytest.mark.parametrize("task, parent, from_dataset, adsi", [

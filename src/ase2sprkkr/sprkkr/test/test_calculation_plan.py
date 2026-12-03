@@ -16,10 +16,23 @@ def _calculator(tmp_path):
 @pytest.mark.parametrize("temporary", (False, True))
 def test_plan_resolves_paths_before_materializing(tmp_path, temporary, monkeypatch):
     from ase2sprkkr.sprkkr import _preparation
+    from ase2sprkkr.input_parameters.input_parameters import InputParameters
+    from ase2sprkkr.sprkkr.sprkkr_atoms import SPRKKRAtoms
 
     calls = []
-    monkeypatch.setattr(_preparation, "add_empty_spheres",
-                        lambda atoms, **kwargs: calls.append(atoms))
+    derived = []
+    derive = InputParameters.set_from_atoms
+
+    def add(atoms, **kwargs):
+        calls.append(atoms)
+        atoms += SPRKKRAtoms("X", positions=[[0, 0, 1]], cell=atoms.cell, pbc=atoms.pbc, symmetry=False)
+
+    def track(self, atoms, *args, **kwargs):
+        derived.append(len(atoms))
+        return derive(self, atoms, *args, **kwargs)
+
+    monkeypatch.setattr(_preparation, "add_empty_spheres", add)
+    monkeypatch.setattr(InputParameters, "set_from_atoms", track)
     calculator = _calculator(tmp_path)
     if temporary:
         calculator.input_file = calculator.potential_file = calculator.output_file = True
@@ -46,6 +59,7 @@ def test_plan_resolves_paths_before_materializing(tmp_path, temporary, monkeypat
         assert not calls
         prepared = plan.prepare()
         assert calls == [plan.resolved_potential.atoms]
+        assert derived == [1, 2]
         assert prepared.input_file.name == plan.input_file
         assert prepared.potential_file == plan.potential_file
         assert prepared.temporary_potential == temporary
@@ -110,13 +124,28 @@ def test_borrowed_stream_uses_absolute_cwd_path(tmp_path, monkeypatch, materiali
     work = tmp_path / "work"
     work.mkdir()
     calculator = _calculator(work)
-    with open("outside.inp", "w+") as input_file, open("outside.out", "w+b") as output_file:
+    from ...input_parameters.input_parameters import InputParameters
+
+    with (open("outside.inp", "w+") as input_file,
+          open("outside.pot", "w+") as potential_file,
+          open("outside.out", "w+b") as output_file):
         prepare = calculator.prepare if materialize else calculator.plan
-        plan = prepare(input_file=input_file, potential_file="case.pot", output_file=output_file)
-        runner = plan.create_run(profile=calculator.profile)
+        plan = prepare(input_file=input_file, potential_file=potential_file, output_file=output_file)
+        from unittest.mock import patch
+        with patch.object(InputParameters, "file_declarations", autospec=True,
+                          side_effect=InputParameters.file_declarations) as declared:
+            runner = plan.create_run(profile=calculator.profile)
         try:
+            assert declared.call_count == 1 and declared.call_args.args[2:] == ("input", "output", "cache")
             files = runner.record.files
             assert files.input_path == str(tmp_path / "outside.inp") and files.input.write
+            assert plan.potential_file == str(tmp_path / "outside.pot")
+            assert str(tmp_path / "outside.pot") in {entry.local_path for entry in files.inputs}
+            if materialize:
+                assert plan.input_file is input_file
+                input_file.flush()
+                saved = InputParameters.from_file("outside.inp")
+                assert saved.CONTROL.POTFIL() == "../outside.pot"
             assert files.outputs.stdout.local_path == str(tmp_path / "outside.out")
             assert files.outputs.stderr.local_path == str(tmp_path / "outside.out.err")
             assert not (work / "outside.inp").exists()
@@ -207,5 +236,3 @@ def test_reused_input_changed_after_planning_is_rejected_before_writes(tmp_path,
         assert not (tmp_path / "new.out").exists()
     finally:
         plan.close()
-
-
