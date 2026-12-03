@@ -51,39 +51,6 @@ def test_processor_reconstruction_failure(tmp_path, monkeypatch, invalid_task):
         assert current.message is None and current.finished_at is not None
 
 
-@pytest.mark.parametrize("stale", [False, True])
-def test_historical_reader_uses_verified_input_inside_processing(tmp_path, monkeypatch, stale):
-    source = tmp_path / "run.inp"
-    output = tmp_path / "run.out"
-    source.write_text("original input")
-    output.write_text("native output")
-    files = FileManifest.from_declarations(directory=tmp_path, input_file=source, output_file=output)
-    manager, record = _record(tmp_path, files)
-    ready = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.READY,
-                          return_code=0, files=capture_local_manifest(files))
-    calls = []
-
-    class Reader:
-        def read_from_file(self, filename, error=None, **options):
-            assert options["file_manifest"] == ready.files
-            assert options["input_file"] == (None if stale else str(source))
-            return output.read_text()
-
-    def reader_factory(record, input_file, **kwargs):
-        assert manager.store.get(record.id).file_state == RunFileState.POSTPROCESSING
-        calls.append(input_file)
-        return Reader()
-
-    monkeypatch.setattr(project_output, "_reader_for_record", reader_factory)
-    processor = project_output._result_processor_for_record(ready)
-    assert calls == []
-    if stale:
-        source.write_text("replacement")
-    completed, result = manager.retry_postprocessing(ready, processor)
-    assert result == "native output" and completed.file_state == RunFileState.POSTPROCESSED
-    assert calls == [None if stale else str(source)]
-
-
 def test_failed_download_recovery(tmp_path, monkeypatch):
     output = tmp_path / "run.out"
     output.write_bytes(b"partial output")
@@ -131,6 +98,16 @@ def test_failed_download_recovery(tmp_path, monkeypatch):
     monkeypatch.setattr(manager, "attach", unexpected_attach)
     with pytest.raises(project_output.ProjectResultUnavailableError, match="finish_project_files"):
         attach_project_run(manager, record.id)
+    # This layer delegates transfer recovery to KKRunner. A local fixture
+    # cannot represent a real failed remote transfer without its download plan.
+    def collect(run):
+        assert run.id == failed.id and run.file_state == RunFileState.FAILED
+        captured = capture_local_manifest(FileManifest.from_declarations(
+            directory=tmp_path, output_file=output))
+        return save_snapshot(run, files=captured, file_state=RunFileState.READY,
+                             file_failure_phase=None, file_message=None, finished_at=None)
+
+    monkeypatch.setattr(manager, "collect_files", collect)
     result = project_output.finish_project_files(manager, record.id)
     saved = manager.store.get(record.id)
     assert saved.file_state == RunFileState.POSTPROCESSED
@@ -140,32 +117,39 @@ def test_failed_download_recovery(tmp_path, monkeypatch):
     assert output.read_bytes() == b"partial output"
 
 
-def _failed_processing(tmp_path):
+def _processing_record(tmp_path, ready):
     output = tmp_path / "run.out"
+    source = tmp_path / "run.inp"
     output.write_text("saved data")
-    manager, record = _record(tmp_path, FileManifest.from_declarations(directory=tmp_path, output_file=output))
+    source.write_text("original input")
+    manager, record = _record(tmp_path, FileManifest.from_declarations(directory=tmp_path, input_file=source, output_file=output))
     record = save_snapshot(
         record, state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING,
         return_code=0, files=capture_local_manifest(record.files),
         execution=record.execution.submitted("job-existing"),
     )
     failed = save_snapshot(
-        record, state=RunState.FINISHED, file_state=RunFileState.FAILED,
-        return_code=0, file_failure_phase=FailurePhase.POSTPROCESSING,
+        record, state=RunState.FINISHED, file_state=RunFileState.READY if ready else RunFileState.FAILED,
+        return_code=0, file_failure_phase=None if ready else FailurePhase.POSTPROCESSING,
     )
-    return manager, failed, output
+    return manager, failed, output, source
 
 
-@pytest.mark.parametrize("kind", ["task-result", "changed-output", "tuple"])
-def test_project_retry_publishes_result(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("kind, stale, ready", [
+    ("task-result", False, False), ("task-result", True, True),
+    ("changed-output", False, False), ("tuple", False, False),
+])
+def test_project_retry_publishes_result(tmp_path, monkeypatch, kind, stale, ready):
     from ase2sprkkr.outputs.task_result import TaskResult
 
-    manager, failed, output = _failed_processing(tmp_path)
+    manager, failed, output, source = _processing_record(tmp_path, ready)
+    if stale:
+        source.write_text("replacement")
 
     def broken_reader(*args):
         raise RuntimeError("broken reader")
 
-    if kind == "task-result":
+    if kind == "task-result" and not ready:
         with monkeypatch.context() as patch:
             patch.setattr(project_output, "_result_processor_for_record", broken_reader)
             with pytest.raises(RuntimeError, match="broken reader"):
@@ -178,6 +162,8 @@ def test_project_retry_publishes_result(tmp_path, monkeypatch, kind):
     reads = []
 
     def read(filename, **options):
+        assert options["file_manifest"] == failed.files
+        assert options["input_file"] == (None if stale else str(source))
         reads.append(str(filename))
         if kind == "changed-output":
             output.write_text("replacement output")
@@ -188,8 +174,17 @@ def test_project_retry_publishes_result(tmp_path, monkeypatch, kind):
         monkeypatch.setattr(project_output, "_result_processor_for_record",
                             lambda *_: lambda outcome: parsed)
     else:
-        monkeypatch.setattr(project_output, "_reader_for_record",
-                            lambda *args, **kwargs: SimpleNamespace(read_from_file=read))
+        readers = []
+        def reader_factory(record, input_file, **kwargs):
+            current = manager.store.get(record.id)
+            assert current.file_state == (RunFileState.POSTPROCESSING if not readers else RunFileState.POSTPROCESSED)
+            assert input_file == (None if stale else str(source))
+            readers.append(input_file)
+            return SimpleNamespace(read_from_file=read)
+        monkeypatch.setattr(project_output, "_reader_for_record", reader_factory)
+        # Reconstructing the processor must not read the input until processing owns the run.
+        project_output._result_processor_for_record(failed)
+        assert not readers
     if kind == "changed-output":
         with pytest.raises(RuntimeError, match="files changed during postprocessing"):
             project_output.retry_project_postprocessing(manager, failed.id)
@@ -208,7 +203,8 @@ def test_project_retry_publishes_result(tmp_path, monkeypatch, kind):
         assert result.files["output"].is_current()
         inspected = project_output.load_project_result(manager, failed.id)
         assert inspected.run_record == result.run_record
-        assert reads == [str(output), str(output)]
-        output.write_text("overwritten")
-        with pytest.raises(project_output.ProjectResultUnavailableError, match="overwritten"):
-            project_output.load_project_result(manager, failed.id)
+        assert reads == [str(output)] * 2 and readers == [None if stale else str(source)] * 2
+        if not stale:
+            output.write_text("overwritten")
+            with pytest.raises(project_output.ProjectResultUnavailableError, match="overwritten"):
+                project_output.load_project_result(manager, failed.id)

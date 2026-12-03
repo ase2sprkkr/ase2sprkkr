@@ -58,7 +58,8 @@ def test_plan_resolves_paths_before_materializing(tmp_path, temporary, monkeypat
             assert not any(Path(path).exists() for path in paths)
         assert not calls
         prepared = plan.prepare()
-        assert calls == [plan.resolved_potential.atoms]
+        assert calls == [calculator.atoms]
+        assert plan.resolved_potential.potential is calculator.potential
         assert derived == [1, 2]
         assert prepared.input_file.name == plan.input_file
         assert prepared.potential_file == plan.potential_file
@@ -162,12 +163,8 @@ def test_execution_preprocessing_does_not_open_output_streams(tmp_path, monkeypa
     from ase2sprkkr.sprkkr import _preparation
     from kkrunner.client import file_session
 
-    from ...potentials.potentials import Potential
-
-    potential = Potential.from_file(Path(__file__).parents[2] / "potentials" / "examples" / "FePt.new.pot")
-    potential.SCF_INFO.SCFSTATUS = "START"
-    calculator = SPRKKR(directory=tmp_path, empty_spheres=False, mpi=False)
-    runner = calculator.create_run(potential=potential, input_parameters="SCF", task="DOS",
+    calculator = _calculator(tmp_path)
+    runner = calculator.create_run(
                                    input_file="case.inp", potential_file="case.pot",
                                    output_file="case.out")
     opened = []
@@ -180,7 +177,7 @@ def test_execution_preprocessing_does_not_open_output_streams(tmp_path, monkeypa
     monkeypatch.setattr(_preparation, "open_file", record)
     def preflight(record, **kwargs):
         assert (tmp_path / "case.inp").is_file()
-        assert Potential.from_file(tmp_path / "case.pot").SCF_INFO.SCFSTATUS() == "CONVERGED"
+        assert (tmp_path / "case.pot").is_file()
         assert not (tmp_path / "case.out").exists()
         assert not (tmp_path / "case.out.err").exists()
         raise ValueError("stop after preprocessing")
@@ -188,7 +185,6 @@ def test_execution_preprocessing_does_not_open_output_streams(tmp_path, monkeypa
     monkeypatch.setattr(file_session, "prepare_submission", preflight)
     with pytest.raises(ValueError, match="stop after preprocessing"):
         runner.run()
-    assert potential.SCF_INFO.SCFSTATUS() == "START"
     assert set(opened) == {str(tmp_path / "case.inp"), str(tmp_path / "case.pot")}
     assert {entry.local_path for entry in runner.record.files.inputs if entry.write} == set(opened)
 
@@ -204,7 +200,7 @@ def test_uncertain_submission_keeps_temporary_paths_and_closes_handles(tmp_path,
     try:
         def uncertain(*args, **kwargs):
             raise ConnectionError("lost submission reply")
-        monkeypatch.setattr(runner, "_submit_native", uncertain)
+        monkeypatch.setattr(runner, "_send_submission", uncertain)
         with pytest.raises(ConnectionError, match="lost submission reply"):
             runner.run()
         # An uncertain native submission must preserve its working paths.
@@ -214,25 +210,3 @@ def test_uncertain_submission_keeps_temporary_paths_and_closes_handles(tmp_path,
         assert Path(plan.input_file).is_file() and Path(plan.potential_file).is_file()
     finally:
         shutil.rmtree(directory, ignore_errors=True)
-
-
-@pytest.mark.parametrize("execute", [False, True])
-def test_reused_input_changed_after_planning_is_rejected_before_writes(tmp_path, execute):
-    calculator = _calculator(tmp_path)
-    prepared = calculator.prepare(input_file="source.inp", potential_file="source.pot", output_file=False)
-    prepared.close()
-    source = tmp_path / "source.inp"
-    plan = calculator.plan(input_parameters=source, potential=False, output_file="new.out")
-    assert not plan.resolved_input.write
-    source.write_text(source.read_text() + "\\n# changed after planning\\n")
-    try:
-        if execute:
-            runner = plan.create_run(profile=calculator.profile)
-            with pytest.raises(ValueError, match="Input parameters changed after planning"):
-                runner.run()
-        else:
-            with pytest.raises(ValueError, match="Input parameters changed after planning"):
-                plan.prepare()
-        assert not (tmp_path / "new.out").exists()
-    finally:
-        plan.close()

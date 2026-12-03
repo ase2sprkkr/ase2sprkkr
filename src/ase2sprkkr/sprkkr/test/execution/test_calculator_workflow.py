@@ -1,6 +1,5 @@
 from pathlib import Path
 from shutil import copyfile
-from types import SimpleNamespace
 
 import pytest
 from ase import Atoms
@@ -30,31 +29,32 @@ def scf_result(tmp_path):
     package = Path(__file__).resolve().parents[3]
     output = tmp_path / "scf.out"
     copyfile(package / "outputs/examples/scf.out", output)
-    result = TaskResult.from_file(output)
-    potential = tmp_path / "FePt.pot_new"
+    potential = tmp_path / "CoPt_mag001-bas.pot_new"
     copyfile(package / "potentials/examples/FePt.pot", potential)
-    result.files.add_file("converged", potential)
+    result = TaskResult.from_file(output)
+    assert result.potential_filename == str(potential)
     assert isinstance(result, ScfResult)
     assert len(result.iterations) > 0
     return result
 
 
-@pytest.mark.parametrize("physical", ("implicit", "atoms", "potential"))
-def test_calculate_runs_and_updates_state(monkeypatch, scf_result, physical):
+def test_calculate_runs_and_updates_state(monkeypatch, scf_result):
     calculator = SPRKKR(atoms=bulk("Al"), mpi=False, empty_spheres=False)
-    expected_potential = scf_result.potential if physical == "implicit" else calculator.potential
-    runner = _Runner(scf_result)
-    callback_state = []
-    monkeypatch.setattr(calculator, "create_run", lambda **kwargs: runner)
-    kwargs = {"atoms": Atoms()} if physical == "atoms" else {"potential": False} if physical == "potential" else {}
-    returned = calculator.calculate(
-        callback=lambda out: callback_state.append((out, calculator.results["energy"], calculator._potential)),
-        **kwargs,
-    )
-    assert returned is scf_result and runner.ran
-    assert calculator.results["energy"] == scf_result.energy
-    assert calculator._potential is expected_potential
-    assert callback_state == [(scf_result, scf_result.energy, expected_potential)]
+    original = calculator.potential
+    for kwargs, expected_potential in (({"atoms": Atoms()}, original),
+                                       ({"potential": False}, original),
+                                       ({}, scf_result.potential)):
+        runner = _Runner(scf_result)
+        callback_state = []
+        monkeypatch.setattr(calculator, "create_run", lambda **kw: runner)
+        returned = calculator.calculate(
+            callback=lambda out: callback_state.append((out, calculator.results["energy"], calculator.potential)),
+            **kwargs,
+        )
+        assert returned is scf_result and runner.ran
+        assert calculator.results["energy"] == scf_result.energy
+        assert calculator.potential is expected_potential
+        assert callback_state == [(scf_result, scf_result.energy, expected_potential)]
 
 
 @pytest.mark.parametrize("task", ["SCF", "DOS"])
@@ -62,9 +62,14 @@ def test_calculate_without_completed_scf_iteration_has_no_energy(tmp_path, monke
     calculator = SPRKKR(atoms=bulk("Al"), mpi=False, empty_spheres=False)
     result_class = ScfResult if task == "SCF" else TaskResult
     result = result_class(None, None, tmp_path, task_name=task)
-    monkeypatch.setattr(calculator, "create_run", lambda **kwargs: _Runner(result))
-    assert calculator.calculate(atoms=bulk("Al")) is result
-    assert "energy" not in calculator.results
+    runner = _Runner(result)
+    monkeypatch.setattr(calculator, "create_run", lambda **kwargs: runner)
+    with pytest.raises(PropertyNotImplementedError, match="energy"):
+        calculator.get_property("energy")
+    assert runner.ran and "energy" not in calculator.results
+    if task == "DOS":
+        with pytest.raises(PropertyNotImplementedError, match="forces"):
+            calculator.get_property("forces")
 
 
 def test_calculate_reports_failed_process_without_updating_state(tmp_path):
@@ -83,16 +88,6 @@ def test_calculate_reports_failed_process_without_updating_state(tmp_path):
         calculator.calculate(callback=callbacks.append)
 
     assert calculator.results['energy'] == 1.25
-    assert calculator._potential is potential
+    assert calculator.potential is potential
     assert callbacks == []
     assert 'deliberate failure' in next(tmp_path.glob('*.err')).read_text()
-
-
-@pytest.mark.parametrize('name', ['forces', 'energy'])
-def test_missing_property_raises_ase_error(monkeypatch, name):
-    calculator = SPRKKR()
-    monkeypatch.setattr(
-        calculator, 'calculate', lambda **kwargs: SimpleNamespace(task_name='DOS'),
-    )
-    with pytest.raises(PropertyNotImplementedError, match=name):
-        calculator.get_property(name)

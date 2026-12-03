@@ -13,7 +13,7 @@ def _calculator_without_potential():
     return calculator
 
 
-def test_explicit_empty_sphere_search_errors_propagate(monkeypatch):
+def test_explicit_empty_sphere_search_errors_propagate(monkeypatch, tmp_path):
     # All failures occur before any input files are written. Reusing the
     # calculator also verifies preparation remains usable after each error.
     calculator = _calculator_without_potential()
@@ -29,21 +29,11 @@ def test_explicit_empty_sphere_search_errors_propagate(monkeypatch):
         start=1,
     ):
         with pytest.raises(RuntimeError, match="empty-sphere search failed"):
-            calculator.save_input(potential=False, empty_spheres=empty_spheres)
+            calculator.save_input(potential=False, empty_spheres=empty_spheres, directory=tmp_path)
 
         assert search.call_count == index
         assert search.call_args.kwargs == expected_options
 
 
-def test_empty_spheres_false_skips_search(monkeypatch, tmp_path):
-    calculator = _calculator_without_potential()
-    search = Mock(side_effect=AssertionError("empty-sphere search must not run"))
-    monkeypatch.setattr(preparation, "add_empty_spheres", search)
-
-    calculator.save_input(
-        potential=False,
-        empty_spheres=False,
-        directory=tmp_path,
-    )
-
-    search.assert_not_called()
+    calculator.save_input(potential=False, empty_spheres=False, directory=tmp_path)
+    assert search.call_count == index

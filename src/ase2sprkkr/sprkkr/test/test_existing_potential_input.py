@@ -53,6 +53,18 @@ def test_embedded_input_loads_and_declares_both_potentials(tmp_path, embedded_po
     assert str(tmp_path / "cluster.pot") in tuple(map(str, inputs))
     assert source.potential.atoms.embedding_host is not None
 
+    # The same valid files can be loaded for an unsupported task, but cannot
+    # be used to prepare its execution.
+    from ase2sprkkr import SPRKKR
+
+    unsupported = load_existing_potential_input(embedded_parameters("CHILANDAU"), tmp_path)
+    assert unsupported.potential.atoms.embedding_host is not None
+    with pytest.raises(ValueError, match="embedded"):
+        SPRKKR().prepare(atoms=unsupported.potential.atoms, potential=False,
+                         input_parameters=unsupported.parameters, directory=tmp_path,
+                         input_file="unsupported.inp", empty_spheres=False)
+    assert not (tmp_path / "unsupported.inp").exists()
+
     host, cluster = embedded_potential_files
     parse = EmbeddedPotential.from_file
     replacement = host.with_suffix(".replacement")
@@ -81,20 +93,3 @@ def test_cluster_mode_must_match_structure(tmp_path):
     params.CONTROL.CLUTYPE = "embedded"
     with pytest.raises(ValueError, match="embedded atoms"):
         params.set_from_atoms(Atoms("Fe", cell=[2, 2, 2], pbc=True))
-
-
-def test_existing_source_loading_is_not_task_applicability_validation(tmp_path, embedded_potential_files):
-    """Reading a valid host/CLUPOT is distinct from launching a supported task."""
-    from ase2sprkkr import SPRKKR
-
-    parameters = embedded_parameters("CHILANDAU")
-
-    source = load_existing_potential_input(parameters, tmp_path)
-    assert source.potential.atoms.embedding_host is not None
-    with pytest.raises(ValueError, match="embedded"):
-        SPRKKR().prepare(
-            atoms=source.potential.atoms, potential=False,
-            input_parameters=source.parameters, directory=tmp_path,
-            input_file="unsupported.inp", empty_spheres=False,
-        )
-    assert not (tmp_path / "unsupported.inp").exists()

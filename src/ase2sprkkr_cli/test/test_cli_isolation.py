@@ -1,13 +1,11 @@
 """Regression tests for the separate, lightweight CLI import boundary."""
 
-import argparse
 import subprocess
 import sys
 
 import pytest
 
 from ase2sprkkr_cli.main import Parser
-from ase2sprkkr_cli.commands import run as run_command
 
 
 @pytest.mark.parametrize(
@@ -20,6 +18,7 @@ from ase2sprkkr_cli.commands import run as run_command
         ["info", "--help"],
         ["symmetry", "--help"],
         ["nexus", "--help"],
+        ["remote", "--help"],
         ["--version"],
     ],
 )
@@ -40,6 +39,12 @@ if sys.argv[1:] == ["--version"]:
     import importlib.metadata
     original_version = importlib.metadata.version
     importlib.metadata.version = lambda dist: "0.0.0" if dist == "ase2sprkkr" else original_version(dist)
+if sys.argv[1:] == ["remote", "--help"]:
+    import argparse
+    from ase2sprkkr_cli.commands import remote
+    parser = argparse.ArgumentParser()
+    remote.parser(parser)
+    parser.parse_args(["status", "opaque"])
 from ase2sprkkr_cli.main import run
 run(sys.argv[1:])
 """
@@ -51,6 +56,10 @@ run(sys.argv[1:])
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stdout.strip()
+    expected = {("--help",): ("--cprofile",), ("run", "--help"): ("--profile NAME", "--project-id UUID"),
+                ("remote", "--help"): ("remote",),
+                ("nexus", "--help"): ("spc", "--output FILE", "--input-file FILE")}
+    assert all(fragment in proc.stdout for fragment in expected.get(tuple(argv), ()))
 
 
 def test_extra_help_only_evaluated_when_formatted():
@@ -66,26 +75,6 @@ def test_extra_help_only_evaluated_when_formatted():
     assert "Ordinary help" in text
     assert text.endswith("Generated details\n")
     assert calls == ["called"]
-
-
-def test_run_arguments_remain_unresolved_until_execution(monkeypatch):
-    # argparse.parse_args() differs across Python versions when a trailing
-    # positional follows an option. Test the actual CLI dispatch contract,
-    # which merges remaining raw options before the command is executed.
-    parser = argparse.ArgumentParser()
-    run_command.parser(parser)
-    args, remainder = parser.parse_known_args(["potential.pot", "--task", "SCF", "NKTAB=7"])
-    assert args.task == "SCF"
-    assert args.options + remainder == ["NKTAB=7"]
-
-    from ase2sprkkr_cli.main import run
-
-    received = []
-    monkeypatch.setattr(run_command, "run", lambda args, globals: received.append(args))
-    run(["run", "potential.pot", "--task", "SCF", "NKTAB=7"])
-    assert len(received) == 1
-    assert received[0].task == "SCF"
-    assert received[0].options == ["NKTAB=7"]
 
 
 def test_real_subparser_appends_dynamic_help(monkeypatch, capsys):
@@ -111,6 +100,7 @@ def test_real_subparser_appends_dynamic_help(monkeypatch, capsys):
         ["plot", "missing.bsf", "--sites", "not-a-number"],
         ["plot", "missing.bsf", "--plot_size", "not-a-size"],
         ["plot", "missing.bsf", "--plot_size", "10 cmmmm,4 cm"],
+        ["remote", "follow", "run-123", "--stdout-path", "stdout.out"],
     ],
 )
 def test_invalid_arguments_report_cli_usage_error(argv, capsys):
@@ -120,15 +110,8 @@ def test_invalid_arguments_report_cli_usage_error(argv, capsys):
         run(argv)
     assert exc.value.code == -2
     captured = capsys.readouterr()
-    assert "Invalid" in captured.out or "Unknown task" in captured.out
+    if argv[0] == "remote":
+        assert "require --remote-id instead of run_id" in captured.out
+    else:
+        assert "Invalid" in captured.out or "Unknown task" in captured.out
     assert "Traceback" not in captured.err
-
-
-def test_remote_help_delegates_only_when_selected(capsys):
-    from ase2sprkkr_cli.main import run
-    import pytest
-
-    with pytest.raises(SystemExit) as exited:
-        run(["remote", "--help"])
-    assert exited.value.code == 0
-    assert "remote" in capsys.readouterr().out.lower()

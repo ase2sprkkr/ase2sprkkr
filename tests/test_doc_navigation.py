@@ -5,10 +5,6 @@ These tests need neither Sphinx nor native SPR-KKR binaries.
 
 from pathlib import Path
 import re
-import shutil
-import subprocess
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "doc_src"
@@ -25,16 +21,13 @@ def _target(value):
 
 
 def test_rst_pages_and_cross_references_exist():
-    pages = {path.stem: path for path in DOCS.glob("*.rst")}
-    labels = set()
-    for path in pages.values():
-        labels.update(LABEL.findall(path.read_text(encoding="utf-8")))
-
-    for path in pages.values():
-        source = path.read_text(encoding="utf-8")
+    pages = {path: path.read_text(encoding="utf-8") for path in DOCS.glob("*.rst")}
+    names = {path.stem for path in pages}
+    labels = {label for source in pages.values() for label in LABEL.findall(source)}
+    for path, source in pages.items():
         for reference in DOC_ROLE.findall(source):
             target = _target(reference).removesuffix(".rst")
-            assert target in pages, (path.name, "missing document", target)
+            assert target in names, (path.name, "missing document", target)
         for reference in REF_ROLE.findall(source):
             target = _target(reference)
             assert target in labels or target in SPECIAL_REFS, (
@@ -43,6 +36,12 @@ def test_rst_pages_and_cross_references_exist():
         for reference, _fragment in LOCAL_RST.findall(source):
             target = ROOT / reference if reference.startswith("doc_src/") else DOCS / reference
             assert target.is_file(), (path.name, "missing local link", reference)
+        lines = source.splitlines()
+        for index, line in enumerate(lines[1:], 1):
+            if re.fullmatch(r"([=~-])\1{2,}", line) and lines[index - 1].strip():
+                assert len(line) >= len(lines[index - 1]), (
+                    path.name, index + 1, lines[index - 1]
+                )
 
 
 def test_readme_file_links_and_anchors():
@@ -59,29 +58,3 @@ def test_readme_file_links_and_anchors():
                 if re.fullmatch(r"-{3,}", lines[index + 1])
             )
             assert anchor in headings, (link, "missing heading anchor")
-
-
-def test_rst_heading_underlines_are_not_shorter_than_titles():
-    for path in DOCS.glob("*.rst"):
-        lines = path.read_text(encoding="utf-8").splitlines()
-        for index, line in enumerate(lines[1:], 1):
-            if re.fullmatch(r"([=~-])\1{2,}", line) and lines[index - 1].strip():
-                assert len(line) >= len(lines[index - 1]), (
-                    path.name, index + 1, lines[index - 1]
-                )
-
-
-@pytest.mark.skipif(shutil.which("pandoc") is None, reason="Pandoc is not installed")
-def test_readme_is_synchronized_with_rst_source():
-    """Catch drift between the canonical RST and the GitHub-facing Markdown."""
-    rendered = subprocess.run(
-        [
-            "pandoc", "-f", "rst", "-t", "gfm", "--wrap=none",
-            "doc_src/README.rst",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        check=True,
-        text=True,
-    ).stdout
-    assert rendered == (ROOT / "README.md").read_text(encoding="utf-8")

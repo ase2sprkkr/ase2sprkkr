@@ -23,7 +23,7 @@ def _calculator(atoms, **kwargs):
 
 
 @pytest.mark.parametrize("explicit_task", (False, True))
-def test_preparation_snapshots_parameters_and_effective_task(tmp_path, fe_bulk, explicit_task):
+def test_preparation_snapshots_parameters_and_effective_task(tmp_path, fe_bulk, explicit_task, monkeypatch):
     calculator = _calculator(fe_bulk, directory=tmp_path)
     defaults = calculator.input_parameters
     parameters = defaults
@@ -33,7 +33,8 @@ def test_preparation_snapshots_parameters_and_effective_task(tmp_path, fe_bulk, 
         parameters.change_task("SPLEED")
         kwargs["input_parameters"] = parameters
     original_potfil = parameters.CONTROL.POTFIL.result
-    prepared = calculator.prepare(output_file=False, allow_temporary_files=True, **kwargs)
+    prepared = calculator.prepare(output_file=False if explicit_task else "run.out",
+                                  allow_temporary_files=True, **kwargs)
     try:
         snapshot = prepared.input_parameters
         assert snapshot is not parameters
@@ -50,8 +51,19 @@ def test_preparation_snapshots_parameters_and_effective_task(tmp_path, fe_bulk, 
         assert runner.spec.argv == (snapshot.task_definition.executable,)
         runner.close()
         assert not prepared.closed and not prepared.input_file.closed
+        if not explicit_task:
+            def missing_reader(*args, **kwargs):
+                raise FileNotFoundError("reader dependency missing")
+
+            monkeypatch.setattr(TaskDefinition, "output_reader", missing_reader)
+            with pytest.raises(FileNotFoundError, match="reader dependency missing"):
+                prepared.create_run(result_context=calculator, profile=calculator.profile)
+            assert not prepared.closed and not prepared.input_file.closed and not prepared.output_file.closed
     finally:
         prepared.close()
+    assert prepared.input_file.closed
+    if not explicit_task:
+        assert prepared.output_file.closed
 
 
 @pytest.mark.parametrize("temporary", (False, True))
@@ -92,32 +104,6 @@ def test_failed_preparation_preserves_primary_error_and_cleans_files(
     if temporary:
         assert all(not Path(file.name).exists() for file in opened)
         assert not Path(opened[0].name).parent.exists()
-
-
-def test_reader_file_not_found_is_not_relabelled_as_missing_executable(
-    monkeypatch, tmp_path, fe_bulk
-):
-    calculator = _calculator(fe_bulk, directory=tmp_path)
-    prepared = calculator.prepare(
-        allow_temporary_files=True,
-        output_file="run.out",
-        empty_spheres=False,
-    )
-
-    def missing_reader(self, *args, **kwargs):
-        raise FileNotFoundError("reader dependency missing")
-
-    monkeypatch.setattr(TaskDefinition, "output_reader", missing_reader)
-
-    with pytest.raises(FileNotFoundError, match="reader dependency missing"):
-        prepared.create_run(
-            result_context=calculator,
-            profile=calculator.profile,
-            )
-
-    assert not prepared.closed and not prepared.input_file.closed and not prepared.output_file.closed
-    prepared.close()
-    assert prepared.input_file.closed and prepared.output_file.closed
 
 
 @pytest.mark.parametrize("temporary, message", [

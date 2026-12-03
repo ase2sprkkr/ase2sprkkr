@@ -23,6 +23,8 @@ def test_executable_definition_normalizes_reader_name_only():
         ({"name": "custom", "default_output_reader": None}, TypeError),
         ({"name": "custom", "default_output_reader": "   "}, ValueError),
         ({"name": "custom", "description": None}, TypeError),
+        ({"name": "custom", "cluster_variant": False}, TypeError),
+        ({"name": "custom", "cluster_variant": " "}, ValueError),
     ),
 )
 def test_executable_definition_rejects_invalid_metadata(kwargs, error):
@@ -39,14 +41,11 @@ def test_executable_registry_rejects_invalid_definitions(items, error, message):
         _ExecutableRegistry(items)
 
 
-def test_builtin_executable_reader_defaults():
-    assert executables["kkrscf"].default_output_reader == "DEFAULT"
-    assert executables["kkrgen"].default_output_reader == "DEFAULT"
-    assert executables["kkrspec"].default_output_reader == "SPEC"
-    assert executables["kkrchi"].default_output_reader == "DEFAULT"
-
-
 def test_executables_is_public_read_only_metadata():
+    assert {name: executables[name].default_output_reader for name in
+            ("kkrscf", "kkrgen", "kkrspec", "kkrchi")} == {
+        "kkrscf": "DEFAULT", "kkrgen": "DEFAULT", "kkrspec": "SPEC", "kkrchi": "DEFAULT",
+    }
     assert public_executables is executables
     assert not hasattr(public_executables, "register")
 
@@ -60,44 +59,26 @@ def test_executables_is_public_read_only_metadata():
 def test_resolve_native_executable_from_input_parameters():
     from ase2sprkkr import InputParameters
 
-    def params(mode):
-        parameters = InputParameters.create("SCF")
-        if mode is not None:
-            parameters.CONTROL.CLUTYPE = mode
-        return parameters
-
-    for name, cluster_name in (("kkrscf", "embscf"), ("kkrgen", "embgen")):
-        definition = executables[name]
-        assert definition.resolve(params(None)) == name
-        assert definition.resolve(params("embedded")) == cluster_name
-
-    assert executables["kkrspec"].resolve(params(None)) == "kkrspec"
-    with pytest.raises(ValueError, match="does not support embedded"):
-        executables["kkrspec"].resolve(params("embedded"))
+    parameters = InputParameters.create("SCF")
+    names = (("kkrscf", "embscf"), ("kkrgen", "embgen"),
+             ("kkrspec", None), ("my-custom-binary", None))
+    for name, _ in names:
+        assert executables.resolve(name, parameters) == name
+    parameters.CONTROL.CLUTYPE = "embedded"
+    for name, cluster_name in names:
+        if cluster_name is None:
+            with pytest.raises(ValueError, match="does not support embedded"):
+                executables.resolve(name, parameters)
+        else:
+            assert executables[name].resolve(parameters) == cluster_name
+    parameters.CONTROL.CLUTYPE = "other"
     with pytest.raises(ValueError, match="Unsupported SPR-KKR CLUTYPE"):
-        executables["kkrscf"].resolve(params("other"))
+        executables["kkrscf"].resolve(parameters)
 
     from ase2sprkkr.input_parameters.input_parameters_definitions import InputParametersDefinition, InputSectionDefinition
 
     custom = InputParametersDefinition("custom", [InputSectionDefinition("CONTROL", [])]).create_object()
     assert executables["kkrscf"].resolve(custom) == "kkrscf"
-
-
-@pytest.mark.parametrize("variant, error", [(False, TypeError), (" ", ValueError)])
-def test_invalid_cluster_variant_metadata(variant, error):
-    with pytest.raises(error):
-        ExecutableDefinition("custom", cluster_variant=variant)
-
-
-def test_unknown_custom_executable_still_works_outside_embedding():
-    from ase2sprkkr import InputParameters
-
-    normal = InputParameters.create("SCF")
-    embedded = InputParameters.create("SCF")
-    embedded.CONTROL.CLUTYPE = "embedded"
-    assert executables.resolve("my-custom-binary", normal) == "my-custom-binary"
-    with pytest.raises(ValueError, match="does not support embedded"):
-        executables.resolve("my-custom-binary", embedded)
 
 
 @pytest.mark.parametrize(("task", "native_name"), [
@@ -111,22 +92,25 @@ def test_only_explicitly_enabled_tasks_resolve_embedded_executable(task, native_
     from ase2sprkkr import InputParameters
 
     parameters = InputParameters.create(task)
-    parameters.CONTROL.CLUTYPE = "embedded"
     definition = parameters.task_definition
+    assert resolve_task_executable(definition, parameters) == definition.executable
+    parameters.CONTROL.CLUTYPE = "embedded"
     assert ("embedded" in definition.supports) == (native_name is not None)
     if native_name is None:
         with pytest.raises(ValueError, match="not enabled for embedded-cluster"):
             resolve_task_executable(definition, parameters)
     else:
-        assert resolve_task_executable(definition, parameters) == native_name
+        from types import SimpleNamespace
+        from ..profile import SPRKKRProfile
 
-
-def test_normal_task_resolution_does_not_use_embedding_gate():
-    from ase2sprkkr.input_parameters.input_parameters import InputParameters
-
-    parameters = InputParameters.create("TORQUE")
-    assert "embedded" not in parameters.task_definition.supports
-    assert resolve_task_executable(parameters.task_definition, parameters) == "kkrgen"
+        executable = resolve_task_executable(definition, parameters)
+        assert executable == native_name
+        spec = SPRKKRProfile(executable_dir="/opt/sprkkr", mpi=2).create_execution(
+            executable, SimpleNamespace(name="/tmp/cluster.inp"), "/tmp/Fe.out", "/tmp",
+            mpi_supported=True,
+        )
+        assert spec.argv == (f"/opt/sprkkr/{native_name}",)
+        assert spec.mpi_argv == (f"/opt/sprkkr/{native_name}MPI", "cluster.inp")
 
 
 @pytest.mark.parametrize("source", ["potential", "path", "input"])

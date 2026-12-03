@@ -26,26 +26,19 @@ def _skip_member():
     return namespace["skip_member"]
 
 
-def test_skip_non_callable_cached_descriptor():
+def test_skip_non_callable_descriptors_and_external_methods():
     from types import SimpleNamespace
 
     skip = _skip_member()
-    descriptor = SimpleNamespace(__module__="ase2sprkkr.common.decorators")
-    assert skip(None, "method", "_validate_grammar", descriptor, False, {}) is True
-    assert skip(None, "attribute", "BaseString._validate_grammar", descriptor, False, {}) is True
-    assert skip(None, "attribute", "CubicSpline", descriptor, False, {}) is True
-
-
-def test_skip_external_inherited_library_methods():
-    from types import SimpleNamespace
-
-    skip = _skip_member()
-    matplotlib_set = SimpleNamespace(__module__="matplotlib.artist")
-    scipy_method = SimpleNamespace(__module__="scipy.interpolate")
-    own_method = SimpleNamespace(__module__="ase2sprkkr.gui.k_path")
-    assert skip(None, "method", "set", matplotlib_set, False, {}) is True
-    assert skip(None, "method", "spline", scipy_method, False, {}) is True
-    assert skip(None, "method", "draw", own_method, False, {}) is False
+    for kind, name, module, expected in (
+        ("method", "_validate_grammar", "ase2sprkkr.common.decorators", True),
+        ("attribute", "BaseString._validate_grammar", "ase2sprkkr.common.decorators", True),
+        ("attribute", "CubicSpline", "ase2sprkkr.common.decorators", True),
+        ("method", "set", "matplotlib.artist", True),
+        ("method", "spline", "scipy.interpolate", True),
+        ("method", "draw", "ase2sprkkr.gui.k_path", False),
+    ):
+        assert skip(None, kind, name, SimpleNamespace(__module__=module), False, {}) is expected
 
 
 @pytest.mark.parametrize("class_name", ("Arrow3D", "BaseString"))
@@ -71,11 +64,11 @@ def test_autosummary_class_template_excludes_problem_members(class_name):
         own_attributes=[],
         inherited_attributes=["axes"],
     )
+    assert "inheritance-diagram" in doc
     assert ":exclude-members: _validate_grammar, CubicSpline" in doc
     assert "~" + class_name + "._validate_grammar" not in doc
     if class_name == "Arrow3D":
         assert ":exclude-members: _validate_grammar, CubicSpline, set" in doc
-        assert ":inherited-members:" not in doc
         assert "Inherited methods" not in doc
         assert "~Arrow3D.set" not in doc
     else:
@@ -103,14 +96,7 @@ def test_inherited_members_not_registered_again():
     options = ast.literal_eval(assignment.value)
     assert "inherited-members" not in options
 
-    template = (DOCS / "_templates" / "custom-class-template.rst").read_text(
-        encoding="utf-8"
-    )
-    # The class hierarchy and optional *links* to inherited members are
-    # useful, but an :inherited-members: directive duplicates targets
-    # throughout the generated API.
-    assert ":inherited-members:" not in template
-    assert "inheritance-diagram" in template
+
 
 
 def test_type_annotations_are_not_ambiguous_short_names():

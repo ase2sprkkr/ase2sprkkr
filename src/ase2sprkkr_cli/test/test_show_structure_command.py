@@ -57,7 +57,7 @@ def run(*arguments):
         ([], [], ["potential"]),
         (["-i", "struct.inp"], [], ["input"]),
         (["-a"], [], ["potential"]),
-        (["-i", "struct.inp", "-a"], [], ["input"]),
+        (["-i", "struct.inp", "-a", "-b", "4", "-v", "12.5", "-s", "0.8"], [], ["input"]),
         (["-i", "struct.inp", "-A"], [], ["potential"]),
         (["-i", "struct.inp", "-a", "-A"], [], ["potential", "input"]),
         (["-a", "-A"], [], ["potential"]),
@@ -77,20 +77,20 @@ def run(*arguments):
         (["-i", "struct.inp", "-a", "-A", "--no-view"], [], []),
     ],
 )
-def test_show_structure_decisions(structures, arguments, expected_writes, expected_views):
+def test_show_structure_decisions(structures, arguments, expected_writes, expected_views, monkeypatch):
     writes, views, conversions = structures
+    def unexpected_temp(*args, **kwargs):
+        pytest.fail("show-structure must not allocate temporary files")
+
+    monkeypatch.setattr("tempfile.NamedTemporaryFile", unexpected_temp)
     run(*arguments)
     assert writes == expected_writes
     assert [name for name, scale in views] == expected_views
     assert len(conversions) == int("-i" in arguments)
-
-
-def test_show_structure_passes_builder_and_viewer_options(structures):
-    _, views, conversions = structures
-    run("-i", "struct.inp", "-b", "4", "-v", "12.5", "-s", "0.8")
-    assert conversions[0][0] == "struct.inp"
-    assert conversions[0][2:] == (4, 12.5)
-    assert views == [("input", 0.8)]
+    if "-b" in arguments:
+        assert conversions[0][0] == "struct.inp"
+        assert conversions[0][2:] == (4, 12.5)
+        assert views == [("input", 0.8)]
 
 
 def test_unnamed_potential_output_requires_primary_output(structures):
@@ -99,9 +99,3 @@ def test_unnamed_potential_output_requires_primary_output(structures):
     writes, views, conversions = structures
     assert writes == views == conversions == []
 
-
-def test_show_structure_does_not_generate_temp_files(monkeypatch, structures):
-    def unexpected_temp(*args, **kwargs):
-        pytest.fail("show-structure must not allocate temporary files")
-    monkeypatch.setattr("tempfile.NamedTemporaryFile", unexpected_temp)
-    run("-i", "struct.inp", "-a")

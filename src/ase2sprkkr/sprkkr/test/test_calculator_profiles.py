@@ -43,34 +43,14 @@ def test_calculator_uses_configured_profile(monkeypatch, selected):
         )
 
 
-def test_calculator_init_overrides_copy_explicit_profile(monkeypatch):
+def test_calculator_profile_overrides_preserve_source_and_persistent_profile(monkeypatch):
     fresh_profile_config(monkeypatch)
-    profile = SPRKKRProfile(
-        executable_dir="/old",
-        executable_suffix=".old",
-        mpi=2,
-    )
-
-    calculator = SPRKKR(
-        profile=profile,
-        executable_dir="/new",
-        executable_suffix=".new",
-        mpi=6,
-    )
-
-    assert calculator.profile == SPRKKRProfile(
-        executable_dir="/new",
-        executable_suffix=".new",
-        mpi=6,
-    )
-    assert calculator.profile is not profile
-    assert profile == SPRKKRProfile("/old", ".old", 2)
-
-
-def test_calculate_temporary_override_preserves_calculator_profile(monkeypatch):
-    fresh_profile_config(monkeypatch)
-    calculator = SPRKKR(profile=SPRKKRProfile("/calculator", ".calc", 1))
     profile = SPRKKRProfile("/cluster", ".x", 4)
+    calculator = SPRKKR(profile=profile, executable_dir="/calculator",
+                        executable_suffix=".calc", mpi=1)
+    assert calculator.profile == SPRKKRProfile("/calculator", ".calc", 1)
+    assert calculator.profile is not profile
+    assert profile == SPRKKRProfile("/cluster", ".x", 4)
     captured = []
 
     class Runner:

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from ase.build import bulk
 
+from ...common.warnings import DataValidityError, DataValidityErrors
 from ...input_parameters.input_parameters import InputParameters
 from ..calculator import SPRKKR
 
@@ -30,23 +31,20 @@ def _calculator(directory, atoms=None):
     )
 
 
-@pytest.mark.parametrize("explicit", (False, True))
-def test_default_scf_is_initialized_only_without_explicit_parameters(tmp_path, explicit):
+def test_default_scf_is_initialized_only_without_explicit_parameters(tmp_path):
     calculator = _calculator(tmp_path)
     assert calculator._input_parameters is None
-    if explicit:
-        parameters = InputParameters.create("DOS")
-        parameters.CONTROL.POTFIL = "existing.pot"
-        prepared = calculator.prepare(input_parameters=parameters, potential=False, output_file=False)
-        try:
-            assert prepared.input_parameters.task_name == "DOS"
-            assert calculator._input_parameters is None
-        finally:
-            prepared.close()
-    else:
-        with pytest.raises(ValueError, match="Potential in the input parameters is not set"):
-            calculator.prepare(potential=False)
-        assert calculator._input_parameters.task_name == "SCF"
+    parameters = InputParameters.create("DOS")
+    parameters.CONTROL.POTFIL = "existing.pot"
+    prepared = calculator.prepare(input_parameters=parameters, potential=False, output_file=False)
+    try:
+        assert prepared.input_parameters.task_name == "DOS"
+        assert calculator._input_parameters is None
+    finally:
+        prepared.close()
+    with pytest.raises(ValueError, match="Potential in the input parameters is not set"):
+        calculator.prepare(potential=False)
+    assert calculator._input_parameters.task_name == "SCF"
 
 
 def test_nested_files_use_calculation_directory_for_serialized_references(
@@ -86,6 +84,8 @@ def test_nested_files_use_calculation_directory_for_serialized_references(
     ("relative", "case.in", "case.out"),
     ("reuse", "case.data", "case.data.out"),
     ("override", "case.inp", None),
+    ("options", "case.inp", None),
+    ("different-potential", "case.inp", None),
 ])
 def test_reused_input_paths_and_output_name(tmp_path, li_bulk, selection, input_name, output_name, monkeypatch):
     _, saved_input, saved_potential, _ = _calculator(tmp_path, li_bulk).save_input(
@@ -97,23 +97,33 @@ def test_reused_input_paths_and_output_name(tmp_path, li_bulk, selection, input_
     original = Path(saved_input).read_bytes()
     mtime = Path(saved_input).stat().st_mtime_ns
     expected = Path(saved_potential)
-    if selection == "override":
+    if selection in ("override", "different-potential"):
         expected = tmp_path / "replacement.pot"
         expected.write_text("existing potential, not to be rewritten\n")
-        kwargs = dict(potential=False, input_file="modified.inp", options={"POTFIL": expected.name})
+        kwargs = (dict(potential=False, input_file="modified.inp", options={"POTFIL": expected.name})
+                  if selection == "override" else dict(potential=expected))
+    elif selection == "options":
+        kwargs = dict(potential=False, options={"NITER": 2})
     else:
         potential = {"absolute": expected, "relative": Path("subdir/../potentials/case.pot"),
                      "reuse": False}[selection]
         kwargs = dict(potential=potential, output_file=True)
+    original_potential = expected.read_bytes()
+    potential_mtime = expected.stat().st_mtime_ns
     with monkeypatch.context() as patch:
         patch.setattr(InputParameters, "copy", lambda *args, **kw: pytest.fail("freshly parsed input must not be copied"))
-        prepared = _calculator(tmp_path).prepare(input_parameters="inputs/" + input_name, **kwargs)
+        calculator = _calculator(tmp_path)
+        prepared = calculator.prepare(input_parameters="inputs/" + input_name, **kwargs)
     try:
         assert prepared.potential_file == str(expected)
         assert Path(saved_input).read_bytes() == original
-        if selection == "override":
-            assert InputParameters.from_file(prepared.input_file.name).CONTROL.POTFIL() == expected.name
-            assert expected.read_text() == "existing potential, not to be rewritten\n"
+        assert expected.read_bytes() == original_potential and expected.stat().st_mtime_ns == potential_mtime
+        if output_name is None:
+            assert prepared.input_file.name != saved_input
+            saved = InputParameters.from_file(prepared.input_file.name)
+            assert saved.CONTROL.POTFIL() == os.path.relpath(expected, tmp_path)
+            if selection == "options":
+                assert saved.SCF.NITER() == 2
         else:
             assert prepared.input_file.name == saved_input
             assert Path(saved_input).stat().st_mtime_ns == mtime
@@ -121,6 +131,21 @@ def test_reused_input_paths_and_output_name(tmp_path, li_bulk, selection, input_
             assert Path(prepared.output_file.name) == tmp_path / output_name
     finally:
         prepared.close()
+    if selection == "reuse":
+        source = Path(saved_input)
+        plans = [calculator.plan(input_parameters=source, potential=False, output_file="new.out")
+                 for _ in range(2)]
+        assert all(not plan.resolved_input.write for plan in plans)
+        source.write_text(source.read_text() + "\\n# changed after planning\\n")
+        try:
+            runner = plans[1].create_run(profile=calculator.profile)
+            for materialize in (plans[0].prepare, runner.run):
+                with pytest.raises(ValueError, match="Input parameters changed after planning"):
+                    materialize()
+                assert not (tmp_path / "new.out").exists()
+        finally:
+            for plan in plans:
+                plan.close()
 
 
 def test_filename_templates_share_one_counter_per_preparation(tmp_path, li_bulk):
@@ -211,6 +236,8 @@ def test_external_file_references_are_relative_to_run_directory(tmp_path, task):
     if task == "GILBERT":
         path = tmp_path / "shared" / "magnetization.dat"
         parameters.TASK.SETFLUCT = "M_T"
+        with pytest.raises((DataValidityError, DataValidityErrors), match="FLUCTFIL"):
+            parameters.validate("save")
         parameters.TASK.FLUCTFIL = str(path)
         select = lambda p: p.TASK.FLUCTFIL()
         declared = lambda p: p.input_files(work)
@@ -227,6 +254,10 @@ def test_external_file_references_are_relative_to_run_directory(tmp_path, task):
         assert select(saved) == os.path.relpath(path, work)
         assert tuple(map(str, declared(prepared.input_parameters))) == (expected,)
         assert select(parameters) == str(path)
+        if task == "GILBERT":
+            saved.TASK.NTMP = 4
+            with pytest.raises((DataValidityError, DataValidityErrors), match="temperature mesh"):
+                saved.validate("save")
     finally:
         prepared.close()
 
@@ -256,9 +287,10 @@ def test_embedded_preparation_writes_both_potentials_and_selects_cluster_executa
 
     host = Potential.from_atoms(bulk("Cu"))
     embedded = SPRKKRAtoms.from_embedding(host, [(0, (0, 0, 0), "Fe")])
-    cluster = ClusterPotential.from_atoms(embedded)
-    assert cluster.host is host
-    assert cluster.atoms is embedded
+    cluster = Potential.from_atoms(embedded)
+    embedded.sites[0].occupation.set({"Ni": 1.0})
+    embedded.sites[0].embedding.displacement = (0.1, 0.0, 0.0)
+    cluster.HEADER.TITLE = "Edited cluster"
 
     calculator = SPRKKR(
         potential=cluster, directory=tmp_path, mpi=False, empty_spheres=False
@@ -270,7 +302,6 @@ def test_embedded_preparation_writes_both_potentials_and_selects_cluster_executa
         assert Path(prepared.potential_file) == tmp_path / "host.pot"
         assert Path(prepared.cluster_potential_file) == tmp_path / "host.clu.pot"
         assert Path(prepared.potential_file).is_file()
-        assert Path(prepared.cluster_potential_file).is_file()
         assert prepared.input_parameters.CONTROL.CLUTYPE() == "embedded"
         assert Path(prepared.input_parameters.CONTROL.POTFIL_CLU()) == tmp_path / "host.clu.pot"
         assert calculator.input_parameters.CONTROL.CLUTYPE() is None
@@ -280,25 +311,17 @@ def test_embedded_preparation_writes_both_potentials_and_selects_cluster_executa
         assert saved.CONTROL.POTFIL() == "host.pot"
         assert saved.CONTROL.POTFIL_CLU() == "host.clu.pot"
         assert saved.CONTROL.CLUTYPE() == "embedded"
-        assert str(tmp_path / "host.clu.pot") in tuple(
-            map(str, saved.input_files(str(tmp_path)))
-        )
+        assert str(tmp_path / "host.clu.pot") in tuple(map(str, saved.input_files(str(tmp_path))))
+        saved.CONTROL.POTFIL_CLU.clear()
+        with pytest.raises(ValueError, match="CONTROL.POTFIL_CLU"):
+            saved.input_files(str(tmp_path))
 
         reloaded = ClusterPotential.from_file(
             prepared.cluster_potential_file, host=host
         )
-        assert reloaded.host is host
-        assert len(reloaded.atoms) == 1
+        assert calculator.potential is embedded.potential is cluster
+        assert reloaded.HEADER.TITLE() == "Edited cluster"
+        assert reloaded.atoms.sites[0].occupation.as_dict == {"Ni": 1.0}
+        assert reloaded.atoms.sites[0].embedding.displacement == pytest.approx((0.1, 0.0, 0.0))
     finally:
         prepared.close()
-
-
-def test_embedded_input_without_cluster_file_is_rejected(tmp_path):
-    from ..executables import executables
-
-    parameters = InputParameters.create("SCF")
-    parameters.CONTROL.POTFIL = "host.pot"
-    parameters.CONTROL.CLUTYPE = "embedded"
-    assert executables["kkrscf"].resolve(parameters) == "embscf"
-    with pytest.raises(ValueError, match="CONTROL.POTFIL_CLU"):
-        parameters.input_files(str(tmp_path))

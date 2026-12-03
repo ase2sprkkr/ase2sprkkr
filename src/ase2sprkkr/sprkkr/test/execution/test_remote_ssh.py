@@ -116,7 +116,8 @@ def test_remote_executor_over_ssh(tmp_path, ssh_target, slurm):
     from kkrunner import RunManager
     from kkrunner.projects import ProjectRepository
 
-    from ase2sprkkr.outputs.project_results import load_project_result
+    from ase2sprkkr.outputs.project_results import ProjectResultUnavailableError, load_project_result
+    from ase2sprkkr.outputs.task_result import TaskResult
     from ase2sprkkr.sprkkr.calculator import SPRKKR
     from ase2sprkkr.sprkkr.profile import SPRKKRProfile
 
@@ -193,7 +194,19 @@ def test_remote_executor_over_ssh(tmp_path, ssh_target, slurm):
     subprocess.run(ssh + ["cmp", "--", remote_potential, remote_pot_new], check=True)
     restarted = RunManager(project_repository=projects)
     record = restarted.store.get(runner.id)
-    replayed = load_project_result(restarted, runner.id)
+    stdout = record.files.outputs.stdout
+    path = Path(stdout.local_path)
+    original = path.read_bytes()
+    assert stdout.version.digest is not None
+    path.unlink()
+    assert runner.id in {entry.id for entry in restarted.store.runs()}
+    with pytest.raises(ProjectResultUnavailableError, match='unavailable'):
+        load_project_result(restarted, runner.id)
+    assert not path.exists()
+    replayed = TaskResult.from_run(runner.id, restarted)
+    assert path.read_bytes() == original
+    assert replayed.run_record.files.outputs.stdout.version == stdout.version
+    assert replayed.run_record.files.outputs.stdout.availability_state == 'available'
     assert record.execution.target.host == host
     assert record.execution.target.options == options
     assert replayed.return_code == 0

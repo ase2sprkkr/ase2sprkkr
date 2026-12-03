@@ -16,25 +16,9 @@ def _args(*argv):
     return parser.parse_args(argv)
 
 
-def test_cli_profile_is_independent_of_global_python_profiler(monkeypatch):
-    from ase2sprkkr_cli.main import run as dispatch
-
-    received = []
-    monkeypatch.setattr(command, "run", lambda args, global_args: received.append(
-        (args.profile, global_args["profile"])
-    ))
-    dispatch(["run", "sample.pot", "--profile", "cluster"])
-    assert received == [("cluster", False)]
-
-
 def test_submit_only_needs_project_before_loading_calculation():
     with pytest.raises(CLIUsageError, match="requires --project-id"):
         command.run(_args("missing.pot", "--submit-only"), None)
-
-
-def test_invalid_project_id_has_helpful_error():
-    with pytest.raises(CLIUsageError, match="Invalid project ID"):
-        command._project_manager("not-a-uuid")
 
 
 def test_project_id_resolves_existing_application_project(monkeypatch, tmp_path):
@@ -52,6 +36,8 @@ def test_project_id_resolves_existing_application_project(monkeypatch, tmp_path)
 
     with pytest.raises(CLIUsageError, match="does not exist"):
         command._project_manager(uuid4().hex)
+    with pytest.raises(CLIUsageError, match="Invalid project ID"):
+        command._project_manager("not-a-uuid")
 
 
 def _fake_calculator(monkeypatch, *, detached=True, state=None):
@@ -133,24 +119,23 @@ def test_project_execution_failure(monkeypatch, submit_only, message):
 
 
 def test_normal_run_remains_untracked(monkeypatch):
+    from ase2sprkkr_cli.main import run as dispatch
+
     calls = _fake_calculator(monkeypatch)
-    assert command.run(_args("sample.pot", "--profile", "local"), None) == "result"
+    received = []
+    execute = command.run
+
+    def record(args, global_args):
+        received.append((args.profile, global_args["profile"], args.task, args.options))
+        result = execute(args, global_args)
+        assert result == "result"
+        return result
+
+    monkeypatch.setattr(command, "run", record)
+    # The actual dispatcher must merge trailing positional overrides after flags.
+    dispatch(["run", "sample.pot", "--profile", "local", "--task", "SCF", "NKTAB=7"])
+    assert received == [("local", False, "SCF", ["NKTAB=7"])]
     assert calls[0] == ("profile", "local")
     assert calls[1][0] == "calculate"
     assert "project" not in calls[1][1]
-
-
-def test_global_profiler_has_distinct_option_name(capsys):
-    from ase2sprkkr_cli.main import run as dispatch
-
-    with pytest.raises(SystemExit) as exc:
-        dispatch(["--help"])
-    assert exc.value.code == 0
-    assert "--cprofile" in capsys.readouterr().out
-
-    with pytest.raises(SystemExit) as exc:
-        dispatch(["run", "--help"])
-    assert exc.value.code == 0
-    help_text = capsys.readouterr().out
-    assert "--profile NAME" in help_text
-    assert "--project-id UUID" in help_text
+    assert calls[1][1]["options"] == {"NKTAB": 7}

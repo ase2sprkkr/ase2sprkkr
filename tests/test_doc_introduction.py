@@ -8,23 +8,15 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize(
-    "path",
-    (
-        "doc_src/introduction.rst",
-        "doc_src/README.rst",
-    ),
-)
-def test_public_introduction_uses_clickable_rst_links(path):
+@pytest.mark.parametrize("path", ("doc_src/introduction.rst", "doc_src/README.rst", "README.md"))
+def test_public_introduction_uses_clickable_links(path):
     text = (ROOT / path).read_text(encoding="utf-8")
-    assert "modern, comprehensive replacement" in text
-    assert "`SPR-KKR <https://sprkkr.org/>`_" in text
-    assert "`XBAND <https://sprkkr.org/xband/>`_" in text
-    assert "`Atomic Simulation Environment (ASE) <https://wiki.fysik.dtu.dk/ase/>`_" in text
-
-
-def test_markdown_readme_links_match_rst():
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "[SPR-KKR](https://sprkkr.org/)" in text
-    assert "[XBAND](https://sprkkr.org/xband/)" in text
-    assert "[Atomic Simulation Environment (ASE)](https://wiki.fysik.dtu.dk/ase/)" in text
+    rst = path.endswith(".rst")
+    if rst:
+        assert "modern, comprehensive replacement" in text
+    for name, url in (
+        ("SPR-KKR", "https://sprkkr.org/"),
+        ("XBAND", "https://sprkkr.org/xband/"),
+        ("Atomic Simulation Environment (ASE)", "https://wiki.fysik.dtu.dk/ase/"),
+    ):
+        assert (f"`{name} <{url}>`_" if rst else f"[{name}]({url})") in text

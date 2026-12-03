@@ -1,65 +1,25 @@
 from types import SimpleNamespace
 
+import pytest
+
 from kkrunner.execution import MpiSpec
 from ase2sprkkr.sprkkr.profile import SPRKKRProfile
 
 
-def _create_spec(tmp_path, *, mpi, mpi_supported=True, gdb=True):
+@pytest.mark.parametrize("mpi, expected", [
+    (False, MpiSpec(warning=False)),
+    (4, MpiSpec(required=True, autodetect=True, process_count=4, warning=False)),
+    ("auto", MpiSpec(autodetect=True, warning=False)),
+])
+def test_gdb_execution(tmp_path, mpi, expected):
     profile = SPRKKRProfile(mpi=mpi, mpi_warning=False)
-    # Command construction only needs the input pathname, not an open file.
-    input_file = SimpleNamespace(name=str(tmp_path / "run.inp"))
-    return profile.create_execution(
-        "kkrscf",
-        input_file,
-        None,
-        str(tmp_path),
-        mpi_supported=mpi_supported,
-        gdb=gdb,
+    spec = profile.create_execution(
+        "kkrscf", SimpleNamespace(name=str(tmp_path / "run.inp")),
+        None, str(tmp_path), mpi_supported=True, gdb=True,
     )
-
-
-def test_serial_gdb_execution(tmp_path):
-    spec = _create_spec(tmp_path, mpi=False)
-
     assert spec.argv == ("gdb", "kkrscf")
-    assert spec.mpi_argv is None
-    assert spec.mpi == MpiSpec(warning=False)
-    assert spec.files.input_sync == "changed"
-    assert spec.files.output_sync == "changed"
-    assert spec.stdin is None
-
-
-def test_mpi_gdb_execution_uses_xterm_per_rank(tmp_path):
-    spec = _create_spec(tmp_path, mpi=4)
-
-    assert spec.argv == ("gdb", "kkrscf")
-    assert spec.mpi_argv == (
-        "xterm",
-        "-e",
-        "gdb",
-        "--args",
-        "kkrscfMPI",
-        "run.inp",
-    )
-    assert spec.mpi == MpiSpec(
-        required=True, autodetect=True, process_count=4, warning=False
-    )
-    assert spec.files.input_sync == "changed"
-    assert spec.files.output_sync == "changed"
-    assert spec.stdin is None
-
-
-def test_auto_gdb_keeps_serial_fallback_command(tmp_path):
-    spec = _create_spec(tmp_path, mpi="auto")
-
-    assert spec.argv == ("gdb", "kkrscf")
-    assert spec.mpi_argv == (
-        "xterm",
-        "-e",
-        "gdb",
-        "--args",
-        "kkrscfMPI",
-        "run.inp",
-    )
-    assert spec.mpi == MpiSpec(autodetect=True, warning=False)
+    assert spec.mpi_argv == (None if mpi is False else (
+        "xterm", "-e", "gdb", "--args", "kkrscfMPI", "run.inp"))
+    assert spec.mpi == expected
+    assert spec.files.input_sync == spec.files.output_sync == "changed"
     assert spec.stdin is None
