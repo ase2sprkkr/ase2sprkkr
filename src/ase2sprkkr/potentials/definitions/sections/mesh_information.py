@@ -12,31 +12,48 @@ class MeshInformationSection(UniqueListSection):
     _value_name = "meshes"
     _value_class = ExponentialMesh
 
-    def _set_from_atoms(self, atoms: SPRKKRAtoms, write_io_data: WriteIoData):
-        super()._set_from_atoms(atoms, write_io_data)
-        fullpot = [i.fullpot_tuple() for i in write_io_data.meshes.iter_unique()]
+    def write_meshes(self, meshes, *, cluster=False):
+        meshes = list(meshes)
+        self.DATA = [(number, *mesh.to_tuple()) if cluster else mesh.to_tuple()
+                     for number, mesh in meshes] if meshes or not cluster else None
+        fullpot = [(number, mesh.fullpot_tuple()) for number, mesh in meshes
+                   if mesh.fullpot is not None]
+        if fullpot and len(fullpot) != len(meshes):
+            raise ValueError("FULLPOT mesh information missing for some meshes")
+        self.FULLPOT = ([(number, *values) if cluster else values
+                         for number, values in fullpot] if fullpot else None)
 
-        found = None
-        for i in fullpot:
-            if i is None:
-                if found is True:
-                    break
-                found = False
-            else:
-                if found is False:
-                    break
-                found = True
-        else:
-            if found:
-                self["FULLPOT"].set(fullpot)
-            return
-        raise Exception("FULLPOT mesh information missing for some meshes")
+    def read_meshes(self, *, cluster=False):
+        meshes = {}
+        data = self.DATA()
+        if data is not None:
+            for number, row in enumerate(data, 1):
+                values = tuple(row)
+                if cluster:
+                    number, *values = values
+                if number in meshes:
+                    raise ValueError(f"Duplicate mesh {number}")
+                meshes[number] = ExponentialMesh(*values)
+        fullpot = self.FULLPOT()
+        if fullpot is not None:
+            for number, row in enumerate(fullpot, 1):
+                values = tuple(row)
+                if cluster:
+                    number, *values = values
+                if number not in meshes:
+                    raise ValueError(f"FULLPOT refers to unknown mesh {number}")
+                meshes[number].set_fullpot(values)
+        return meshes
+
+    def _set_from_atoms(self, atoms: SPRKKRAtoms, write_io_data: WriteIoData):
+        self.write_meshes(write_io_data.mesh_rows, cluster=self._definition.cluster)
 
     def _update_atoms(self, atoms: SPRKKRAtoms, read_io_data: ReadIoData):
-        super()._update_atoms(atoms, read_io_data)
-        if self.FULLPOT() is not None:
-            for mesh, full in zip(read_io_data[self._value_name], self["FULLPOT"]()):
-                mesh.set_fullpot(full)
+        meshes = self.read_meshes(cluster=self._definition.cluster)
+        previous = read_io_data.setdefault(self._value_name, {})
+        if previous.keys() & meshes.keys():
+            raise ValueError("Cluster mesh conflicts with a host mesh")
+        previous.update(meshes)
 
 
 def mesh_information_members(*, cluster=False):
@@ -69,8 +86,9 @@ def mesh_information_members(*, cluster=False):
 
 
 class MeshInformationSectionDefinition(PotSectionDefinition):
-    def __init__(self, name="MESH INFORMATION", **kwargs):
-        super().__init__(name, mesh_information_members(),
+    def __init__(self, name="MESH INFORMATION", *, cluster=False, **kwargs):
+        self.cluster = cluster
+        super().__init__(name, mesh_information_members(cluster=cluster),
                          has_hidden_members=True, **kwargs)
 
     result_class = MeshInformationSection

@@ -386,12 +386,12 @@ class CalculationPlan:
             cluster_plan = None
             if isinstance(resolved_potential.potential, ClusterPotential):
                 potential_plan, cluster_plan = preparation.plan_cluster_potentials(
-                    resolved_potential, resolved_input.potential_file, files,
+                    resolved_potential.potential, resolved_input.potential_file, files,
                     default_filename=default_potential_file, input_parameters=parameters,
                 )
             else:
                 potential_plan = preparation.plan_potential(
-                    resolved_potential, resolved_input.potential_file, files,
+                    resolved_potential.potential, resolved_input.potential_file, files,
                     default_filename=default_potential_file,
                 )
             potential_path = (resolved_input.potential_file if potential_plan is None
@@ -531,12 +531,12 @@ class CalculationPlan:
             opened_input = self.files.open(self.input_plan)
             if self.cluster_plan is not None:
                 preparation.write_cluster_potentials(
-                    self.resolved_potential, self.potential_plan, self.cluster_plan, self.files,
+                    self.resolved_potential.potential, self.potential_plan, self.cluster_plan, self.files,
                     task_name=self.task_name, restart_scf=self.restart_scf,
                 )
             else:
                 preparation.write_potential(
-                    self.resolved_potential, self.potential_plan, self.files,
+                    self.resolved_potential.potential, self.potential_plan, self.files,
                     task_name=self.task_name, restart_scf=self.restart_scf,
                 )
             preparation.write_input(self.resolved_input, opened_input)

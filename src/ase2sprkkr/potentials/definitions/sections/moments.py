@@ -1,12 +1,8 @@
 from ...potential_definitions import PotSectionDefinition, PotValueDefinition
-from ...potential_sections import PotentialSection as PotSection, AtomicTypePotentialSection
+from ...potential_sections import AtomicTypePotentialSection
 from ....common.grammar_types import NumpyArray
 from ....common.configuration_definitions import SeparatorDefinition, BaseDefinition
 import re
-
-
-class MomentSection(PotSection):
-    pass
 
 
 class MomentsSection(AtomicTypePotentialSection):
@@ -43,7 +39,6 @@ class MomentsSectionDefinition(PotSectionDefinition):
             **kwargs,
         )
 
-    result_class = MomentSection
     repeated_class = MomentsSection
 
 

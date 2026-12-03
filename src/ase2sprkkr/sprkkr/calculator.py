@@ -72,25 +72,14 @@ class SPRKKR(BaseCalculator):
         execution_manager=None,
         **kwargs,
     ):
-        if potential is not None and not isinstance(potential, (bool, str)):
-            if atoms is not None:
-                raise ValueError(
-                    "You can not specify both atoms and potential. "
-                    "If you specify one of them, the other will be generated from it."
-                )
-            atoms = potential.atoms
-        elif atoms is not None:
-            atoms = SPRKKRAtoms.promote_ase_atoms(atoms)
-
-        self._potential = None
-        self.atoms = atoms
-        self.potential = potential
-
+        if atoms is not None and potential is not None and not isinstance(potential, (bool, str)):
+            raise ValueError(
+                "You can not specify both atoms and potential. "
+                "If you specify one of them, the other will be generated from it."
+            )
+        self._potential = self._atoms = None
         super().__init__(use_cache=False)
-        if directory is False:
-            self._directory = directory
-        else:
-            self.directory = directory
+        self.directory = directory
         self.atoms = atoms
         self.potential = potential
         self.input_file = input_file
@@ -154,42 +143,41 @@ class SPRKKR(BaseCalculator):
     @property
     def potential(self) -> Potential:
         """Potential associated with the calculator, generated lazily from atoms."""
-        if self._potential is None:
-            if self._atoms is None:
-                return None
-            self._potential = Potential.from_atoms(self._atoms)
+        if self._potential is None and self._atoms is not None:
+            return Potential.from_atoms(self._atoms)
         return self._potential
 
     @potential.setter
     def potential(self, pot):
+        if pot is None or isinstance(pot, (bool, str)):
+            self._atoms = self._known_atoms()
+        else:
+            if pot.atoms is None:
+                pot.atoms = self._known_atoms()
+            self._atoms = None
         self._potential = pot
-        if pot is not None and not isinstance(pot, (bool, str)):
-            atoms = pot.atoms
-            if atoms is not None:
-                self._atoms = atoms
-            else:
-                pot._atoms = self._atoms
+
+    def _known_atoms(self):
+        """Return the selected geometry without opening a native potential file."""
+        if self._potential is not None and not isinstance(self._potential, (bool, str)):
+            return self._potential.atoms
+        return self._atoms
 
     @property
     def atoms(self) -> SPRKKRAtoms:
         """Structure associated with the calculator."""
-        if self._atoms is None:
-            if self._potential is None or isinstance(self._potential, bool):
-                return None
-            if isinstance(self._potential, str):
-                self._potential = Potential.from_file(self._potential)
-            self._atoms = self._potential.atoms
-        return self._atoms
+        if self._atoms is None and isinstance(self._potential, str):
+            self._potential = Potential.from_file(self._potential)
+        return self._known_atoms()
 
     @atoms.setter
     def atoms(self, atoms):
         atoms = SPRKKRAtoms.promote_ase_atoms(atoms)
+        if self._potential is not None and not isinstance(self._potential, bool):
+            if not isinstance(self._potential, str) and atoms is self._potential.atoms:
+                return
+            self._potential = None
         self._atoms = atoms
-        if self._potential is not None and self._potential is not False:
-            if isinstance(self._potential, str):
-                self._potential = None
-            elif self._potential is not True:
-                self._potential.atoms = atoms
 
     @property
     def directory(self):
@@ -226,7 +214,7 @@ class SPRKKR(BaseCalculator):
     ):
         """Resolve a calculation's parameter snapshot and paths without opening files."""
         planned = CalculationPlan.plan(
-            default_atoms=self._atoms,
+            default_atoms=self._known_atoms(),
             default_potential=self._potential,
             # Explicit per-call parameters override calculator defaults. Do not
             # instantiate the lazy SCF defaults merely to discard them.

@@ -5,10 +5,10 @@ pyparsing alternative expression. Each concrete subclass uses only its native
 grammar. No NQ/NQCLU text probe, file rewind or parser retry is involved.
 """
 
+from contextlib import ExitStack
 from functools import lru_cache
 from io import StringIO
 from os import PathLike
-import re
 
 import pyparsing as pp
 
@@ -17,11 +17,11 @@ from kkrunner.files.fingerprints import file_fingerprint
 from ..common.decorators import class_property, cache
 from ..common.file_utils import filename_from_file
 from ..common.grammar import GrammarPool
-from ..common.warnings import ValidationResult, catch_warnings_of
+from ..common.warnings import DataValidityWarning, ValidationResult, catch_warnings_of
+from ..common.temporary import temporary_option_value
+from ..sprkkr.io_data import ReadIoData, WriteIoData
 from ..sprkkr.configuration import ConfigurationFile
-from ..sprkkr.embedding import EMBEDDING_HOST
 from ..sprkkr.sprkkr_atoms import SPRKKRAtoms
-from .scf_state import PotentialScfState
 
 
 class PotentialFileChanged(RuntimeError):
@@ -82,7 +82,7 @@ def _file_grammar(allow_dangerous=False, kind=None):
     return GrammarPool(build)
 
 
-class Potential(PotentialScfState, ConfigurationFile):
+class Potential(ConfigurationFile):
     """Base of periodic and embedded potentials, with a unified reader.
 
     For backward compatibility, direct Potential() construction returns a
@@ -116,7 +116,7 @@ class Potential(PotentialScfState, ConfigurationFile):
         in check_file_unchanged reuses the caller's initial observation.
         """
         from .potentials import PeriodicPotential
-        from .cluster_potentials import EmbeddedPotential, _from_start_native
+        from .cluster_potentials import EmbeddedPotential
         from .definitions.potential import potential_definition
         from .definitions.cluster import cluster_definition
 
@@ -143,10 +143,6 @@ class Potential(PotentialScfState, ConfigurationFile):
         if isinstance(contents, bytes):
             contents = contents.decode("utf-8")
 
-        # CLUPOT START has an extra descriptive header before its direction
-        # table. Normalize that unambiguous table layout before grammar choice.
-        contents = _from_start_native(contents)
-
         # Both full grammars are tried within a single pyparsing expression;
         # no retry and no separate, possibly fragile format discriminator.
         with catch_warnings_of(ValidationResult) as parse_issues:
@@ -163,32 +159,11 @@ class Potential(PotentialScfState, ConfigurationFile):
         values = definition.parse_return(parsed[selected])
         potential = definition.result_class(definition=definition)
 
-        # Mirror RootConfigurationContainer.read_from_file(), without
-        # re-parsing the stream (and retaining parse-phase diagnostics).
-        with potential._mutation("parse") as (transaction, policy):
-            policy.add_semantic(parse_issues)
-            potential.stage_clear(transaction, check_required=False)
-            potential.stage(transaction, values, unknown="add")
+        potential._apply_parsed_values(values, parse_issues)
 
         potential._filename = filename_from_file(filename, None)
-        if selected == "periodic":
-            potential.make_complete()
-            if atoms is not False:
-                potential._atoms = potential.update_atoms(
-                    None if atoms is None else atoms
-                )
-        else:
-            if host is None and atoms is not None and atoms is not False:
-                host = atoms.info.get(EMBEDDING_HOST)
-            if isinstance(host, (str, bytes, PathLike)) or hasattr(host, "read"):
-                host = PeriodicPotential.from_file(host)
-            potential.host = host
-            if atoms is not None and atoms is not False:
-                potential.atoms = atoms
-
+        potential._finish_read(atoms, host)
         if check_file_unchanged:
-            if atoms is not False and selected == "embedded" and host is not None:
-                potential.atoms  # complete lazy reconstruction before verification
             require_unchanged_potential(filename, check_file_unchanged)
         return potential
 
@@ -198,63 +173,170 @@ class Potential(PotentialScfState, ConfigurationFile):
             StringIO(content), atoms, allow_dangerous, host=host
         )
 
-    @staticmethod
-    def is_cluster_file(filename):
-        """Legacy format probe (not used for dispatch in from_file)."""
-        def detect(lines):
-            in_globals = False
-            for line in lines:
-                name = line.strip().upper()
-                if name == "GLOBAL SYSTEM PARAMETER":
-                    in_globals = True
-                elif in_globals and re.match(r"^NQCLU\s+\d+\b", name):
-                    return True
-                elif in_globals and re.match(r"^NQ\s+\d+\b", name):
-                    return False
-                elif in_globals and name.startswith("*"):
-                    continue
-                elif in_globals and name in ("SCF-INFO", "LATTICE"):
-                    return False
-            return False
-
-        if hasattr(filename, "read"):
-            position = filename.tell() if hasattr(filename, "tell") else None
-            try:
-                return detect(filename)
-            finally:
-                if position is not None:
-                    filename.seek(position)
-        try:
-            with open(filename, encoding="utf-8") as source:
-                return detect(source)
-        except FileNotFoundError:
-            return False
+    def __init__(self, atoms=None, definition=None, set_from_atoms=True):
+        self._atoms = None
+        self._complete = False
+        super().__init__(definition if definition is not None else self.potential_definition)
+        self.atoms = atoms
+        if atoms is not None and set_from_atoms:
+            self.set_from_atoms()
 
     @classmethod
     def from_atoms(cls, atoms):
-        """Select a native potential for the periodicity of an ASE structure."""
+        """Return the potential attached to atoms, creating it only if necessary."""
         from .potentials import PeriodicPotential
         from .cluster_potentials import EmbeddedPotential
 
-        SPRKKRAtoms.promote_ase_atoms(atoms)
-        if not any(atoms.pbc):
-            host = atoms.embedding_host
-            if host is None:
-                raise ValueError(
-                    "A 0D SPR-KKR structure requires sprkkr_embedding_host "
-                    "to create a cluster potential"
-                )
-            if atoms.has_potential():
-                cluster = atoms.potential
-                if not isinstance(cluster, EmbeddedPotential) or cluster.host is not host:
-                    raise ValueError(
-                        "A 0D structure's attached potential must be an "
-                        "EmbeddedPotential referencing its current host"
-                    )
-                return cluster
-            cluster = EmbeddedPotential.from_atoms(atoms)
-            atoms._potential = cluster
-            return cluster
+        atoms = SPRKKRAtoms.promote_ase_atoms(atoms)
+        native = PeriodicPotential if any(atoms.pbc) else EmbeddedPotential
+        if cls is not Potential and not issubclass(native, cls):
+            raise ValueError("Atoms do not match the requested potential format")
         if atoms.has_potential():
-            return atoms.potential
-        return PeriodicPotential(atoms=atoms)
+            potential = atoms.potential
+            if not isinstance(potential, native):
+                raise ValueError("Attached potential does not match the structure")
+            if native is EmbeddedPotential and potential.host is not atoms.embedding_host:
+                raise ValueError("Attached cluster potential references a different host")
+            return potential
+        potential = native(atoms=atoms)
+        atoms._potential = potential
+        return potential
+
+    def make_complete(self):
+        self._complete = True
+
+    def _can_update_atoms(self):
+        return True
+
+    @property
+    def atoms(self):
+        if self._atoms is None and self._complete and self._can_update_atoms():
+            self.update_atoms()
+        return self._atoms
+
+    @atoms.setter
+    def atoms(self, atoms):
+        self._atoms = atoms
+
+    def _resolve_host(self, atoms, host):
+        pass
+
+    def _finish_read(self, atoms, host):
+        self._resolve_host(atoms, host)
+        self.make_complete()
+        if atoms is not False:
+            if self._can_update_atoms():
+                result = self.update_atoms(atoms)
+                self.atoms = result
+                if not result.has_potential():
+                    result._potential = self
+            elif atoms is not None:
+                raise ValueError("An embedded potential needs its host to reconstruct atoms")
+
+    def read_from_file(self, file, atoms=None, allow_dangerous=False,
+                       allow_incomplete=False, report_invalid=None, *, host=None):
+        super().read_from_file(file, allow_dangerous=allow_dangerous,
+                               allow_incomplete=allow_incomplete,
+                               report_invalid=report_invalid)
+        self._finish_read(atoms, host)
+
+    def _read_io_data(self):
+        return ReadIoData()
+
+    def update_atoms(self, atoms=None, *, host=None):
+        """Apply native sections to atoms; reuse a supplied compatible structure."""
+        attach = atoms is None
+        if atoms is None:
+            atoms = self._atoms
+        self._resolve_host(atoms, host)
+        if not self._can_update_atoms():
+            raise ValueError("An embedded potential needs its host to reconstruct atoms")
+        atoms = SPRKKRAtoms.promote_ase_atoms(atoms)
+        io_data = self._read_io_data()
+        done = set()
+
+        def apply(section):
+            nonlocal atoms
+            name = section._definition.name
+            if name in done:
+                return
+            done.add(name)
+            for dependency in section._depends_on():
+                if dependency in self:
+                    apply(self[dependency])
+            updated = section._update_atoms(atoms, io_data)
+            if updated is not None:
+                atoms = updated
+
+        for section in self:
+            apply(section)
+        if attach:
+            self.atoms = atoms
+            if not atoms.has_potential():
+                atoms._potential = self
+        self.make_complete()
+        return atoms
+
+    def _prepare_write_io(self, atoms, io_data):
+        pass
+
+    def set_from_atoms(self, atoms=None, io_data=None, *, restart_scf=False):
+        """Synchronize native sections with the authoritative atomic structure."""
+        if atoms is None:
+            atoms = self.atoms
+        atoms = SPRKKRAtoms.promote_ase_atoms(atoms)
+        if atoms is None:
+            raise ValueError("No atoms available to serialize")
+        atoms.update_sites_from_symbols()
+        if io_data is None:
+            io_data = WriteIoData(atoms)
+        io_data["potential.restart_scf"] = restart_scf
+        io_data["potential.write_radial"] = io_data.has_converged_data()
+        self._prepare_write_io(atoms, io_data)
+        if not io_data["potential.write_radial"] and io_data.has_electronic_data:
+            if atoms.sprkkr_scf.get("FULLPOT") and not io_data.get("potential.discard_radial"):
+                raise ValueError("Incomplete FULLPOT electronic data")
+            if not io_data.get("potential.discard_radial"):
+                DataValidityWarning.warn("Incomplete electronic data; radial sections will not be written")
+        if self._atoms is None:
+            self.atoms = atoms
+        out = super().set_from_atoms(atoms, io_data)
+        self.make_complete()
+        return out
+
+    def _write_overrides(self, status):
+        if status is not None:
+            yield self.SCF_INFO.SCFSTATUS, status
+
+    def save_to_file(self, file, atoms=None, *, validate="save",
+                     restart_scf=False, scf_status=None):
+        """Synchronize once, then apply output-only SCF overrides."""
+        status = "START" if restart_scf else scf_status
+        if atoms is not False:
+            if status == "START":
+                self.set_from_atoms(atoms, restart_scf=True)
+            else:
+                self.set_from_atoms(atoms)
+        with ExitStack() as stack:
+            for option, value in self._write_overrides(status):
+                stack.enter_context(temporary_option_value(option, value))
+            return super().save_to_file(file, False, validate=validate)
+
+    def is_scf_converged(self, atoms=None):
+        if atoms is None:
+            atoms = self._atoms
+        return (atoms.sprkkr_is_scf_converged() if atoms is not None
+                else self.SCF_INFO.SCFSTATUS() == "CONVERGED")
+
+    def reset(self, update_atoms=True):
+        """Reset non-mandatory native sections, optionally applying them to atoms.
+
+        Use atoms.sprkkr_reset_potential() to discard the physical electronic
+        data and regenerate the native representation from the structure.
+        """
+        for section in list(self):
+            if not section._definition.mandatory:
+                section.reset()
+        self.SCF_INFO.SCFSTATUS = "START"
+        if update_atoms and self._can_update_atoms():
+            self.update_atoms()

@@ -10,7 +10,7 @@ def _sections_magnetisation_direction_data_it_free_header(value):
 
 class MagnetisationDirectionSection(PotentialSection):
     def _depends_on(self):
-        return ["TYPES"]
+        return ["TYPES", "OCCUPATION"]
 
     def _set_from_atoms(self, atoms, write_io_data):
         self.DATA_IQ = [site.magnetisation for site in atoms.sites[write_io_data.sites_order]]
@@ -47,6 +47,8 @@ class MagnetisationDirectionSectionDefinition(PotSectionDefinition):
                 Table(
                     {"MTET_T": float, "MPHI_T": float, "MGAM_T": float},
                     numbering="IT",
+                    # POTRD reads IT as IDUMMY, then assigns rows in order.
+                    # Some real files even repeat the same printed IT.
                     free_numbering=True,
                     numbering_format="{:>10}",
                     free_header=_sections_magnetisation_direction_data_it_free_header,

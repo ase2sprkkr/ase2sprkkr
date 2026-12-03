@@ -92,8 +92,8 @@ class SiteType:
     def remesh(self, mesh, map=None):
         if map is None:
             map = {}
-        self._mesh = mesh
         self.occupation.remesh(mesh, map)
+        self._mesh = mesh
         return map
 
     def _just_one_type(self):
@@ -212,8 +212,8 @@ class SiteType:
         Set the properties of the site to the default.
         Reset the mesh and clear calculated data from all atomic types.
         """
-        self.mesh = Mesh.default()
         self.occupation._clear_data()
+        self.mesh = Mesh.default()
 
     @property
     def primary_symbol(self):

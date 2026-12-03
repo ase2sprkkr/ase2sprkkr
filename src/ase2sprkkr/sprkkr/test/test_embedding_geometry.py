@@ -31,7 +31,8 @@ def test_host_site_translation_validation_and_position():
 
 
 def test_cubic_orbit_and_unique_bulk_sites():
-    symmetry = EmbeddingSymmetry(cubic(), HostSite(0, (0, 0, 0)))
+    host = cubic()
+    symmetry = EmbeddingSymmetry(host, HostSite(0, (0, 0, 0)))
     expected = {
         HostSite(0, (1, 0, 0)), HostSite(0, (-1, 0, 0)),
         HostSite(0, (0, 1, 0)), HostSite(0, (0, -1, 0)),
@@ -50,6 +51,13 @@ def test_cubic_orbit_and_unique_bulk_sites():
     with pytest.raises(ValueError, match="does not belong"):
         symmetry.transform_displacement(shift, object())
 
+    # At a generic centre the point stabilizer is only the identity.
+    symmetry = EmbeddingSymmetry(host, np.array([0.173, 0.239, 0.391]))
+    assert len(symmetry.operations) == 1
+    site = HostSite(0, (1, 0, 0))
+    assert symmetry.equivalent_sites(site) == (site,)
+
+
 
 @pytest.mark.parametrize("host,center,site,expected", [
     (Atoms("Cu2", scaled_positions=[[.25, 0, 0], [.75, 0, 0]], cell=[2, 3, 4], pbc=True),
@@ -61,15 +69,6 @@ def test_inversion_maps_basis_site_and_cell_image(host, center, site, expected):
     symmetry = EmbeddingSymmetry(host, center)
     inversion = next(op for op in symmetry.operations if np.allclose(op.rotation, -np.eye(3)))
     assert symmetry.map_site(site, inversion) == expected
-
-
-def test_cartesian_centre_must_be_fixed_in_real_space():
-    host = cubic()
-    # At a generic centre the point stabilizer is only the identity.
-    symmetry = EmbeddingSymmetry(host, np.array([0.173, 0.239, 0.391]))
-    assert len(symmetry.operations) == 1
-    site = HostSite(0, (1, 0, 0))
-    assert symmetry.equivalent_sites(site) == (site,)
 
 
 def test_2d_symmetry_only_repeats_in_plane_and_preserves_normal():
@@ -108,9 +107,6 @@ def test_radius_and_coordination_shells_for_cubic_host():
     both = embedding_sites_within_radius(host, [center, HostSite(0, (2, 0, 0))], 0.01)
     assert set(both) == {center, HostSite(0, (2, 0, 0))}
 
-
-def test_empty_or_invalid_region_and_duplicates():
-    host = cubic()
     with pytest.raises(ValueError, match="radius"):
         embedding_sites_within_radius(host, (0, 0, 0), -1)
     with pytest.raises(ValueError, match="shells"):

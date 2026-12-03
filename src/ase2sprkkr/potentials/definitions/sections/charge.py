@@ -1,60 +1,16 @@
-from ...potential_definitions import PotSectionDefinition, PotValueDefinition
-from ...potential_sections import PotentialSection as PotSection, AtomicTypePotentialSection
-from ....common.grammar_types import NumpyArray, RawData
-from ....common.configuration_definitions import SeparatorDefinition, BaseDefinition
-import re
+from .potential import PotentialSectionDefinition, RadialSections
 
 
-def _sections_charge_fullpot_condition(value):
-    return value != ""
-
-
-def _sections_charge_fullpot_write_condition(value):
-    return value() != ""
-
-
-class ChargeSection(PotSection):
-    pass
-
-
-class ChargesSection(AtomicTypePotentialSection):
+class ChargesSection(RadialSections):
     property_name = "charge"
     property_label = "radial charge"
 
 
-class ChargeSectionDefinition(PotSectionDefinition):
-    def __init__(self, name="CHARGE", **kwargs):
-        V = PotValueDefinition
-        members = [
-            V("TYPE", int),
-            V(
-                "DATA",
-                NumpyArray(
-                    dtype=float,
-                    trivial_parsing=True,
-                    line_length=100,
-                    shape=(2, -1),
-                    ends_with=re.compile("\n?(={79}|-{79}|NFP)"),
-                    item_format="% .14E",
-                    indented=1,
-                ),
-                name_in_grammar=False,
-            ),
-            V(
-                "FULLPOT",
-                RawData(ends_with=re.compile("\n?(={79})"), condition=_sections_charge_fullpot_condition),
-                is_required=False,
-                name_in_grammar=False,
-                write_condition=_sections_charge_fullpot_write_condition,
-            ),
-            SeparatorDefinition("=", length=79),
-        ]
-        super().__init__(
-            name, members, has_hidden_members=True, is_repeated=BaseDefinition.Repeated.LIST_SECTION, is_optional=True
-        )
-
-    result_class = ChargeSection
+class ChargeSectionDefinition(PotentialSectionDefinition):
     repeated_class = ChargesSection
+
+    def __init__(self, name="CHARGE", **kwargs):
+        super().__init__(name, **kwargs)
 
 
 section = ChargeSectionDefinition

@@ -17,6 +17,7 @@ from .sections import (
     ChargeMomentsSectionDefinition,
     MagnetisationDirectionSectionDefinition,
     MomentsSectionDefinition,
+    CoreStatesSectionDefinition,
 )
 
 
@@ -83,7 +84,12 @@ def fce():
     Section("POTENTIAL", cls=PotentialSectionDefinition)
     Section("CHARGE", cls=ChargeSectionDefinition)
     Section("MOMENTS", cls=MomentsSectionDefinition)
+    from .sections.orbital import OrbitalPotentialSectionDefinition
 
+    for name in ("VECTOR-POTENTIAL", "VECPOT-BREITINT", "SELF-ENERGY"):
+        Section(name, cls=OrbitalPotentialSectionDefinition)
+
+    Section("CORE STATES", cls=CoreStatesSectionDefinition)
     return PotentialDefinition(sections)
 
 

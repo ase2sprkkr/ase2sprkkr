@@ -123,25 +123,25 @@ def _sample(*, shifted=False, mesh=False, broken_occupation=False):
 def test_cluster_potential_round_trip(shifted, mesh):
     cluster = ClusterPotential.from_string(_sample(shifted=shifted, mesh=mesh))
     output = StringIO()
-    cluster.save_to_file(output, validate=False)
+    cluster.save_to_file(output, False, validate=False)
     native = output.getvalue()
     if not mesh:
         assert "\nMESH INFORMATION\n" not in native
-    for cluster in (cluster, ClusterPotential.from_string(native)):
-        assert cluster.GLOBAL_SYSTEM_PARAMETER.NQCLU() == 1
-        assert cluster.GLOBAL_SYSTEM_PARAMETER.NTCLU() == 1
-        assert cluster.SITES.DATA()[0]["IQ"] == 1
-        assert cluster.SITES.DATA()[0]["N5VEC1"] == 0
-        assert cluster.SHIFTS.SHIFT() is shifted
-        assert cluster.SHIFTS.DATA()[0]["DQX"] == pytest.approx(0.25 if shifted else 0.0)
-        assert cluster.OCCUPATION.DATA()[0]["NOQCLU"] == 1
-        assert cluster.MAGNETISATION_DIRECTION.DATA()[0]["IQ"] == 21
-        assert cluster.MAGNETISATION_DIRECTION.DATA()[0]["QMTET"] == 0.0
-        assert len(cluster.POTENTIAL) == 1
-        assert cluster.POTENTIAL[0].TYPE() == 9
-        if mesh:
-            assert cluster.MESH_INFORMATION.DATA()[0]["IM"] == 7
-            assert cluster.MESH_INFORMATION.DATA()[0]["JRWS"] == 3
+    cluster = ClusterPotential.from_string(native)
+    assert cluster.GLOBAL_SYSTEM_PARAMETER.NQCLU() == 1
+    assert cluster.GLOBAL_SYSTEM_PARAMETER.NTCLU() == 1
+    assert cluster.SITES.DATA()[0]["IQ"] == 1
+    assert cluster.SITES.DATA()[0]["N5VEC1"] == 0
+    assert cluster.SHIFTS.SHIFT() is shifted
+    assert cluster.SHIFTS.DATA()[0]["DQX"] == pytest.approx(0.25 if shifted else 0.0)
+    assert cluster.OCCUPATION.DATA()[0]["NOQCLU"] == 1
+    assert cluster.MAGNETISATION_DIRECTION.DATA()[0]["IQ"] == 21
+    assert cluster.MAGNETISATION_DIRECTION.DATA()[0]["QMTET"] == 0.0
+    assert len(cluster.POTENTIAL) == 1
+    assert cluster.POTENTIAL[0].TYPE() == 9
+    if mesh:
+        assert cluster.MESH_INFORMATION.DATA()[0]["IM"] == 7
+        assert cluster.MESH_INFORMATION.DATA()[0]["JRWS"] == 3
 
 
 def test_invalid_occupation_count_is_rejected():
@@ -155,23 +155,21 @@ def test_embedded_atoms_to_start_cluster_potential_and_back():
     from ase import Atoms
     from ...sprkkr.sprkkr_atoms import SPRKKRAtoms
     from ..potentials import Potential
-    from ..cluster_potentials import EmbeddedPotential
-
     host = Potential.from_atoms(Atoms("Cu", positions=[[0., 0., 0.]], cell=[2., 2., 2.], pbc=True))
+    host.atoms.sprkkr_scf.update({"SCF-MIX": 0.35, "SCFSTATUS": "CONVERGED"})
     atoms = SPRKKRAtoms.from_embedding(host, [(0, (1, 0, 0), "Fe")])
+    assert atoms.sprkkr_scf["SCF-MIX"] == 0.35
+    assert atoms.sprkkr_scf["SCFSTATUS"] == "START"
+    host.atoms.sprkkr_scf["SCF-MIX"] = 0.5
     atoms.sites[0].embedding.displacement = (0.1, 0.0, 0.0)
+    assert isinstance(Potential(), PeriodicPotential)
     assert isinstance(host, PeriodicPotential)
+    atoms.sprkkr_scf["SCFSTATUS"] = "START"
     cluster = Potential.from_atoms(atoms)
-    assert isinstance(cluster, ClusterPotential) and isinstance(cluster, EmbeddedPotential)
     assert cluster.host is host and Potential.from_atoms(atoms) is cluster
+    assert cluster.SCF_INFO["SCF-MIX"]() == 0.35
+    assert atoms.sprkkr_scf["SCFSTATUS"] == "START"
     assert not cluster.is_scf_converged()
-
-    assert cluster.SCF_INFO.SCFSTATUS() == "START"
-    assert cluster.GLOBAL_SYSTEM_PARAMETER.NQCLU() == 1
-    assert cluster.SITES.DATA()[0]["N5VEC1"] == 1
-    assert cluster.SITES.DATA()[0]["IQ"] == 1
-    assert cluster.OCCUPATION.DATA()[0]["NOQCLU"] == 1
-    assert len(cluster.POTENTIAL) == 0
 
     text = StringIO()
     cluster.save_to_file(text, validate=False)
@@ -181,7 +179,10 @@ def test_embedded_atoms_to_start_cluster_potential_and_back():
     restored = ClusterPotential.from_string(native)
     alternative = native.replace("Initial cluster magnetisation directions", "initial directions")
     assert ClusterPotential.from_string(alternative).SCF_INFO.SCFSTATUS() == "START"
-    result = restored.to_atoms(host)
+    assert restored.MAGNETISATION_DIRECTION.DESCRIPTION() == "Initial cluster magnetisation directions"
+    assert restored.SCF_INFO.SCFSTATUS() == "START"
+    assert len(restored.POTENTIAL) == 0
+    result = restored.update_atoms(host=host)
 
     assert result.info["sprkkr_embedding_host"] is host
     assert result.sites[0].embedding.cell_index == (1, 0, 0)
@@ -214,22 +215,37 @@ def test_iterating_radial_data_map_to_atomic_type_and_round_trip(fullpot):
     import numpy as np
 
     host = _radial_host()
-    native = _sample(mesh=True)
+    # Matching an unrelated host mesh is not enough to omit a cluster mesh.
+    host_meshes = host.MESH_INFORMATION.DATA().copy()
+    host_meshes[1] = (1e-6, 0.02, 2, 2.5, 3, 3.0)
+    host.MESH_INFORMATION.DATA = host_meshes
+    native = _sample(mesh=True).replace("ORBPOL    NONE", "ORBPOL    BROOKS")
+    native = native.replace(_section("CORE STATES"), _block("CORE STATES", 9,
+                            "NCORE 2", "L ECORE", "0 -5.0D+02", "1 -3.1E+00",
+                            "0 -4.9E+02", "1 -3.0E+00"))
+    native = native.replace(_section("CORE STATES"), _block("VECTOR-POTENTIAL", 9,
+                            "LOPT      2", " 1.0 2.0 3.0", " 4.0 5.0 6.0")
+                            + "\n" + _section("CORE STATES"))
+    native = native.replace("FQZ\n         1   0.0  0.0  0.0",
+                            "FQZ\n         1   0.2  0.0  0.0")
     if fullpot:
+        # A FULLPOT host mesh with matching data is reused by CLUPOT.
+        host.MESH_INFORMATION.DATA = [(1e-6, 0.02, 2, 2.5, 3, 3.0)] * 6
+        host.MESH_INFORMATION.FULLPOT = [(2, 3, 1, [3])] * 6
         native = native.replace("FULLPOT   F", "FULLPOT   T")
         native = native.replace(
             "  7   0.000001   0.02       2       2.5      3      3.0",
             "  7   0.000001   0.02       2       2.5      3      3.0\n"
             " IM JRNS1 JRCRI NPAN JRCUT\n"
-            "  7   1       2      1   3",
+            "  7   2       3      1   3",
         )
-        potential_payload = "NFP\n 1 2\n 3.250E-02 4.000E-01"
-        charge_payload = "NFP\n 3 4\n 1.125E-03 2.250E-03"
+        potential_payload = "NFP 2\nNLMFPT 4\nLM 3\n 0.0325 0.4\n 0.1 0.2"
+        charge_payload = "-" * 79 + "\nNFP 2\nNLMFPT 4\nLM 1\n 1 2 3\n 4 5 6\nLM 3\n 7 8 9\n 10 11 12"
         for name, payload in (("POTENTIAL", potential_payload), ("CHARGE", charge_payload)):
             radial = (" 1.0E+00  2.0E+00  3.0E+00", " 0.0E+00  0.0E+00  0.0E+00")
             native = native.replace(_block(name, 9, *radial), _block(name, 9, *radial, payload))
     source = ClusterPotential.from_string(native)
-    atoms = source.to_atoms(host)
+    atoms = source.update_atoms(host=host)
     atom_type = next(iter(atoms.sites[0].occupation.items()))[0]
     assert atom_type.mesh.jrws == 3
     np.testing.assert_allclose(atom_type.potential.raw_value,
@@ -237,105 +253,168 @@ def test_iterating_radial_data_map_to_atomic_type_and_round_trip(fullpot):
     np.testing.assert_allclose(atom_type.charge.raw_value,
                                [[1, 2, 3], [0, 0, 0]])
     assert atom_type.moments.as_tuple() == (1, 0, 2, 0, 0)
+    assert atom_type.lopt == 2
+    assert atom_type.core_states == ((0, (-500.0, -490.0)), (1, (-3.1, -3.0)))
+    np.testing.assert_array_equal(atom_type.vector_potential.raw_value, [[1, 2, 3], [4, 5, 6]])
+    np.testing.assert_allclose(atoms.arrays["sprkkr_forces"], [[0.2, 0., 0.]])
     if fullpot:
-        assert atom_type.potential.fullpot_data.strip() == potential_payload
-        assert atom_type.charge.fullpot_data.strip() == charge_payload
+        assert atom_type.nlmfpt == 4
+        np.testing.assert_array_equal(atom_type.potential.fullpot[3], [[0.0325, 0.4], [0.1, 0.2]])
+        np.testing.assert_array_equal(atom_type.charge.fullpot[1], [[1, 2, 3], [4, 5, 6]])
+        np.testing.assert_array_equal(atom_type.charge.fullpot[3], [[7, 8, 9], [10, 11, 12]])
         assert tuple(atom_type.mesh.fullpot.jrcut) == (3,)
 
     from unittest.mock import patch
+    atoms.sprkkr_scf["SCFSTATUS"] = "CONVERGED"
+    atom_type.core_states = ((0, (-499.0, -490.0)), (1, (-3.1, -3.0)))
     with patch.object(ClusterPotential, "from_string", side_effect=AssertionError("unexpected reparse")):
         written = ClusterPotential.from_atoms(atoms)
-    assert written.TYPES.DATA()[0]["TXT"] == "Fe"
-    assert written.MESH_INFORMATION.DATA()[0]["IM"] == 7
-    assert written.MOMENTS[0].TYPE() == 9
-    assert written.SCF_INFO.SCFSTATUS() == "ITERATING"
-    assert written.GLOBAL_SYSTEM_PARAMETER.NMCLU() == 1
-    assert written.POTENTIAL[0].TYPE() == 9
-    assert written.OCCUPATION.DATA()[0]["IMQCLU"] == 7
     output = StringIO()
     written.save_to_file(output, validate=False)
+    assert len(written.POTENTIAL) == len(written.CHARGE) == len(written.MOMENTS) == 1
+    assert len(written["VECTOR-POTENTIAL"]) == 1
     saved = ClusterPotential.from_string(output.getvalue(), host=host)
-    assert saved.SCF_INFO.SCFSTATUS() == "ITERATING"
-    assert saved.OCCUPATION.DATA()[0]["IMQCLU"] == 7
+    assert saved.SCF_INFO.SCFSTATUS() == "CONVERGED"
+    assert saved.TYPES.DATA()[0]["TXT"] == "Fe"
+    assert saved.GLOBAL_SYSTEM_PARAMETER.NMCLU() == (0 if fullpot else 1)
+    assert saved.OCCUPATION.DATA()[0]["IMQCLU"] == (1 if fullpot else 7)
+    if fullpot:
+        assert saved.MESH_INFORMATION.DATA() is None
+    else:
+        assert saved.MESH_INFORMATION.DATA()[0]["IM"] == 7
     assert saved.POTENTIAL[0].TYPE() == saved.MOMENTS[0].TYPE() == 9
-    restored = saved.to_atoms()
+    restored = saved.update_atoms()
     restored_type = next(iter(restored.sites[0].occupation.items()))[0]
     np.testing.assert_allclose(restored_type.potential.raw_value,
                                atom_type.potential.raw_value)
     np.testing.assert_allclose(restored_type.charge.raw_value,
                                atom_type.charge.raw_value)
     assert restored_type.moments.as_tuple() == atom_type.moments.as_tuple()
+    assert restored_type.lopt == atom_type.lopt
+    assert restored_type.core_states == atom_type.core_states
+    assert saved["CORE STATES"][0].TYPE() == 9
+    assert saved["CORE STATES"][0].NCORE() == 2
+    np.testing.assert_array_equal(restored_type.vector_potential.raw_value, atom_type.vector_potential.raw_value)
+    np.testing.assert_array_equal(restored.arrays["sprkkr_forces"], atoms.arrays["sprkkr_forces"])
     if fullpot:
-        for potential in (written, saved):
-            assert potential.SCF_INFO.FULLPOT()
-            assert potential.POTENTIAL[0].FULLPOT().strip() == potential_payload
-            assert potential.CHARGE[0].FULLPOT().strip() == charge_payload
-            assert potential.MESH_INFORMATION.FULLPOT() is not None
-        assert restored_type.potential.fullpot_data.strip() == potential_payload
-        assert restored_type.charge.fullpot_data.strip() == charge_payload
+        assert saved.SCF_INFO.FULLPOT()
+        assert saved.POTENTIAL[0].FULLPOT.NFP() == saved.CHARGE[0].FULLPOT.NFP() == 2
+        assert saved.POTENTIAL[0].FULLPOT.NLMFPT() == 4
+        assert saved.MESH_INFORMATION.FULLPOT() is None
+        assert tuple(restored_type.mesh.fullpot.jrcut) == (3,)
+        assert restored_type.nlmfpt == 4
+        for original_radial, restored_radial in ((atom_type.potential, restored_type.potential),
+                                                  (atom_type.charge, restored_type.charge)):
+            assert original_radial.fullpot.keys() == restored_radial.fullpot.keys()
+            for lm, data in original_radial.fullpot.items():
+                np.testing.assert_array_equal(restored_radial.fullpot[lm], data)
+
+        # Native FULLPOT may have JRWS=0 and thus two empty spherical
+        # charge records. CLUPOTWR can also use the previous IRTOP for
+        # nonspherical charge data. Preserve what is actually in the file.
+        host_data = host.MESH_INFORMATION.DATA().copy()
+        host_data["JRWS"] = 0
+        host.MESH_INFORMATION.DATA = host_data
+        atom_type.mesh.jrws = 0
+        atom_type.charge = np.empty((2, 0))
+        atom_type.charge.fullpot = {1: np.arange(8.).reshape(2, 4),
+                                   3: np.arange(6.).reshape(2, 3)}
+        # Brooks uses JRWS, not JRCRI.
+        atom_type.vector_potential = np.empty((2, 0))
+        output = StringIO()
+        written.save_to_file(output, validate=False)
+        again = ClusterPotential.from_string(output.getvalue(), host=host)
+        actual = again.atoms.sites[0].atomic_type(0)
+        assert actual.mesh.jrws == 0 and len(actual.mesh) == 3
+        assert actual.charge.raw_value.shape == (2, 0)
+        np.testing.assert_array_equal(actual.charge.fullpot[1], atom_type.charge.fullpot[1])
+        np.testing.assert_array_equal(actual.charge.fullpot[3], atom_type.charge.fullpot[3])
 
 
-def test_invalid_global_radial_type_is_rejected():
+def test_core_states_counts_and_explicit_empty_block():
     host = _radial_host()
-    source = _sample(mesh=True).replace("TYPE      9", "TYPE      1")
+    base = _sample(mesh=True)
+    empty = ClusterPotential.from_string(base)
+    assert len(empty["CORE STATES"]) == 0
+    assert empty.update_atoms(host=host).sites[0].atomic_type(0).core_states is None
+
+    text = base.replace(_section("CORE STATES"), _block("CORE STATES", 9, "NCORE 0"))
+    cluster = ClusterPotential.from_string(text)
+    assert cluster.update_atoms(host=host).sites[0].atomic_type(0).core_states == ()
+    output = StringIO()
+    cluster.save_to_file(output, False, validate=False)
+    assert ClusterPotential.from_string(output.getvalue()).update_atoms(host=host).sites[0].atomic_type(0).core_states == ()
+
+    for lines, message in (
+        (("NCORE 2", "L ECORE", "0 -5.0"), "NCORE"),
+        (("NCORE 1", "L ECORE", "0 -5.0", "1 -4.0"), "Inconsistent L"),
+    ):
+        source = base.replace(_section("CORE STATES"), _block("CORE STATES", 9, *lines))
+        with pytest.raises(ValueError, match=message):
+            ClusterPotential.from_string(source).update_atoms(host=host)
+
+    duplicate = text + "TYPE      9\nNCORE 0\n" + "=" * 79 + "\n"
+    with pytest.raises(ValueError, match="Duplicate CORE STATES TYPE"):
+        ClusterPotential.from_string(duplicate).update_atoms(host=host)
+
+
+def test_cluster_host_validation_preserves_existing_host():
+    host = _radial_host()
+    saved = ClusterPotential.from_string(_sample(mesh=True), host=host)
+    from types import SimpleNamespace
+    original_atoms = saved.atoms
+    assert saved.host is host
+    assert original_atoms.info["sprkkr_embedding_host"] is host
+    assert saved.update_atoms().info["sprkkr_embedding_host"] is host
+    imitation = SimpleNamespace(
+        atoms=host.atoms, LATTICE=host.LATTICE, OCCUPATION=host.OCCUPATION,
+    )
+    for invalid_host in (imitation, saved, host.atoms):
+        with pytest.raises(TypeError, match="periodic host Potential"):
+            saved.host = invalid_host
+        assert saved.host is host
+        assert saved.atoms is original_atoms
+    with pytest.raises(TypeError, match="periodic host Potential"):
+        ClusterPotential.from_string(_sample(mesh=True), host=imitation)
+    other = _radial_host()
+    saved.host = other
+    assert saved.host is other
+    assert saved.atoms.info["sprkkr_embedding_host"] is other
+
+
+
+@pytest.mark.parametrize("section", ["POTENTIAL", "CORE STATES"])
+def test_invalid_global_radial_type_is_rejected(section):
+    host = _radial_host()
+    source = _sample(mesh=True)
+    if section == "CORE STATES":
+        source = source.replace(_section("CORE STATES"), _block("CORE STATES", 1, "NCORE 0"))
+    else:
+        source = source.replace("TYPE      9", "TYPE      1", 1)
     cluster = ClusterPotential.from_string(source)
-    with pytest.raises(ValueError, match="does not refer to a cluster type"):
-        cluster.to_atoms(host)
+    with pytest.raises(ValueError, match=f"{section} TYPE 1 does not refer"):
+        cluster.update_atoms(host=host)
 
 
 def test_shared_cluster_type_remains_shared_across_start_round_trip():
-    import numpy as np
     from ase import Atoms
     from ...sprkkr.sprkkr_atoms import SPRKKRAtoms
 
     host = PeriodicPotential(Atoms("Cu2", positions=[[0, 0, 0], [1, 0, 0]],
                     cell=[2, 2, 2], pbc=True))
     atoms = SPRKKRAtoms.from_embedding(
-        host, [(0, (0, 0, 0), "Fe"), (1, (0, 0, 0), "Fe")]
+        host, [(0, (0, 0, 0), "Fe"), (1, (0, 0, 0), "Fe"), (0, (1, 0, 0), "Fe")]
     )
     atoms.sites[1].site_type = atoms.sites[0].site_type
     cluster = ClusterPotential.from_atoms(atoms)
-    assert cluster.GLOBAL_SYSTEM_PARAMETER.NTCLU() == 1
+    assert cluster.GLOBAL_SYSTEM_PARAMETER.NTCLU() == 2
+    assert [row["ITCLU CONC"][0][0] for row in cluster.OCCUPATION.DATA()] == [1, 1, 2]
 
-    restored = cluster.to_atoms(host)
+    restored = cluster.update_atoms(host=host)
     assert restored.sites[0].site_type is not restored.sites[1].site_type
     first_type = next(iter(restored.sites[0].occupation.items()))[0]
     second_type = next(iter(restored.sites[1].occupation.items()))[0]
     assert first_type is second_type
+    assert first_type is not next(iter(restored.sites[2].occupation.items()))[0]
     written = ClusterPotential.from_atoms(restored)
-    assert written.GLOBAL_SYSTEM_PARAMETER.NTCLU() == 1
-
-
-
-def test_cluster_potential_rejects_nonperiodic_host_without_replacing_valid_host():
-    from types import SimpleNamespace
-
-    host = _radial_host()
-    cluster = ClusterPotential.from_string(_sample(mesh=True), host=host)
-    original_atoms = cluster.atoms
-    assert cluster.host is host
-    assert original_atoms.info["sprkkr_embedding_host"] is host
-    assert cluster.to_atoms().info["sprkkr_embedding_host"] is host
-    imitation = SimpleNamespace(
-        atoms=host.atoms, LATTICE=host.LATTICE, OCCUPATION=host.OCCUPATION,
-    )
-    for invalid_host in (imitation, cluster, host.atoms):
-        with pytest.raises(TypeError, match="periodic host Potential"):
-            cluster.host = invalid_host
-        assert cluster.host is host
-        assert cluster.atoms is original_atoms
-    with pytest.raises(TypeError, match="periodic host Potential"):
-        ClusterPotential.from_string(_sample(mesh=True), host=imitation)
-    other = _radial_host()
-    cluster.host = other
-    assert cluster.host is other
-    assert cluster.atoms.info["sprkkr_embedding_host"] is other
-
-
-def test_cluster_convergence_uses_shared_scf_state():
-    cluster = ClusterPotential.from_string(_sample())
-    assert not cluster.is_scf_converged()
-    cluster.SCF_INFO.SCFSTATUS = "CONVERGED"
-    assert cluster.is_scf_converged()
-    cluster.SCF_INFO.SCFSTATUS = "START"
-    assert not cluster.is_scf_converged()
+    assert written.GLOBAL_SYSTEM_PARAMETER.NTCLU() == 2

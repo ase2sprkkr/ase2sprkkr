@@ -68,37 +68,24 @@ class TestSPRKKRAtoms:
         assert atoms.sites[2].site_type is not added_type
         assert atoms.sites[2] is not added.sites[0]
 
-    def test_extend_spacegroup_kinds(self):
-        atoms = SPRKKRAtoms("NaCl")
-        atoms.arrays["spacegroup_kinds"] = np.array([0, 1])
-        atoms.info["occupancy"] = {
-            "0": {"Na": 1.0},
-            "1": {"Cl": 1.0},
+    @pytest.mark.parametrize("occupied", (False, True))
+    def test_extend_spacegroup_kinds(self, occupied):
+        atoms = SPRKKRAtoms("NaCl" if occupied else "Na")
+        added = SPRKKRAtoms("NaCl" if occupied else "Cl")
+        kinds = np.arange(len(atoms))
+        for obj in (atoms, added):
+            obj.arrays["spacegroup_kinds"] = kinds.copy()
+        expected = {
+            "0": {"Na": 1.0}, "1": {"Cl": 1.0},
+            "2": {"Na": 0.5, "K": 0.5}, "3": {"Cl": 0.5, "I": 0.5},
         }
-
-        added = SPRKKRAtoms("NaCl")
-        added.arrays["spacegroup_kinds"] = np.array([0, 1])
-        added.info["occupancy"] = {
-            "0": {"Na": 0.5, "K": 0.5},
-            "1": {"Cl": 0.5, "I": 0.5},
-        }
-
+        if occupied:
+            atoms.info["occupancy"] = {key: expected[key] for key in ("0", "1")}
+            added.info["occupancy"] = {"0": expected["2"], "1": expected["3"]}
         atoms.extend(added)
-
-        np.testing.assert_array_equal(atoms.arrays["spacegroup_kinds"], [0, 1, 2, 3])
-        assert atoms.info["occupancy"]["0"] == {"Na": 1.0}
-        assert atoms.info["occupancy"]["1"] == {"Cl": 1.0}
-        assert atoms.info["occupancy"]["2"] == {"Na": 0.5, "K": 0.5}
-        assert atoms.info["occupancy"]["3"] == {"Cl": 0.5, "I": 0.5}
-
-        atoms = SPRKKRAtoms("Na")
-        atoms.arrays["spacegroup_kinds"] = np.array([0])
-        added = SPRKKRAtoms("Cl")
-        added.arrays["spacegroup_kinds"] = np.array([0])
-
-        atoms.extend(added)
-
-        np.testing.assert_array_equal(atoms.arrays["spacegroup_kinds"], [0, 1])
+        np.testing.assert_array_equal(atoms.arrays["spacegroup_kinds"], np.arange(len(atoms)))
+        if occupied:
+            assert atoms.info["occupancy"] == expected
 
     def test_atoms(self):
         atoms = Atoms("NaCl")
@@ -122,7 +109,7 @@ class TestSPRKKRAtoms:
         atoms.sites[1].site_type = atoms.sites[0].site_type
         atoms.compute_sites_symmetry()
 
-    def test_symmetry(self, licl_supercell):
+    def test_symmetry(self, licl_supercell, monkeypatch):
         atoms = licl_supercell.copy()
         SPRKKRAtoms.promote_ase_atoms(atoms)
 
@@ -156,6 +143,27 @@ class TestSPRKKRAtoms:
         shared(False)
         SPRKKRAtoms.promote_ase_atoms(atoms, symmetry=True)
         shared(True)
+
+        first, second = atoms.sites[1], atoms.sites[3]
+        with pytest.raises(RuntimeError):
+            first.occupation["Cl"] = 0.5
+        kinds_before = atoms.arrays["spacegroup_kinds"].copy()
+        indexes = first.site_type.index()
+        kind = int(kinds_before[indexes[0]])
+        assert np.all(kinds_before[indexes] == kind)
+        with monkeypatch.context() as patch:
+            patch.setattr(atoms.spacegroup_info, "update_spacegroup_kinds",
+                          lambda *a, **kw: pytest.fail("ordinary occupation mutation rebuilt spacegroup kinds"))
+            first.site_type.occupation.replace_type("Cl", "I")
+            np.testing.assert_array_equal(atoms.arrays["spacegroup_kinds"], kinds_before)
+            assert np.all(atoms.numbers[indexes] == 53)
+            assert atoms.info["occupancy"][str(kind)] == {"I": 1.0}
+        first.site_type.occupation["Cl"] = 0.4
+        first.site_type.occupation["I"] = 0.6
+        assert atoms.symbols[1] == atoms.symbols[3] == "I"
+        first.break_symmetry()
+        first.occupation["Cl"] = 0.7
+        assert atoms.symbols[1] == "Cl" and atoms.symbols[3] == "I"
 
     @pytest.mark.parametrize("mixed", (False, True))
     def test_occupancy(self, licl_supercell, mixed):

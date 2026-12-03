@@ -17,7 +17,7 @@ def cluster():
     return c
 
 
-def test_change_host_lattice_preserves_embedding_displacement_and_source():
+def test_host_lattice_change_and_repeat_preserve_embedding_and_source():
     c = cluster()
     old_positions = c.positions.copy()
     with pytest.raises(ValueError, match="site count"):
@@ -33,12 +33,9 @@ def test_change_host_lattice_preserves_embedding_displacement_and_source():
     np.testing.assert_array_equal(result.arrays["sprkkr_embedding"],
                                   c.arrays["sprkkr_embedding"])
     np.testing.assert_allclose(c.embedding_host.cell, np.diag([2, 2, 4]))
-    assert result.info["sprkkr_embedding_scf_status"] == "START"
+    assert result.sprkkr_scf["SCFSTATUS"] == "START"
     np.testing.assert_array_equal(c.positions, old_positions)
 
-
-def test_repeat_host_remaps_negative_cell_indices_without_replicating_cluster():
-    c = cluster()
     result = repeat_embedded_host(c, (2, 3, 1))
     assert len(result) == 2
     assert len(result.embedding_host) == 12

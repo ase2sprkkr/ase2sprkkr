@@ -4,10 +4,6 @@ from ...potential_sections import ASEArraySection
 from ....common.grammar_types import Table
 
 
-class ChargeMomentsSection(ASEArraySection):
-    pass
-
-
 class ChargeMomentsSectionDefinition(PotSectionDefinition):
     array_name = "charge_moments"
 
@@ -31,7 +27,7 @@ class ChargeMomentsSectionDefinition(PotSectionDefinition):
         ]
         super().__init__(name, members, has_hidden_members=True, is_optional=True)
 
-    result_class = ChargeMomentsSection
+    result_class = ASEArraySection
 
 
 section = ChargeMomentsSectionDefinition

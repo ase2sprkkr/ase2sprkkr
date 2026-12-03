@@ -5,50 +5,35 @@ from ..common.decorators import cached_property
 
 
 def _equivalent_meshes(left, right):
-    """Compare spherical and full-potential mesh parameters, not identity."""
-    if not all(hasattr(mesh, "to_tuple") and hasattr(mesh, "fullpot_tuple")
-               for mesh in (left, right)):
-        return False
-    if left.to_tuple() != right.to_tuple():
-        return False
-    full_left = left.fullpot_tuple()
-    full_right = right.fullpot_tuple()
-    if full_left is None or full_right is None:
-        return full_left is full_right
-    return (
-        full_left[:3] == full_right[:3]
-        and np.array_equal(full_left[3], full_right[3])
-    )
+    return left is not None and right is not None and left.signature == right.signature
 
 
 class RadialValue:
     def __init__(self, value, mesh, fullpot=None):
         self._value = np.asarray(value)
         self._mesh = mesh
-        self.fullpot = fullpot
+        self.fullpot = fullpot  # native LM -> two radial components, or None
+
+    def _coordinates(self):
+        if getattr(self._mesh, "fullpot", None) is None:
+            return self._mesh.coors
+        length = self._value.shape[-1]
+        if length > self._mesh.sphere_size:
+            return self._mesh.coors  # raises for unknown outer panel coordinates
+        return self._mesh.sphere_coors[:length]
 
     @cached_property
     def interpolator(self):
-        def inter(x):
-            return self._mesh.interpolator(x)
+        shape = self._value.shape[:-1]
+        coors = self._coordinates()
+        if not shape:
+            return self._mesh.interpolator_for_coors(coors, self._value)
 
-        ndim = self._value.ndim
-        if ndim == 1:
-            return inter(self._value)
-
-        shape = self._value.shape[0]
-
-        inters = [inter(self._value[i]) for i in range(shape)]
+        inters = [self._mesh.interpolator_for_coors(coors, row)
+                  for row in self._value.reshape(-1, self._value.shape[-1])]
 
         def multiinter(x):
-            if isinstance(x, np.ndarray):
-                sx = (shape,) + x.shape
-            else:
-                sx = (shape,)
-            out = np.empty(sx)
-            for i in range(shape):
-                out[i] = inters[i](x)
-            return out
+            return np.asarray([inter(x) for inter in inters]).reshape(shape + np.shape(x))
 
         return multiinter
 
@@ -58,41 +43,29 @@ class RadialValue:
 
     @mesh.setter
     def mesh(self, mesh):
-        if mesh is self._mesh:
-            return
-        if not self._mesh:
-            self._mesh = mesh
-            return
-        if self.fullpot and _equivalent_meshes(self._mesh, mesh):
-            # Equivalent meshes must not interpolate away numerical precision,
-            # especially when copying a native non-spherical potential.
-            self._mesh = mesh
-            return
-        if self.fullpot:
-            raise ValueError(
-                "Non-spherical FULLPOT data cannot be remeshed: "
-                "the native coefficients must remain on their original mesh"
-            )
-        value = self.interpolate(mesh.coors)
-        self._mesh = mesh
-        self._value = value
+        if mesh is not self._mesh:
+            self._assign_mesh(mesh, self._values_for_mesh(mesh))
+
+    def _values_for_mesh(self, mesh):
+        if mesh is self._mesh or self._mesh is None or _equivalent_meshes(self._mesh, mesh):
+            return self._value
+        if self.fullpot is not None or getattr(self._mesh, "fullpot", None) is not None:
+            raise ValueError("FULLPOT data cannot be remeshed without native panel coordinates")
+        return self.interpolate(mesh.coors)
+
+    def _assign_mesh(self, mesh, values):
+        self._mesh, self._value = mesh, values
+        self.__dict__.pop("interpolator", None)
 
     def copy(self, mesh=None, *, shallow=False):
-        """Copy the radial container, optionally sharing its numerical values.
-
-        A different, non-equivalent mesh still requires interpolation and new
-        values, even for a shallow copy.
-        """
+        """Copy the radial container; interpolate only for a different mesh."""
+        mesh = self.mesh if mesh is None else mesh
+        values = self._values_for_mesh(mesh)
         out = copy.copy(self)
-        # Default copies own their values even on an equivalent mesh. Sharing
-        # is reserved for callers explicitly requesting a shallow copy.
-        out._value = self._value if shallow else np.copy(self._value)
-        out.__dict__.pop("interpolator", None)
-        if mesh is not None and self._mesh is not mesh:
-            if _equivalent_meshes(self._mesh, mesh):
-                out._mesh = mesh
-            else:
-                out.mesh = mesh
+        out._assign_mesh(mesh, values.copy() if values is self._value and not shallow else values)
+        if self.fullpot is not None:
+            out.fullpot = {lm: data if shallow else data.copy()
+                           for lm, data in self.fullpot.items()}
         return out
 
     def for_mesh(self, mesh):
@@ -110,30 +83,6 @@ class RadialValue:
     def raw_value(self):
         return self._value
 
-    @property
-    def fullpot_data(self):
-        """Native non-spherical FULLPOT block, preserved without reinterpretation.
-
-        Unlike the spherical 2-row array, the non-spherical coefficients are
-        stored as an opaque native payload. This permits lossless file
-        round-trips without assuming an undocumented coefficient layout.
-        """
-        return self._fullpot_data
-
-    @fullpot_data.setter
-    def fullpot_data(self, value):
-        if value is not None and not isinstance(value, str):
-            raise TypeError("FULLPOT radial data must be a native text block or None")
-        self._fullpot_data = value or None
-
-    @property
-    def fullpot(self):
-        """Alias for the native non-spherical radial contribution."""
-        return self.fullpot_data
-
-    @fullpot.setter
-    def fullpot(self, value):
-        self.fullpot_data = value
 
 
 class RadialCharge(RadialValue):
@@ -215,4 +164,4 @@ class RadialPotential(RadialValue):
 
     @property
     def zr(self):
-        return self.z / self._mesh.coors
+        return self.z / self._coordinates()

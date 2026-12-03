@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from ..cluster_potentials import EmbeddedPotential
+from .test_restart_scf import check_native_numeric_blocks
 from ..potential_base import Potential
 from ...sprkkr.calculator import SPRKKR
 
@@ -15,10 +16,11 @@ CLUSTER = EXAMPLES / "Fe3CoFe3.clu.iterating.pot"
 HOST = EXAMPLES / "Fe3CoFe3.host.pot"
 
 
-@pytest.mark.parametrize("reader,shallow", [(Potential, False), (EmbeddedPotential, True)])
-def test_computed_cluster_atoms_and_radial_restart_round_trip(tmp_path, reader, shallow):
+@pytest.mark.smoke
+def test_computed_cluster_atoms_and_radial_restart_round_trip(tmp_path):
     host = Potential.from_file(HOST)
-    cluster = reader.from_file(CLUSTER, host=host)
+    cluster = Potential.from_file(CLUSTER, atoms=False, host=host)
+    check_native_numeric_blocks(cluster)
     assert isinstance(cluster, EmbeddedPotential)
     assert cluster.SCF_INFO.SCFSTATUS() == "ITERATING"
     assert cluster.SCF_INFO.SCF_ITER() == 34
@@ -46,40 +48,51 @@ def test_computed_cluster_atoms_and_radial_restart_round_trip(tmp_path, reader, 
         )
 
     source = cluster
-    copied = atoms.copy(shallow=shallow)
+    copies = []
+    for shallow in (False, True):
+        copied = atoms.copy(shallow=shallow)
 
-    assert copied is not atoms
-    assert copied.embedding_host is host
-    assert copied.has_potential()
-    assert copied.potential is not source
-    assert copied.potential.atoms is copied
-    assert copied.potential.host is host
-    assert Potential.from_atoms(copied) is copied.potential
-    np.testing.assert_array_equal(copied.potential.OCCUPATION.DATA(), source.OCCUPATION.DATA())
-    assert copied.sites[0].site_type is not copied.sites[1].site_type
-    assert copied.sites[0].atomic_type(0) is copied.sites[1].atomic_type(0)
-    assert copied.sites[0].atomic_type(0) is not atoms.sites[0].atomic_type(0)
-    assert copied.sites[0].site_type.mesh is copied.sites[1].site_type.mesh
-    assert copied.sites[0].site_type.mesh is not atoms.sites[0].site_type.mesh
+        assert copied is not atoms
+        assert copied.embedding_host is host
+        assert copied.has_potential()
+        assert copied.potential is not source
+        assert copied.potential.atoms is copied
+        assert copied.potential.host is host
+        assert Potential.from_atoms(copied) is copied.potential
+        np.testing.assert_array_equal(copied.potential.OCCUPATION.DATA(), source.OCCUPATION.DATA())
+        assert copied.sites[0].site_type is not copied.sites[1].site_type
+        assert copied.sites[0].atomic_type(0) is copied.sites[1].atomic_type(0)
+        assert copied.sites[0].atomic_type(0) is not atoms.sites[0].atomic_type(0)
+        assert copied.sites[0].site_type.mesh is copied.sites[1].site_type.mesh
+        assert copied.sites[0].site_type.mesh is not atoms.sites[0].site_type.mesh
+        copies.append(copied)
 
+    copied = copies[0]
+    copied.sites[0].atomic_type(0).potential.raw_value[0, 0] += 1
     prepared = SPRKKR(atoms=copied).prepare(
         directory=tmp_path, input_file="restart.inp", potential_file="host.pot",
         output_file=False, empty_spheres=False,
     )
     try:
-        written = Potential.from_file(prepared.cluster_potential_file, host=host)
+        written = EmbeddedPotential.from_file(prepared.cluster_potential_file, host=host)
         assert written.GLOBAL_SYSTEM_PARAMETER.NTCLU() == 3
         np.testing.assert_array_equal(written.SCF_INFO.NE(), [32, 0])
         np.testing.assert_allclose(written.atoms.positions, atoms.positions)
-        np.testing.assert_array_equal(written.OCCUPATION.DATA(), source.OCCUPATION.DATA())
-        for name in ("POTENTIAL", "CHARGE", "MOMENTS"):
-            for original, saved in zip(getattr(source, name).values(), getattr(written, name).values()):
-                assert saved.TYPE() == original.TYPE()
-                np.testing.assert_array_equal(saved.DATA(), original.DATA())
+        # Native numbering may change; compare the actual site-associated data.
+        assert written.LATTICE.SYSTYPE() == source.LATTICE.SYSTYPE()
+        for original, saved in zip(copied.sites, written.atoms.sites):
+            original_type = original.atomic_type(0)
+            saved_type = saved.atomic_type(0)
+            assert saved_type.label == original_type.label
+            np.testing.assert_allclose(saved_type.potential.raw_value, original_type.potential.raw_value)
+            np.testing.assert_allclose(saved_type.charge.raw_value, original_type.charge.raw_value)
+            assert saved_type.moments.as_tuple() == original_type.moments.as_tuple()
+        assert written.atoms.sites[0].atomic_type(0) is written.atoms.sites[1].atomic_type(0)
     finally:
         prepared.close()
 
-    copied.sites[0].atomic_type(0).potential.raw_value[0, 0] = 123.0
-    assert (atoms.sites[0].atomic_type(0).potential.raw_value[0, 0] == 123.0) == shallow
-    copied.potential.POTENTIAL[0].DATA()[0, 0] = 456.0
-    assert (source.POTENTIAL[0].DATA()[0, 0] == 456.0) == shallow
+    for shallow, copied in zip((False, True), copies):
+        copied.sites[0].atomic_type(0).potential.raw_value[0, 0] = 123.0
+        assert (atoms.sites[0].atomic_type(0).potential.raw_value[0, 0] == 123.0) == shallow
+        copied.potential.POTENTIAL[0].DATA()[0, 0] = 456.0
+        assert (source.POTENTIAL[0].DATA()[0, 0] == 456.0) == shallow

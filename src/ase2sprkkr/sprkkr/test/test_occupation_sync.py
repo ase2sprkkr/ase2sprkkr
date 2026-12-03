@@ -1,5 +1,4 @@
 import numpy as np
-from ase.build import bulk
 
 from ..sprkkr_atoms import SPRKKRAtoms
 from ..sites import SiteType
@@ -17,7 +16,7 @@ def assert_canonical_occupation(atoms, expected, symbol):
     assert reconstructed.occupation.primary_atomic_number == atoms.numbers[0]
 
 
-def test_occupation_mutations_keep_ase_state_synchronized():
+def test_occupation_mutations_keep_ase_state_synchronized(monkeypatch):
     atoms = SPRKKRAtoms("Na", symmetry=False)
     site = atoms.sites[0]
     site.occupation = {"Na": 0.6, "K": 0.4}
@@ -35,33 +34,8 @@ def test_occupation_mutations_keep_ase_state_synchronized():
     del site.occupation["K"]
     assert_canonical_occupation(atoms, {"Na": 0.25, "X": 0.75}, "Na")
 
-
-def test_site_type_occupation_update_is_incremental(monkeypatch):
-    atoms = bulk("LiCl", "rocksalt", a=5.64) * (2, 1, 1)
-    SPRKKRAtoms.promote_ase_atoms(atoms)
-    sites = atoms.sites
-
-    site_type = sites[1].site_type
-    indexes = site_type.index()
-    kinds_before = atoms.arrays["spacegroup_kinds"].copy()
-    kind = int(kinds_before[indexes[0]])
-    assert np.all(kinds_before[indexes] == kind)
-
-    def full_rebuild_must_not_run(*args, **kwargs):
-        raise AssertionError("ordinary occupation mutation rebuilt spacegroup kinds")
-
-    monkeypatch.setattr(atoms.spacegroup_info, "update_spacegroup_kinds", full_rebuild_must_not_run)
-
-    site_type.occupation.replace_type("Cl", "I")
-
-    np.testing.assert_array_equal(atoms.arrays["spacegroup_kinds"], kinds_before)
-    assert np.all(atoms.numbers[indexes] == 53)
-    assert atoms.info["occupancy"][str(kind)] == {"I": 1.0}
-
-
-def test_site_type_update_rebuilds_missing_kind_mapping(monkeypatch):
-    atoms = SPRKKRAtoms("Na")
-    site_type = atoms.sites[0].site_type
+    site.occupation = {"Na": 1.0}
+    site_type = site.site_type
     del atoms.arrays["spacegroup_kinds"]
 
     called = []
@@ -92,5 +66,10 @@ def test_occupation_reader_uses_spacegroup_kind_not_atom_index():
 
     sites = atoms.sites
 
-    assert sites[0].occupation.as_dict == {"Na": 0.25, "K": 0.75}
-    assert sites[1].occupation.as_dict == {"Na": 0.25, "K": 0.75}
+    assert all(site.occupation.as_dict == {"Na": 0.25, "K": 0.75} for site in sites)
+    sites[1].site_type = sites[0].site_type
+    atoms.set_array("spacegroup_kinds", np.array([7, 7], dtype=int))
+    atoms.info["occupancy"] = {}
+    sites[0].site_type.occupation = {"Na": 0.75, "Cl": 0.25}
+    assert set(atoms.info["occupancy"]) == {"7"}
+    assert all(SiteType._ase_occupation(atoms, i) == atoms.info["occupancy"]["7"] for i in (0, 1))

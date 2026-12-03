@@ -6,7 +6,6 @@ from ..sprkkr.configuration import ConfigurationSection, RepeatedConfigurationSe
 from ..sprkkr.io_data import ReadIoData, WriteIoData
 from ..sprkkr.sprkkr_atoms import SPRKKRAtoms
 from ..common.configuration_transaction import ConfigurationTransaction
-from ..common.warnings import DataValidityWarning
 
 
 class PotentialSectionTrait:
@@ -64,10 +63,35 @@ class PotentialSection(PotentialSectionTrait, ConfigurationSection):
 
 
 class RepeatedPotentialSection(PotentialSectionTrait, RepeatedConfigurationSection):
-    """A base class for all repeated sections in potentials"""
+    """Repeated potential sections indexed by native atomic type number."""
+
+    def read_types(self, types, offset=0):
+        seen = set()
+        for block in self.values():
+            number = int(block.TYPE())
+            index = number - offset
+            if not 1 <= index <= len(types):
+                target = "a cluster type" if offset else "an atomic type"
+                raise ValueError(f"{self.name} TYPE {number} does not refer to {target}")
+            if number in seen:
+                raise ValueError(f"Duplicate {self.name} TYPE {number}")
+            seen.add(number)
+            self.read_data(types[index - 1], block)
+
+    def _depends_on(self):
+        return ["TYPES", "OCCUPATION"]
+
+    def _update_atoms(self, atoms, io_data):
+        self.read_types(io_data["types"], io_data.get("potential.type_offset", 0))
+
+    def write_types(self, types, offset=0, *, include=None):
+        self.clear()
+        for typ, number in types.unique_items():
+            if include is None or include(typ):
+                self.write_data(typ, self.add(), offset + number)
 
 
-class AtomicTypePotentialSection(PotentialSectionTrait, RepeatedConfigurationSection):
+class AtomicTypePotentialSection(RepeatedPotentialSection):
     """A section containing the data of atomic types"""
 
     @property
@@ -75,73 +99,14 @@ class AtomicTypePotentialSection(PotentialSectionTrait, RepeatedConfigurationSec
         """Name of the in the section stored property used in the error string."""
         return self.property_name
 
-    def _has_data(self, typ):
-        return getattr(typ, self.property_name)
-
     def read_data(self, typ, section):
         setattr(typ, self.property_name, section.DATA())
-        if "FULLPOT" in section:
-            # The native non-spherical coefficients belong to the radial
-            # value, not to the mesh definition. Keep their original layout.
-            radial = getattr(typ, self.property_name)
-            radial.fullpot_data = section.FULLPOT()
 
-    def write_data(self, typ, section, index):
-        radial = getattr(typ, self.property_name)
-        section.TYPE = index
-        section.DATA = radial.raw_value
-        if "FULLPOT" in section and radial.fullpot_data:
-            section.FULLPOT = radial.fullpot_data
-
-    def _set_from_atoms(self, atoms, write_io_data):
-        # A file marked FULLPOT must not silently lose its non-spherical data
-        # during atom synchronization. Missing *all* radial data is legitimate
-        # for an initial START potential, but partial electronic state is not.
-        if self.property_name in ("potential", "charge") and self._container.SCF_INFO.FULLPOT():
-            for typ, _ in write_io_data.types.unique_items():
-                radial = getattr(typ, self.property_name)
-                if radial is not None and not radial.fullpot_data:
-                    raise ValueError(
-                        f"FULLPOT {self.property_name} data missing for "
-                        f"atomic type {typ!r}; refusing lossy save"
-                    )
-        self.clear()
-        converged = write_io_data.has_converged_data(self._container)
-
-        found = False
-        notfound = False
-
-        for typ, i in write_io_data.types.unique_items():
-            if getattr(typ, self.property_name) is None:
-                notfound = True
-            else:
-                found = True
-
-        if notfound:
-            if found:
-                DataValidityWarning.warn(f"Not all the atomic types have the {self.property_label} set")
-            elif converged:
-                DataValidityWarning.warn(
-                    f"The atomic types have not the {self.property_label} set, but the computation is set to converged."
-                )
-            return
-        elif not converged:
-            DataValidityWarning.warn(
-                f"The atomic types have the {self.property_label} set, but the computation will start from scratch."
-            )
-            return
-
-        for typ, i in write_io_data.types.unique_items():
-            section = self.add()
-            self.write_data(typ, section, i)
-
-    def _update_atoms(self, atoms, read_io_data):
-        if len(self):
-            for i, section in self.items():
-                self.read_data(read_io_data["types"][i], section)
-
-    def _depends_on(self):
-        return "TYPES"
+    def _set_from_atoms(self, atoms, io_data):
+        if io_data["potential.write_radial"]:
+            self.write_types(io_data.types, io_data.get("potential.type_offset", 0))
+        else:
+            self.clear()
 
 
 class UniqueListSection(PotentialSection):
@@ -213,7 +178,7 @@ class ASEArraySection(PotentialSection):
         """
         data = self["DATA"]
         try:
-            value = atoms.get_array(self._definition.array_name)
+            value = atoms.get_array(self._definition.array_name, copy=False)
         except KeyError:
             if self._definition.is_optional:
                 value = None

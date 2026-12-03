@@ -14,18 +14,6 @@ from ..sprkkr_atoms import SPRKKRAtoms
 
 
 class TestSites:
-    def test_adding(self):
-        atoms = SPRKKRAtoms(symbols="NK", pbc=True)
-        atoms.cell = [[1, 0, 0], [0, 1, 1], [0, 0, 1]]
-        assert atoms.sites[0].site_type != atoms.sites[1].site_type
-        out = atoms + atoms
-        assert len(out) == 4
-        assert id(out.sites[0]) != id(atoms.sites[0])
-        assert id(out.sites[0].site_type) != id(atoms.sites[0].site_type)
-        half = out[:2]
-        assert id(out.sites[0]) != id(half.sites[0])
-        assert id(out.sites[0].site_type) != id(half.sites[0].site_type)
-
     def test_potential(self):
         atoms = SPRKKRAtoms("NaCl")
         mesh1 = ExponentialMesh(1.0, 0.005, None, None, 200, None)
@@ -41,7 +29,6 @@ class TestSites:
         assert site0.potential(1.5) == pytest.approx(1.5)
         assert site1.potential(2.0) == pytest.approx(2.0)
 
-        site1.potential = site0.potential.copy()
         assert site0.mesh != site1.mesh
         site1.remesh(site0.mesh)
         assert site0.mesh == site1.mesh
@@ -107,10 +94,7 @@ class TestSites:
         assert site.occupation.atomic_type(1).symbol == "Fe"
         assert site.occupation.atomic_type(1).n_electrons == 26
 
-        atoms = SPRKKRAtoms("Na")
-        site = atoms.sites[0]
         site.occupation = {"Na": 0.7, "Cl": None}
-        assert site.occupation[1] == pytest.approx(0.3)
         assert site.occupation["Cl"] == pytest.approx(0.3)
         site.occupation["Cl"] = 0.6
         assert str(atoms.symbols) == "Cl"
@@ -155,20 +139,13 @@ class TestSites:
         with pytest.raises(ValueError, match="equal to one"):
             invalid.check()
 
-    def test_occupancy_is_keyed_by_spacegroup_kind(self):
-        atoms = SPRKKRAtoms("Na2")
-        sites = atoms.sites
-        sites[1].site_type = sites[0].site_type
-        atoms.set_array("spacegroup_kinds", np.array([7, 7], dtype=int))
-        atoms.info["occupancy"] = {}
-
-        sites[0].site_type.occupation = {"Na": 0.75, "Cl": 0.25}
-
-        assert set(atoms.info["occupancy"]) == {"7"}
-        assert SiteType._ase_occupation(atoms, 0) == atoms.info["occupancy"]["7"]
-        assert SiteType._ase_occupation(atoms, 1) == atoms.info["occupancy"]["7"]
-
     def test_occupancy_and_spacegroup_kinds(self):
+        atoms = ase.io.read(os.path.join(os.path.dirname(__file__), "test.cif"))
+        SPRKKRAtoms.promote_ase_atoms(atoms)
+        assert atoms.sites[0].occupation["Hf"] == 0.7025
+        assert atoms.sites[0].occupation["Ti"] == 0.2975
+        assert atoms.sites[-1].occupation["H"] == 0.233
+
         atoms = ase.io.read(os.path.join(os.path.dirname(__file__), "test2.cif"))
         SPRKKRAtoms.promote_ase_atoms(atoms)
         assert str(atoms.symbols) == "X2I2FeX11"

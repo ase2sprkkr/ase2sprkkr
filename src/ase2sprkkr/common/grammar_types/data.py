@@ -17,10 +17,12 @@ from ..dependencies import DependentValue
 from ..decorators import add_to_signature, cached_property
 from ..grammar import SkipToRegex, dependent_forward, register_grammar_reset
 
-def _shape_lines(shape, *, items_per_line):
+def _shape_lines(shape, *, items_per_line, separate_rows=False):
     size = math.prod(shape)
     if any(x < 0 for x in shape):
         raise ValueError("Invalid shape")
+    if separate_rows and len(shape) > 1:
+        return math.prod(shape[:-1]) * ((shape[-1] + items_per_line - 1) // items_per_line)
     return (size + items_per_line - 1) // items_per_line
 
 
@@ -255,6 +257,7 @@ class NumpyArray(RawData):
         shape=None,
         written_shape=None,
         items_per_line=None,
+        separate_rows=False,
         item_format="% .18e",
         dtypes=None,
         trivial_parsing=False,
@@ -285,6 +288,10 @@ class NumpyArray(RawData):
           If ``shape`` is dynamic, its value also determines the number of
           input lines.
 
+        separate_rows
+          Wrap each last-axis component separately rather than flattening all
+          components into one sequence.
+
         item_format
           Output format of the array (just for writing).
 
@@ -309,6 +316,7 @@ class NumpyArray(RawData):
         )
         self.written_shape = written_shape
         self.items_per_line = items_per_line
+        self.separate_rows = separate_rows
         self.item_format = item_format
         self.shape = shape
         self._shape_dependency = (
@@ -365,10 +373,10 @@ class NumpyArray(RawData):
             if lines is None:
                 if self._shape_dependency is not None:
                     lines = self._shape_dependency.mapped(
-                        partial(_shape_lines, items_per_line=items_per_line)
+                        partial(_shape_lines, items_per_line=items_per_line, separate_rows=separate_rows)
                     )
                 elif shape is not None and -1 not in shape:
-                    lines = _shape_lines(shape, items_per_line=items_per_line)
+                    lines = _shape_lines(shape, items_per_line=items_per_line, separate_rows=separate_rows)
         super().__init__(lines=lines, **kwargs)
 
     def _validate(self, value, why="set"):
@@ -411,27 +419,27 @@ class NumpyArray(RawData):
     def convert(self, value):
         return np.asarray(value)
 
-    def _string(self, value):
+    def _string(self, value, *, item_format=None):
+        item_format = self.item_format if item_format is None else item_format
         value = np.asarray(value)
         if self.written_shape:
             value = value.reshape(self.written_shape)
         if self.items_per_line is not None:
-            values = value.reshape(-1)
-            lines = []
-            for start in range(0, len(values), self.items_per_line):
-                chunk = values[start : start + self.items_per_line]
-                lines.append(
-                    self.written_delimiter.join(
-                        self.item_format % item for item in chunk
-                    )
-                )
+            formatter = item_format if callable(item_format) else lambda item: item_format % item
+            rows = (value.reshape(math.prod(value.shape[:-1]), value.shape[-1])
+                    if self.separate_rows and value.ndim > 1 else (value.ravel(),))
+            lines = [
+                self.written_delimiter.join(formatter(item) for item in row[start:start + self.items_per_line])
+                for row in rows
+                for start in range(0, max(1, len(row)), self.items_per_line)
+            ]
             output = "\n".join(lines)
             if lines and not self.no_newline_at_end:
                 output += "\n"
             return super()._string(output)
 
         out = io.StringIO()
-        np.savetxt(out, value, delimiter=self.written_delimiter, fmt=self.item_format)
+        np.savetxt(out, value, delimiter=self.written_delimiter, fmt=item_format)
         if self.no_newline_at_end and out.tell():
             out.seek(out.tell() - 1, os.SEEK_SET)
             out.truncate()
@@ -439,6 +447,10 @@ class NumpyArray(RawData):
         return super()._string(out)
 
     is_the_same_value = staticmethod(compare_numpy_values)
+
+    def _normalize_numeric_text(self, text):
+        """Normalize numeric tokens before NumPy reads them."""
+        return text
 
     def _grammar(self, param_name=False):
         grammar = super()._grammar(param_name)
@@ -461,22 +473,25 @@ class NumpyArray(RawData):
                             if shape_state is not None else self.shape
                         )
                         if shape and all(i >= 0 for i in shape):
-                            remaining = math.prod(shape)
-                            lines = []
-                            for line in v.splitlines():
-                                count = min(self.items_per_line, remaining)
-                                # Pyparsing may skip padding before the first
-                                # fixed-width field of a value. Restore it
-                                # from the known record width before parsing.
-                                lines.append(line.rjust(count * self.delimiter))
-                                remaining -= count
-                            v = "".join(lines)
+                            width = shape[-1] if self.separate_rows else math.prod(shape)
+                            repeats = math.prod(shape[:-1]) if self.separate_rows else 1
+                            counts = [min(self.items_per_line, width - i)
+                                      for i in range(0, width, self.items_per_line)] * repeats
+                            lines = v.splitlines()
+                            if len(lines) != len(counts):
+                                raise ValueError("Incorrect number of numeric records")
+                            # Restore padding that pyparsing can skip on the first line.
+                            v = "".join(line.rjust(count * self.delimiter)
+                                        for line, count in zip(lines, counts))
                         else:
                             v = v.replace("\n", "")
                     else:
                         v = v.replace("\n", " ")
+                v = self._normalize_numeric_text(v)
                 if self.trivial_parsing:
                     dtype = self.dtypes[0]
+                    if np.dtype(dtype).kind == "f":
+                        v = v.replace("D", "E").replace("d", "e")
                     inferred_shape = None
                     if (
                         self.items_per_line is None
@@ -500,7 +515,7 @@ class NumpyArray(RawData):
                             # when fromstring stops at non-numeric input.
                             warnings.simplefilter("error", DeprecationWarning)
                             v = np.fromstring(
-                                v, dtype=dtype, sep=self.delimiter or " "
+                                v.strip(), dtype=dtype, sep=self.delimiter or " "
                             )
                     except DeprecationWarning as exc:
                         raise ValueError(

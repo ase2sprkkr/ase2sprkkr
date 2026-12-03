@@ -47,7 +47,10 @@ class TestBuild:
     def test_stack(self, licl_rocksalt):
         atoms = licl_rocksalt.copy()
 
-        np.testing.assert_allclose(stack([atoms, atoms, atoms], axis=2).positions, (atoms * (1, 1, 3)).positions)
+        stacked = stack((atoms.copy() for _ in range(3)), axis=2)
+        expected = atoms * (1, 1, 3)
+        np.testing.assert_allclose(stacked.positions, expected.positions)
+        np.testing.assert_allclose(stacked.cell, expected.cell)
 
         a2 = atoms.copy()
         a2.symbols = "KN"
@@ -59,27 +62,12 @@ class TestBuild:
     def test_stack_scalar_at_uses_stacking_cell_vector_length(self, cu_sc):
         atoms = cu_sc.copy()
 
-        stacked = stack([atoms, atoms], axis=2, at=[None, 3.0, 6.0])
+        atoms.pbc[2] = False
+        stacked = stack([atoms, atoms], axis=2, at=[None, 3.0, 6.0], periodic=True)
+        assert stacked.pbc[2]
 
         np.testing.assert_allclose(stacked.positions[:, 2], [0.0, 3.0])
         np.testing.assert_allclose(stacked.cell[2], [0.0, 0.0, 6.0])
-
-    def test_stack_accepts_iterator(self, cu_sc):
-        atoms = cu_sc.copy()
-
-        stacked = stack((atoms.copy() for _ in range(3)), axis=2)
-        expected = atoms * (1, 1, 3)
-
-        np.testing.assert_allclose(stacked.positions, expected.positions)
-        np.testing.assert_allclose(stacked.cell, expected.cell)
-
-    def test_stack_periodic_argument_wins_on_stacking_axis(self, cu_sc):
-        atoms = cu_sc.copy()
-        atoms.pbc[2] = False
-
-        stacked = stack([atoms, atoms], axis=2, periodic=True)
-
-        assert stacked.pbc[2]
 
     def test_stack_empty_atoms(self, cu_sc):
         atoms = cu_sc.copy()
@@ -95,16 +83,12 @@ class TestBuild:
         np.testing.assert_allclose(trailing_empty.cell[2], 2 * atoms.cell[2])
 
     def test_minimal_surface_layers(self):
-        atoms = bulk("Cu", "fcc", cubic=True)
+        atoms = bulk("Au", "fcc", cubic=True)
 
         assert _minimal_surface_layers(atoms, (1, 0, 0)) == 1
         assert _minimal_surface_layers(atoms, (1, 1, 0)) == 2
         assert _minimal_surface_layers(atoms, (1, 1, 1)) == 3
 
-    def test_rotate_fcc_au_111(self):
-        atoms = bulk("Au", "fcc", cubic=True)
         rotated = rotate(atoms, (1, 1, 1))
-
-        assert _minimal_surface_layers(atoms, (1, 1, 1)) == 3
         np.testing.assert_array_equal(rotated.pbc, [True, True, True])
         assert len(rotated) == 3 * len(atoms)

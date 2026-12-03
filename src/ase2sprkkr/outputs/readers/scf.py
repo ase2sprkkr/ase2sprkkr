@@ -84,11 +84,10 @@ class ScfResult(TaskResult):
             not self.is_embedded
             or self.return_code != 0
             or not self.converged
-            or str(potential.SCF_INFO.SCFSTATUS()).strip().upper() != "ITERATING"
         ):
             return potential
         atoms = potential.atoms
-        if atoms is None:
+        if atoms is None or atoms.sprkkr_scf.get("SCFSTATUS") != "ITERATING":
             return potential
 
         # A fresh parse is private. Only a shared native CLUPOT needs separate
@@ -96,8 +95,7 @@ class ScfResult(TaskResult):
         if shared:
             atoms = atoms.copy(shallow=True)
             potential = atoms.potential
-        potential.SCF_INFO.SCFSTATUS = "CONVERGED"
-        atoms.info["sprkkr_embedding_scf_status"] = "CONVERGED"
+        atoms.sprkkr_scf["SCFSTATUS"] = "CONVERGED"
         return potential
 
     @cached_property

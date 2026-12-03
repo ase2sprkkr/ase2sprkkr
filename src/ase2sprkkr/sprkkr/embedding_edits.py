@@ -138,5 +138,5 @@ def rebuild_embedded_cluster(host, entries, *, original=None, allow_radial_reset
         site.magnetisation = entry.magnetisation.copy()
 
     complete = original is not None and all(value is not None for value in sources.values())
-    atoms.info["sprkkr_embedding_scf_status"] = "ITERATING" if complete else "START"
+    atoms.sprkkr_scf["SCFSTATUS"] = "ITERATING" if complete else "START"
     return atoms

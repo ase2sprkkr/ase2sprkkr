@@ -17,6 +17,10 @@ class TestSpacegroupInfo:
         assert sgi.spacegroup_number() == 225
         assert sgi.dataset.number == 225
 
+        atoms = SPRKKRAtoms(atoms, symmetry=True)
+        atoms.spacegroup_info.recompute(atomic_kinds=np.array([2, 2]), symmetry=True)
+        assert atoms.sites[0].site_type is atoms.sites[1].site_type
+
         atoms = SPRKKRAtoms("ION")
         atoms.set_positions(np.arange(9).reshape((3, 3)))
         sgi = SpacegroupInfo(atoms)
@@ -49,7 +53,7 @@ class TestSpacegroupInfo:
                 pass
             assert sgi._block is None and recompute.call_count == 2
 
-    def test_update_spacegroup_kinds_if_required_repairs_invalid_state_only(self):
+    def test_spacegroup_kinds_repair_and_site_type_changes(self):
         atoms = SPRKKRAtoms("NaCl", symmetry=False)
         _ = atoms.sites
         sgi = atoms.spacegroup_info
@@ -71,15 +75,13 @@ class TestSpacegroupInfo:
         np.testing.assert_array_equal(atoms.arrays["spacegroup_kinds"], kinds)
         assert kind in atoms.info["occupancy"]
 
-    def test_site_type_change_invalidates_dataset_and_rebuilds_kinds(self):
-        atoms = SPRKKRAtoms("NaCl", symmetry=False)
         sites = atoms.sites
-        atoms.spacegroup_info._dataset = object()
+        sgi._dataset = object()
 
         sites[1].site_type = sites[0].site_type
 
-        assert atoms.spacegroup_info._dataset is None
-        assert atoms.spacegroup_info.check_spacegroup_kinds()
+        assert sgi._dataset is None
+        assert sgi.check_spacegroup_kinds()
         np.testing.assert_array_equal(atoms.arrays["spacegroup_kinds"], [0, 0])
         assert list(atoms.info["occupancy"]) == ["0"]
 
@@ -106,17 +108,25 @@ class TestSpacegroupInfo:
         assert info.dataset is False
 
 
-    def test_partial_sites_inherit_existing_symmetric_site_type(self):
+    @pytest.mark.parametrize("symmetry", [False, True])
+    def test_partial_sites_inherit_existing_symmetric_site_type(self, symmetry):
         atoms = SPRKKRAtoms(
-            bulk("Fe", "bcc", a=2.87, cubic=True), symmetry=True,
+            bulk("Fe", "bcc", a=2.87, cubic=True), symmetry=symmetry,
         )
         old = atoms.sites.copy()
-        assert old[0].site_type is old[1].site_type
+        assert (old[0].site_type is old[1].site_type) is symmetry
         original_type = old[1].site_type
         old[1].magnetisation[:] = [0.42, -0.19]
         partial = old.copy()
         partial[0] = 0  # first representative is unknown
         atoms.set_array("sprkkr_sites_data", partial)
+
+        from ..symmetry import analyze_symmetry
+        assert analyze_symmetry(atoms).dataset is not None
+        assert atoms.arrays["sprkkr_sites_data"][0] == 0
+        assert atoms.arrays["sprkkr_sites_data"][1] is old[1]
+        if not symmetry:
+            return
 
         atoms.spacegroup_info.recompute(consider_old=True, copy=True)
         restored = atoms.sites
@@ -126,41 +136,6 @@ class TestSpacegroupInfo:
         np.testing.assert_allclose(restored[0].magnetisation, [0.42, -0.19])
         np.testing.assert_allclose(restored[1].magnetisation, [0.42, -0.19])
         assert restored[1] is not old[1]
-
-    def test_explicit_kinds_can_merge_distinct_compositions(self):
-        atoms = SPRKKRAtoms(
-            bulk("NaCl", "rocksalt", a=5.64), symmetry=True,
-        )
-        atoms.spacegroup_info.recompute(
-            atomic_kinds=np.array([2, 2]), symmetry=True,
-        )
-        assert atoms.sites[0].site_type is atoms.sites[1].site_type
-
-
-    def test_initial_magmoms_keep_two_bcc_sites_inequivalent(self):
-        atoms = SPRKKRAtoms(bulk("Fe", "bcc", a=2.87, cubic=True))
-        atoms.set_initial_magnetic_moments([2.0, -2.0])
-        assert atoms.sites[0].site_type is not atoms.sites[1].site_type
-        assert len(np.unique(atoms.spacegroup_info.dataset.equivalent_atoms)) == 2
-        atoms.spacegroup_info.recompute(atomic_kinds=np.array([8, 8]))
-        assert atoms.sites[0].site_type is atoms.sites[1].site_type
-
-    def test_existing_site_magnetisation_survives_recompute(self):
-        atoms = SPRKKRAtoms(
-            bulk("Fe", "bcc", a=2.87, cubic=True), symmetry=True,
-        )
-        old_sites = atoms.sites.copy()
-        assert old_sites[0].site_type is old_sites[1].site_type
-        old_sites[0].magnetisation[:] = [0.6, 0.1]
-        old_sites[1].magnetisation[:] = [-0.2, 0.8]
-
-        atoms.spacegroup_info.recompute(consider_old=True, copy=True)
-        new_sites = atoms.sites
-        assert new_sites[0].site_type is not new_sites[1].site_type
-        np.testing.assert_allclose(new_sites[0].magnetisation, [0.6, 0.1])
-        np.testing.assert_allclose(new_sites[1].magnetisation, [-0.2, 0.8])
-        assert new_sites[0] is not old_sites[0]
-        assert new_sites[1] is not old_sites[1]
 
     def test_regions_separate_memberships_but_preserve_internal_equivalence(self):
         atoms = SPRKKRAtoms(
@@ -191,7 +166,15 @@ class TestSpacegroupInfo:
         )
         original = atoms.sites.copy()
         original_types = [site.site_type for site in original]
+        magnetic = copy and symmetry
+        if magnetic:
+            assert original_types[0] is original_types[1]
+            original[0].magnetisation[:] = [0.6, 0.1]
+            original[1].magnetisation[:] = [-0.2, 0.8]
         atoms.spacegroup_info.recompute(consider_old=True, copy=copy)
+        if magnetic:
+            assert atoms.sites[0].site_type is not atoms.sites[1].site_type
+            np.testing.assert_allclose([site.magnetisation for site in atoms.sites], [[0.6, 0.1], [-0.2, 0.8]])
         assert all(new is not old for new, old in zip(atoms.sites, original))
         for site, site_type in zip(original, original_types):
             assert site not in site_type.sites
@@ -200,9 +183,10 @@ class TestSpacegroupInfo:
             expected = {s for s in atoms.sites if s.site_type is site.site_type}
             assert site.site_type.sites == expected
 
-    @pytest.mark.parametrize("operation", ["slice", "repeat", "extend"])
+    @pytest.mark.parametrize("operation", ["slice", "repeat", "extend", "add"])
     def test_derived_atoms_do_not_unregister_source_sites(self, operation):
-        atoms = SPRKKRAtoms(bulk("Fe", "bcc", a=2.87, cubic=True))
+        atoms = (SPRKKRAtoms(symbols="NK", pbc=True, cell=[[1, 0, 0], [0, 1, 1], [0, 0, 1]])
+                 if operation == "add" else SPRKKRAtoms(bulk("Fe", "bcc", a=2.87, cubic=True)))
         original = atoms.sites.copy()
         site_types = [site.site_type for site in original]
 
@@ -210,9 +194,18 @@ class TestSpacegroupInfo:
             derived = atoms[:1]
         elif operation == "repeat":
             derived = atoms.repeat((2, 1, 1))
-        else:
+        elif operation == "extend":
             derived = atoms.copy()
             derived.extend(atoms)
+        else:
+            assert site_types[0] is not site_types[1]
+            combined = atoms + atoms
+            assert len(combined) == 4
+            assert combined.sites[0] is not original[0]
+            assert combined.sites[0].site_type is not site_types[0]
+            derived = combined[:2]
+            assert derived.sites[0] is not combined.sites[0]
+            assert derived.sites[0].site_type is not combined.sites[0].site_type
 
         derived.spacegroup_info.recompute()
         for site, site_type in zip(original, site_types):

@@ -4,10 +4,6 @@ from ...potential_sections import ASEArraySection
 from ....common.grammar_types import Table
 
 
-class HostMadelungPotentialSection(ASEArraySection):
-    pass
-
-
 class HostMadelungPotentialSectionDefinition(PotSectionDefinition):
     array_name = "host_madelung_potential"
 
@@ -31,7 +27,7 @@ class HostMadelungPotentialSectionDefinition(PotSectionDefinition):
         ]
         super().__init__(name, members, has_hidden_members=True, is_optional=True)
 
-    result_class = HostMadelungPotentialSection
+    result_class = ASEArraySection
 
 
 section = HostMadelungPotentialSectionDefinition

@@ -9,7 +9,7 @@ from ase.io import read as ase_read, write as ase_write
 
 from ..io import read_sprkkr, write_sprkkr
 from ...potentials.cluster_potentials import ClusterPotential
-from ...potentials.potentials import Potential
+from ...potentials.potentials import Potential, PeriodicPotential
 from ...sprkkr.sprkkr_atoms import SPRKKRAtoms
 
 
@@ -26,9 +26,10 @@ def test_writer_accepts_atoms_or_single_image_list(embedded):
     listed = StringIO()
     write_sprkkr(direct, atoms, validate=False)
     write_sprkkr(listed, [atoms], validate=False)
-    assert Potential.is_cluster_file(StringIO(direct.getvalue()))
-    assert Potential.is_cluster_file(StringIO(listed.getvalue()))
-    assert ClusterPotential.from_string(direct.getvalue()).SITES.DATA()[0]["IQ"] == 1
+    for source in (direct, listed):
+        parsed = Potential.from_string(source.getvalue())
+        assert isinstance(parsed, ClusterPotential)
+        assert parsed.SITES.DATA()[0]["IQ"] == 1
 
     with pytest.raises(ValueError, match="exactly one"):
         write_sprkkr(StringIO(), [atoms, atoms], validate=False)
@@ -91,7 +92,7 @@ def test_regular_potential_still_uses_periodic_format(tmp_path):
     atoms = bulk("Cu", "fcc", a=3.61)
     path = tmp_path / "bulk.pot"
     write_sprkkr(path, atoms, validate=False)
-    assert not Potential.is_cluster_file(path)
+    assert isinstance(Potential.from_file(path), PeriodicPotential)
     restored = read_sprkkr(path)
     assert restored.pbc.all()
     assert len(restored) == len(atoms)

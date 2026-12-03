@@ -111,7 +111,7 @@ def rebase_embedded_host(cluster, updated_host, *, repeat=(1, 1, 1),
                            + rows[:, 1:6] @ translation_basis(host) + displacement)
     if result.are_sites_inited():
         result.sprkkr_reset_potential()
-    result.info["sprkkr_embedding_scf_status"] = "START"
+    result.sprkkr_scf["SCFSTATUS"] = "START"
     return result
 
 

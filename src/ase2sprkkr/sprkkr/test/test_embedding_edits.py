@@ -23,12 +23,15 @@ def test_rebuild_reuses_types_on_equivalent_fullpot_meshes(shallow):
         atomic_type.mesh.set_fullpot((2, 4, 2, np.array([4, 8])))
         atomic_type.potential = np.ones((2, len(atomic_type.mesh)))
         atomic_type.charge = np.ones(len(atomic_type.mesh))
+        atomic_type.nlmfpt = 1
+        atomic_type.potential.fullpot = {}
+        atomic_type.charge.fullpot = {1: np.ones((2, len(atomic_type.mesh)))}
         atomic_type.moments = (0., 0., 0., 0., 0.)
 
     entries = {HostSite(0, (0, 0, 0)): EmbeddedSiteParameters({"Fe": .5, "Co": .5})}
     assert not embedded_edit_discards_radial_data(original, entries)
     edited = rebuild_embedded_cluster(host, entries, original=original, shallow=shallow)
-    assert edited.info["sprkkr_embedding_scf_status"] == "ITERATING"
+    assert edited.sprkkr_scf["SCFSTATUS"] == "ITERATING"
     for atomic_type in edited.sites[0].occupation:
         source = original_types[atomic_type.symbol]
         assert atomic_type is not source

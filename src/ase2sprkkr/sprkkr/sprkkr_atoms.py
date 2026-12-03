@@ -389,6 +389,8 @@ class SPRKKRAtoms(Atoms):
             (indices, np.zeros((len(entries), 5), dtype=int))
         )
         atoms.info[EMBEDDING_HOST] = host
+        from ..potentials.definitions.sections.scf_info import initial_cluster_scf
+        atoms.info["sprkkr_scf"] = initial_cluster_scf(reference.info.get("sprkkr_scf", {}))
         for i, (_, cell_index, occupation) in enumerate(entries):
             atoms.sites[i].embedding.cell_index = cell_index
             atoms.sites[i].occupation = occupation if isinstance(occupation, dict) else {occupation: 1.0}
@@ -401,7 +403,7 @@ class SPRKKRAtoms(Atoms):
             # being defined can recurse into an unfinished sprkkr.configuration.
             from ..potentials.potential_base import Potential
 
-            self._potential = Potential.from_atoms(self)
+            return Potential.from_atoms(self)
         return self._potential
 
     def has_potential(self):
@@ -411,30 +413,35 @@ class SPRKKRAtoms(Atoms):
         """Return whether all atomic types contain restartable SCF data."""
         if not self.are_sites_inited():
             return False
-        return all(
-            atomic_type.has_converged_data()
-            for site in self.sites
-            for atomic_type in site.occupation.atomic_types()
-        )
+        from .io_data import WriteIoData
+        return WriteIoData(self).has_converged_data()
+
+    @property
+    def sprkkr_scf(self):
+        """Authoritative SCF information, using native field names."""
+        return self.info.setdefault("sprkkr_scf", {})
 
     def sprkkr_is_scf_converged(self):
-        """Return whether the SPR-KKR SCF state represented by these atoms is converged.
-
-        If a Potential is attached, its SCF status is authoritative. Without an
-        attached Potential, convergence is inferred from restartable data stored
-        in the atomic types. The check does not create a Potential as a side effect.
-        """
-        if self._potential is not None:
-            return self._potential.is_scf_converged(self)
-        return self.sprkkr_has_converged_data()
+        """Check the physical SCF status without creating a native potential."""
+        return self.sprkkr_scf.get("SCFSTATUS", "START") == "CONVERGED"
 
     def sprkkr_reset_potential(self):
         """Reset all SPR-KKR potential data stored in the atoms."""
-        for i in self.sites:
-            i.reset()
-        if self._potential:
+        self._clear_sprkkr_potential_data()
+        if self._potential is not None:
             self._potential.reset(update_atoms=False)
             self._potential.set_from_atoms()
+
+    def _clear_sprkkr_potential_data(self):
+        from .radial_meshes import Mesh
+        site_types = {site.site_type for site in self.sites}
+        meshes = {mesh: Mesh.default() for mesh in {site.mesh for site in site_types}}
+        for typ in {typ for site in site_types for typ in site.occupation.atomic_types()}:
+            typ.reset()
+            typ.mesh = meshes[typ.mesh]
+        for site in site_types:
+            site.mesh = meshes[site.mesh]
+        self.sprkkr_scf["SCFSTATUS"] = "START"
 
     def copy(self, *, shallow=False):
         """Copy the physical structure, including its attached native potential.
@@ -453,6 +460,9 @@ class SPRKKRAtoms(Atoms):
         if host is not None:
             out.info[EMBEDDING_HOST] = host
         SPRKKRAtoms.promote_ase_atoms(out)
+        if "sprkkr_scf" in self.info:
+            from copy import deepcopy
+            out.info["sprkkr_scf"] = deepcopy(self.sprkkr_scf)
         spacegroup_info = self.spacegroup_info.copy_for(out)
         out.info["spacegroup_info"] = spacegroup_info
         if self.are_sites_inited():
@@ -462,9 +472,7 @@ class SPRKKRAtoms(Atoms):
         if self._potential is not None:
             potential = self._potential.copy(copy_values=not shallow)
             potential.atoms = out
-            from ..potentials.potentials import PeriodicPotential
-            if isinstance(self._potential, PeriodicPotential):
-                potential._complete = self._potential._complete
+            potential._complete = self._potential._complete
             out._potential = potential
         return out
 

@@ -2,7 +2,7 @@
 
 from ..common.decorators import cached_property
 import copy
-from .radial import RadialPotential, RadialCharge
+from .radial import RadialPotential, RadialCharge, RadialValue
 from .moments import Moments
 from typing import Dict
 import numpy as np
@@ -12,12 +12,27 @@ from ase.data import atomic_numbers, chemical_symbols
 _UNSET = object()
 
 
+def normalize_core_states(values):
+    """Validate and normalize ordered (L, spin energies in Ry) levels."""
+    states = []
+    for l, energies in values:
+        energies = tuple(float(energy) for energy in energies)
+        if int(l) != l or l < 0 or len(energies) not in (1, 2) or not all(np.isfinite(energies)):
+            raise ValueError("Invalid core state (L, ECORE)")
+        if states and len(energies) != len(states[0][1]):
+            raise ValueError("Inconsistent number of core-state spin channels")
+        states.append((int(l), energies))
+    return tuple(states)
+
+
 class AtomicType:
     """Atomic type represent a type of atom, that could be placed at the atomic site.
 
     It can be either a real chemical element, or vacuum pseudoelement.
     It also determine the number of electrons and valence electrons.
     """
+
+    _radial_fields = ("_potential", "_charge", "_vector_potential", "_breit_potential")
 
     @classmethod
     def to_atomic_type(cls, value, for_mesh=None):
@@ -33,7 +48,7 @@ class AtomicType:
         return mendeleev_element(self.atomic_number)
 
     def __init__(
-        self, symbol, atomic_number=None, n_core=None, n_valence=None, n_semicore=None, n_electrons=None, mesh=None
+        self, symbol, atomic_number=None, n_core=None, n_valence=None, n_semicore=None, n_electrons=None, mesh=None, *, label=None
     ):
         """
         Parameters
@@ -74,7 +89,9 @@ class AtomicType:
             raise ValueError("Unknown atomic type")
 
         if symbol and "_" in symbol:
+            label = symbol if label is None else label
             symbol = symbol.split("_", 1)[0]
+        self.label = label
 
         if symbol == "Vc" or atomic_number == 0 or (symbol == "X" and atomic_number is None):
             self._symbol = "Vc"
@@ -97,10 +114,8 @@ class AtomicType:
         self._n_core = n_core
         self._n_semicore = n_semicore
 
-        self._potential = None
-        self._charge = None
-        self._moments = None
         self._mesh = mesh
+        self.reset()
         self.magnetisation = np.zeros(3)
 
         self._check_n_electrons()
@@ -113,11 +128,13 @@ class AtomicType:
     def mesh(self, mesh):
         if self._mesh is mesh:
             return
+        # Compute all interpolations before mutating any radial container.
+        values = [(value, value._values_for_mesh(mesh))
+                  for name in self._radial_fields
+                  if (value := getattr(self, name)) is not None]
+        for radial, data in values:
+            radial._assign_mesh(mesh, data)
         self._mesh = mesh
-        if self.potential:
-            self.potential.mesh = mesh
-        if self.charge:
-            self.charge.mesh = mesh
 
     def _check_n_electrons(
         self,
@@ -164,6 +181,7 @@ n_semicore: {n_semicore}""")
         except (AttributeError, KeyError):
             pass
 
+        self.label = None
         self._n_core = None
         self._n_semicore = None
         self._n_valence = None
@@ -255,7 +273,7 @@ n_semicore: {n_semicore}""")
         return self.__repr__()
 
     def to_tuple(self):
-        return (self.symbol, self.n_electrons, self.n_core, self.n_valence, self.n_semicore)
+        return (self.label or self.symbol, self.atomic_number, self.n_core, self.n_valence, self.n_semicore)
 
     def is_vacuum(self):
         return self.atomic_number == 0
@@ -294,6 +312,29 @@ n_semicore: {n_semicore}""")
         else:
             self._charge = value.for_mesh(self.mesh)
 
+    def _radial_value(self, value):
+        if value is None:
+            return None
+        return value.for_mesh(self.mesh) if isinstance(value, RadialValue) else RadialValue(value, self.mesh)
+
+    @property
+    def vector_potential(self):
+        """Brooks orbital-polarization radial functions."""
+        return self._vector_potential
+
+    @vector_potential.setter
+    def vector_potential(self, value):
+        self._vector_potential = self._radial_value(value)
+
+    @property
+    def breit_potential(self):
+        """Breit radial functions, indexed by spin, component, radius."""
+        return self._breit_potential
+
+    @breit_potential.setter
+    def breit_potential(self, value):
+        self._breit_potential = self._radial_value(value)
+
     @property
     def moments(self):
         """The moments data of the site"""
@@ -304,6 +345,15 @@ n_semicore: {n_semicore}""")
         if not isinstance(value, Moments):
             value = Moments(*value)
         self._moments = value
+
+    @property
+    def core_states(self):
+        """Ordered (L, spin energies in Ry); None is absent, () is zero levels."""
+        return self._core_states
+
+    @core_states.setter
+    def core_states(self, values):
+        self._core_states = None if values is None else normalize_core_states(values)
 
     def for_mesh(self, mesh):
         """Return copy for a given mesh"""
@@ -322,8 +372,9 @@ n_semicore: {n_semicore}""")
         out = copy.copy(self)
         target_mesh = self.mesh if for_mesh is None else for_mesh
         out._mesh = target_mesh
-        out._potential = self.potential.copy(target_mesh, shallow=shallow) if self.potential is not None else None
-        out._charge = self.charge.copy(target_mesh, shallow=shallow) if self.charge is not None else None
+        for name in self._radial_fields:
+            value = getattr(self, name)
+            setattr(out, name, value.copy(target_mesh, shallow=shallow) if value is not None else None)
         out._moments = self.moments.copy() if self.moments is not None else None
         out.magnetisation = self.magnetisation.copy()
         return out
@@ -339,9 +390,20 @@ n_semicore: {n_semicore}""")
 
     def reset(self):
         """Remove data produced by an SPR-KKR calculation."""
-        self._potential = None
-        self._charge = None
+        for name in self._radial_fields:
+            setattr(self, name, None)
         self._moments = None
+        self.lopt = None
+        self.nlmfpt = None
+        self.core_states = None
 
-    def has_converged_data(self):
-        return self.potential and self.charge and self.moments
+    def has_electronic_data(self):
+        return any(getattr(self, name) is not None for name in
+                   (*self._radial_fields, "_moments", "core_states", "lopt", "nlmfpt"))
+
+    def has_converged_data(self, fullpot=None):
+        if fullpot is None:
+            fullpot = self.mesh is not None and self.mesh.fullpot is not None
+        return (self.potential is not None and self.charge is not None and self.moments is not None
+                and (not fullpot or (self.nlmfpt is not None and self.mesh.fullpot is not None
+                                    and self.potential.fullpot is not None and self.charge.fullpot is not None)))

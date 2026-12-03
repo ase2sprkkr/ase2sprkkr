@@ -5,22 +5,28 @@ cluster site/type numbers and host site numbers are *different* namespaces.
 A cluster potential is not a periodic potential with extra atomic sites.
 """
 
-import re
-
-from ...common.configuration_definitions import BaseDefinition, SeparatorDefinition
-from ...common.grammar_types import Array, Keyword, NumpyArray, RawData, Sequence, Table, line_string
+from ...common.grammar_types import Keyword, LineString, Table, line_string
 from ..potential_definitions import (
     PotSectionDefinition,
     PotValueDefinition as V,
     PotentialDefinition,
     Separator,
 )
-from ..potential_sections import RepeatedPotentialSection
 from ..cluster_potentials import EmbeddedPotential
+from ..potential_sections import PotentialSection
+from ..potential_definitions import ASEArraySectionDefinition
+from ...sprkkr.embedding import EMBEDDING_ARRAY, EMBEDDING_HOST, embedding_data, translation_basis
+from ...sprkkr.io_data import WriteIoData
+from ...sprkkr.sprkkr_atoms import SPRKKRAtoms
+import numpy as np
+from ase.units import Bohr
 from .sections import ChargeSectionDefinition, PotentialSectionDefinition, TypesSectionDefinition, MomentsSectionDefinition
-from .sections.scf_info import scf_info_members
-from .sections.mesh_information import mesh_information_members
-from .sections.occupation import occupation_count_matches
+from .sections.scf_info import ScfInfoSectionDefinition
+from .sections.global_system_parameter import GlobalSystemParameterDefinition
+from .sections.core_states import CoreStatesSectionDefinition
+from .sections.orbital import OrbitalPotentialSectionDefinition
+from .sections.mesh_information import MeshInformationSectionDefinition
+from .sections.occupation import OccupationSectionDefinition
 
 
 def _has_table_rows(root, section_name):
@@ -33,9 +39,86 @@ def _has_table_rows(root, section_name):
     return data is not None and len(data) > 0
 
 
-def _occupation_count_matches(row):
-    """NOQCLU must equal the number of (ITCLU, concentration) pairs."""
-    return occupation_count_matches(row[1], row[2], field="NOQCLU")
+def _write_electronic(container):
+    return container._get_root_container().SCF_INFO.SCFSTATUS() != "START"
+
+
+class ClusterLatticeSection(PotentialSection):
+    def _set_from_atoms(self, atoms, io_data):
+        host = self._container.host
+        self.SYSDIM = host.LATTICE.SYSDIM()
+        if self.SYSTYPE() is None:
+            self.SYSTYPE = host.LATTICE.SYSTYPE()
+
+
+class ClusterSitesSection(PotentialSection):
+    def _set_from_atoms(self, atoms, io_data):
+        rows = embedding_data(atoms)
+        native = io_data["potential.host_native_indices"]
+        self.DATA = [(*map(int, row[1:]), int(number) + 1, *position)
+                     for row, number, position in zip(rows, native, atoms.positions / io_data["lattice.alat"])]
+
+    def _update_atoms(self, atoms, io_data):
+        host = self._container.host
+        reference = host.atoms
+        data = self.DATA()
+        native = np.asarray(data["IQ"], dtype=int)
+        if np.any((native < 1) | (native > len(reference))):
+            raise ValueError("Invalid host-site index")
+        if host.LATTICE.SYSDIM() == "2D" and np.any(
+            (native <= host.LATTICE.NQ_L()) | (native > len(reference) - host.LATTICE.NQ_R())
+        ):
+            raise ValueError("CLUPOT cannot embed a site in the semi-infinite bulk")
+        host_io = WriteIoData(reference)
+        originals = [host_io.site_number_to_index(number) for number in native]
+        rows = np.column_stack([originals, *[data[f"N5VEC{i}"] for i in range(1, 6)]])
+        if not len(rows) or len({tuple(row) for row in rows}) != len(rows):
+            raise ValueError("Cluster must contain unique host-site translations")
+        positions = reference.positions[originals] + rows[:, 1:] @ translation_basis(host)
+        if atoms is None or len(atoms) != len(rows):
+            atoms = SPRKKRAtoms(positions=positions, cell=reference.cell, pbc=False,
+                                symmetry=False, potential=self._container)
+        else:
+            atoms.set_cell(reference.cell)
+            atoms.set_pbc(False)
+            atoms.set_positions(positions)
+        atoms.info[EMBEDDING_HOST] = host
+        atoms.set_array(EMBEDDING_ARRAY, rows.astype(int))
+        return atoms
+
+
+class ClusterShiftsSection(PotentialSection):
+    def _depends_on(self):
+        return ["SITES"]
+
+    def _set_from_atoms(self, atoms, io_data):
+        shifts = io_data["potential.shifts"]
+        self.SHIFT = io_data["potential.shifted"]
+        self.DATA = list(map(tuple, shifts / io_data["lattice.alat"]))
+
+    def _update_atoms(self, atoms, io_data):
+        data = self.DATA()
+        if len(data) != len(atoms):
+            raise ValueError("SHIFTS must contain one row per cluster site")
+        shifts = np.column_stack([data[name] for name in ("DQX", "DQY", "DQZ")])
+        atoms.positions += shifts * self._container.host.LATTICE.ALAT() * Bohr
+
+
+class ClusterMagnetisationSection(PotentialSection):
+    def _depends_on(self):
+        return ["OCCUPATION"]
+
+    def _set_from_atoms(self, atoms, io_data):
+        offset = len(self._container.host.atoms)
+        self.DATA = [(offset + i, *site.magnetisation) for i, site in enumerate(atoms.sites, 1)]
+
+    def _update_atoms(self, atoms, io_data):
+        data = self.DATA()
+        if len(data) != len(atoms):
+            raise ValueError("MAGNETISATION DIRECTION must contain one row per cluster site")
+        # CLUPOTRD reads the printed global IQ into IDUMMY, in row order.
+        for site, row in zip(atoms.sites, data):
+            site.magnetisation = np.array((row["QMTET"], row["QMPHI"]))
 
 
 class ClusterPotentialDefinition(PotentialDefinition):
@@ -46,23 +129,6 @@ class ClusterPotentialDefinition(PotentialDefinition):
 
     def _generic_info(self):
         return "Definition of the SPR-KKR embedded-cluster potential format"
-
-
-class ClusterRepeatedSectionDefinition(PotSectionDefinition):
-    """Repeated radial or moment block within a cluster potential."""
-
-    repeated_class = RepeatedPotentialSection
-
-
-def _repeated_block(name, members):
-    """Define a repeated TYPE block, separated by 79 equal signs."""
-    return ClusterRepeatedSectionDefinition(
-        name,
-        [V("TYPE", int), *members, SeparatorDefinition("=", length=79)],
-        has_hidden_members=True,
-        is_repeated=BaseDefinition.Repeated.LIST_SECTION,
-        is_optional=True,
-    )
 
 
 def _definition():
@@ -78,21 +144,21 @@ def _definition():
         "HEADER",
         [
             Separator(),
-            V("HEADER", line_string, "SPR-KKR cluster potential"),
+            V("HEADER", line_string, "SPR-KKR cluster dataset created by ASE2SPRKKR"),
             Separator(),
             V("TITLE", line_string, "Embedded cluster"),
-            V("SYSTEM", line_string, "Cluster in a reference host"),
+            V("SYSTEM", line_string, "Embedded cluster in a host potential"),
         ],
         name_in_grammar=False,
     )
     section(
         "GLOBAL SYSTEM PARAMETER",
-        [V("NQCLU", int), V("NTCLU", int), V("NMCLU", int)],
-        has_hidden_members=True,
+        cls=GlobalSystemParameterDefinition,
+        cluster=True,
     )
 
     # Share the periodic SCF fields with native CLUPOT-specific overrides.
-    section("SCF-INFO", scf_info_members(cluster=True), has_hidden_members=True)
+    section("SCF-INFO", cls=ScfInfoSectionDefinition, cluster=True)
 
     # The cluster file contains only the dimensionality/type of the
     # lattice.  All lattice vectors belong to the separate host POTFIL.
@@ -102,6 +168,7 @@ def _definition():
             V("SYSDIM", Keyword("3D", "2D", trim=True)),
             V("SYSTYPE", Keyword("BULK", "LIV", "LIR", "EMBEDDED-CLUSTER", trim=True)),
         ],
+        result_class=ClusterLatticeSection,
         has_hidden_members=True,
     )
 
@@ -132,6 +199,7 @@ def _definition():
                 name_in_grammar=False,
             ),
         ],
+        result_class=ClusterSitesSection,
         has_hidden_members=True,
     )
     section(
@@ -151,6 +219,7 @@ def _definition():
                 name_in_grammar=False,
             ),
         ],
+        result_class=ClusterShiftsSection,
         has_hidden_members=True,
     )
     section(
@@ -160,93 +229,59 @@ def _definition():
             V(
                 "DATA",
                 Table({"FQX": float, "FQY": float, "FQZ": float},
-                      numbering="IQCLU", free_header=True, named_result=True),
+                      numbering="IQCLU", free_header=True, named_result=False),
                 name_in_grammar=False,
                 is_required=False,
             ),
         ],
+        cls=ASEArraySectionDefinition, array_name="sprkkr_forces",
         has_hidden_members=True,
         is_optional=True,
         write_condition=lambda root: _has_table_rows(root, "FORCES"),
     )
-    section(
-        "OCCUPATION",
-        [
-            V(
-                "DATA",
-                Table(
-                    {
-                        "IMQCLU": int,
-                        "NOQCLU": int,
-                        "ITCLU CONC": Array(Sequence(int, float), as_list=tuple),
-                    },
-                    numbering="IQCLU",
-                    free_header=True,
-                    row_condition=_occupation_count_matches,
-                ),
-                name_in_grammar=False,
-            )
-        ],
-        has_hidden_members=True,
-    )
+    section("OCCUPATION", cls=OccupationSectionDefinition, cluster=True)
     # CLUPOTWR prints GLOBAL indices (NQHOST + IQCLU), not 1..NQCLU.
     section(
         "MAGNETISATION DIRECTION",
         [
+            V("DESCRIPTION",
+              LineString(condition=lambda value: value.upper().split() != ["IQ", "QMTET", "QMPHI"]),
+              "Initial cluster magnetisation directions",
+              name_in_grammar=False, is_optional=True,
+              write_condition=lambda option: option._get_root_container().SCF_INFO.SCFSTATUS() == "START"),
             V(
                 "DATA",
                 Table(
                     {"IQ": int, "QMTET": float, "QMPHI": float},
-                    free_header=True,
                 ),
                 name_in_grammar=False,
             ),
         ],
+        result_class=ClusterMagnetisationSection,
         has_hidden_members=True,
     )
 
     # Native global mesh IDs, including possible references to host meshes.
     section(
         "MESH INFORMATION",
-        mesh_information_members(cluster=True),
-        has_hidden_members=True,
+        cls=MeshInformationSectionDefinition,
+        cluster=True,
         is_optional=True,
-        write_condition=lambda root: _has_table_rows(root, "MESH_INFORMATION"),
+        mandatory=False,
+        write_condition=lambda root: _write_electronic(root) and _has_table_rows(root, "MESH_INFORMATION"),
     )
 
     # TYPES are locally numbered ITCLU = 1..NTCLU, while TYPE entries in
     # radial sections carry the global identifier NTHOST + ITCLU.
     section("TYPES", cls=TypesSectionDefinition)
-    section("POTENTIAL", cls=PotentialSectionDefinition)
-    section("CHARGE", cls=ChargeSectionDefinition)
-    section("MOMENTS", cls=MomentsSectionDefinition, cluster=True)
+    section("POTENTIAL", cls=PotentialSectionDefinition, cluster=True, mandatory=False, write_condition=_write_electronic)
+    section("CHARGE", cls=ChargeSectionDefinition, cluster=True, mandatory=False, write_condition=_write_electronic)
+    section("MOMENTS", cls=MomentsSectionDefinition, cluster=True, mandatory=False, write_condition=_write_electronic)
 
     # CLUPOTWR emits optional Brooks orbital-polarization and DMFT blocks.
-    sections.append(
-        _repeated_block(
-            "VECTOR-POTENTIAL",
-            [
-                V("LOPT", int),
-                V(
-                    "DATA",
-                    NumpyArray(
-                        shape=(2, -1),
-                        ends_with=re.compile(r"\n?(={79}|-{79})"),
-                        item_format="% .14E",
-                        indented=1,
-                    ),
-                    name_in_grammar=False,
-                    is_optional=True,
-                ),
-            ],
-        )
-    )
-    sections.append(_repeated_block("SELF-ENERGY", [V("LOPT", int)]))
-    section(
-        "CORE STATES",
-        [V("DATA", RawData(), name_in_grammar=False, is_required=False)],
-        is_optional=True,
-    )
+    for name in ("VECTOR-POTENTIAL", "SELF-ENERGY"):
+        section(name, cls=OrbitalPotentialSectionDefinition, cluster=True, write_condition=_write_electronic)
+    section("CORE STATES", cls=CoreStatesSectionDefinition, cluster=True, write_condition=_write_electronic)
 
     return ClusterPotentialDefinition(sections)
 

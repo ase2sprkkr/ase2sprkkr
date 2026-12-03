@@ -20,14 +20,7 @@ def unique_mapping(fce):
     return cached_property(get_unique_mapping)
 
 
-class BaseIoData(dict):
-    """Base class for object used during reading/writing.
-    For a potential future use."""
-
-    pass
-
-
-class WriteIoData(BaseIoData):
+class WriteIoData(dict):
     """During writing of potential file, some lists are needed in more sections,
     typically one section contains the list itself, while another(s) reference(s)
     the items of the list.
@@ -56,11 +49,20 @@ class WriteIoData(BaseIoData):
         """One-based native site number, not a SiteType number."""
         if site.atoms is not self.atoms:
             raise ValueError("Site reference does not belong to the supplied atoms")
-        index = site.index
+        return self.site_index_to_number(site.index)
+
+    def site_index_to_number(self, index):
+        """One-based native number for a zero-based ASE index."""
+        return int(self.site_numbers[index])
+
+    @cached_property
+    def site_numbers(self):
+        return np.argsort(np.arange(len(self.atoms))[self.sites_order]) + 1
+
+    def site_number_to_index(self, number):
+        """Zero-based ASE index for a native site number."""
         order = self.sites_order
-        if isinstance(order, slice):
-            return index + 1
-        return int(np.flatnonzero(order == index)[0]) + 1
+        return number - 1 if isinstance(order, slice) else int(order[number - 1])
 
     @unique_mapping
     def site_types(self):
@@ -79,29 +81,29 @@ class WriteIoData(BaseIoData):
     def meshes(self):
         return (s.mesh for s in self.site_types.iter_unique())
 
-    def has_converged_data(self, potential):
+    @property
+    def mesh_numbers(self):
+        return self["potential.mesh_numbers"] if "potential.mesh_numbers" in self else self.meshes.value_to_class_id
 
-        def compute():
-            fullpot = potential.SCF_INFO.FULLPOT()
-            for site_type, i in self.site_types.unique_items():
-                for atom in site_type.occupation.atomic_types():
-                    if not atom.charge or not atom.potential or not atom.moments:
-                        return False
-                    if fullpot and (
-                        not atom.charge.fullpot_data or not atom.potential.fullpot_data
-                    ):
-                        # An incomplete FULLPOT state must not be represented
-                        # as a restartable converged radial potential.
-                        return False
+    @property
+    def mesh_rows(self):
+        if "potential.mesh_rows" in self:
+            return self["potential.mesh_rows"]
+        return [(number, mesh) for mesh, number in self.meshes.unique_items()]
 
-            return True
+    @cached_property
+    def has_electronic_data(self):
+        return any(typ.has_electronic_data() for typ in self.types.iter_unique())
 
+    def has_converged_data(self):
+        """Completeness of electronic data, independent of SCF convergence."""
         if self._has_converged_data is None:
-            self._has_converged_data = compute()
+            fullpot = self.atoms.sprkkr_scf.get("FULLPOT", False)
+            self._has_converged_data = all(typ.has_converged_data(fullpot) for typ in self.types.iter_unique())
         return self._has_converged_data
 
 
-class ReadIoData(BaseIoData):
+class ReadIoData(dict):
     """Object to store data during reading of a potential file."""
 
     def __init__(self):
