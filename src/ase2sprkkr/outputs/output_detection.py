@@ -68,7 +68,7 @@ def probe_scf_output(file: str | Path, *, find_potential=False):
                         continue
                     if len(name) >= 2 and name[0] == name[-1] and name[0] in ('"', "'"):
                         name = name[1:-1]
-                    produced = (path.resolve().parent / name).resolve()
+                    produced = path.resolve().parent / name
                 if recognized and produced is not None:
                     break
             return True, produced
@@ -84,6 +84,6 @@ def looks_like_scf_output(
     if potential_filename is None:
         return recognized
     try:
-        return produced is not None and produced == Path(potential_filename).resolve()
+        return produced is not None and produced.resolve() == Path(potential_filename).resolve()
     except (OSError, ValueError):
         return False

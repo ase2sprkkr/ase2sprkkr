@@ -1,14 +1,14 @@
 """This module contains classes used by parsers of SPR-KKR output files."""
 
 import os
-import stat
 from enum import Enum
+from pathlib import Path
 from ..common.decorators import cached_property, maybeclassmethod
 from ..common.file_utils import filename_from_file
-from ..potentials.potentials import Potential
 from kkrunner.files import FileVersion
 from ..input_parameters import input_parameters as input_parameters
-from .result_options import OutputFileOption, create_files_section
+from .file_provenance import manifest_file_version, observe_regular_file, result_file_manifest
+from .result_options import create_files_section
 
 
 class MissingPotentialError(ValueError):
@@ -51,7 +51,7 @@ class TaskResult:
         task_name=None,
     ):
         self._workspace = None
-        self._host_potential = None
+        self._host_potentials = {}
         self.run_record = None
         self.file_manifest = None
         self._imported_manifest = False
@@ -92,7 +92,6 @@ class TaskResult:
 
     def captured_sources_are_current(self):
         """Check only the recorded OUT and the input actually selected for parsing."""
-        from .file_provenance import result_file_manifest
         from .output_only_result import OutputOnlyResult
         from kkrunner.files.versions import current_input_file
 
@@ -150,12 +149,10 @@ class TaskResult:
 
     @cached_property
     def input_parameters(self):
-        source = self.input_parameters_file
-        if source is None:
-            return None
-        # Parsing a registered input is independent of import caches.
-        # Explicit input errors stay observable to the caller.
-        return input_parameters.InputParameters.from_file(source)
+        if "input" in self.files:
+            with self.files["input"]._verified_path(required=False) as source:
+                if source is not None:
+                    return input_parameters.InputParameters.from_file(source)
 
     @property
     def known_input_parameters(self):
@@ -218,33 +215,29 @@ class TaskResult:
         """
         return (self.host_potential_filename,) if self.is_embedded else ()
 
-    def _interpret_potential(self, potential):
+    def _interpret_potential(self, potential, *, shared):
         return potential
 
     def _load_potential(self, filename, *, loader=None, original_input=False):
-        """Read a potential and verify the selected native sources around the read."""
-        host = self.host_potential_filename if self.is_embedded else None
+        """Resolve the authoritative sources before loading their native potential."""
+        from .result_loader import _read_potential
+        from ..potentials.potential_base import PotentialFileChanged
 
-        primary = self.require_current_file(filename, original_input=original_input)
-        host_version = self.require_current_file(host, original_input=True) if host is not None else None
-        if loader is not None:
-            potential = loader.potential(filename, host=host, fingerprints=(primary, host_version))
-        elif host is None:
-            potential = Potential.from_file(filename)
-        else:
-            from ..potentials.cluster_potentials import ClusterPotential
-            cached = self._host_potential
-            if cached is None or cached[0] != host_version:
-                cached = self._host_potential = (
-                    host_version, Potential.from_file(host, check_file_unchanged=host_version))
-            potential = ClusterPotential.from_file(filename, host=cached[1])
-        if not original_input:
-            potential = self._interpret_potential(potential)
-        potential.atoms  # Complete reconstruction before verifying the sources.
-        for path, fingerprint in ((filename, primary), (host, host_version)):
-            if fingerprint is not None and not FileVersion(fingerprint).is_current(path):
-                raise OSError(f"Result file changed during potential read: {path}")
-        return potential
+        host = self.host_potential_filename if self.is_embedded else None
+        fingerprints = (self.require_current_file(filename, original_input=original_input),
+                        self.require_current_file(host, original_input=True) if host is not None else None)
+        # A previously selected host belongs to this result, even if a loader
+        # is supplied later for its output potential.
+        if self._host_potentials:
+            loader = None
+        try:
+            potential = (_read_potential(filename, host, fingerprints, self._host_potentials, shared=False)
+                         if loader is None else loader.potential(filename, host=host, fingerprints=fingerprints))
+        except PotentialFileChanged as exc:
+            raise OSError(f"Result file changed during potential read: {exc}") from exc
+        if loader is not None and host is not None:
+            self._host_potentials[(Path(host).expanduser().resolve(), None)] = ((fingerprints[1], None), potential.host)
+        return potential if original_input else self._interpret_potential(potential, shared=loader is not None)
 
     @cached_property
     def potential(self):
@@ -252,13 +245,10 @@ class TaskResult:
         return self._load_potential(self.potential_filename)
 
     def get_atoms(self, *, loader=None):
-        """Return this result's atoms, optionally sharing raw parses via loader.
-
-        Passing a loader changes performance, never scientific interpretation.
-        The loader is not retained on the result.
-        """
-        potential = self.potential if loader is None else self._load_potential(self.potential_filename, loader=loader)
-        return potential.atoms
+        """Use the loader only for the first load; retain one interpreted potential."""
+        if loader is not None and "potential" not in vars(self):
+            self.potential = self._load_potential(self.potential_filename, loader=loader)
+        return self.potential.atoms
 
     @property
     def any_potential(self):
@@ -268,34 +258,22 @@ class TaskResult:
         except (AttributeError, KeyError, OSError, ValueError):
             return None
 
-    def _file_options(self, path):
-        """All registered roles of one path; each retains its own attribution."""
-        requested = os.path.abspath(os.fspath(path))
-        return tuple(
-            option for option in self.files.items().values()
-            if option.path() == requested
-        )
-
     def _observe_file(self, path, *, original_input=False):
         """Return the usable current fingerprint, retaining each role's attribution."""
-        from .file_provenance import result_file_manifest, manifest_file_version
-
         manifest = result_file_manifest(self)
         recorded = manifest is not None or self.run_record is not None
         if not (original_input and recorded):
-            options = self._file_options(path)
-            if options:
-                fingerprints = {option._assess_file()[2] for option in options}
-                return next(iter(fingerprints)) if len(fingerprints) == 1 else None
+            requested = os.path.abspath(os.fspath(path))
+            options = (option for option in self.files.items().values() if option.path() == requested)
+            if (first := next(options, None)) is not None:
+                fingerprint = first._assess_file()[2]
+                if fingerprint is not None and all(option._assess_file()[2] == fingerprint for option in options):
+                    return fingerprint
+                return None
         version = manifest_file_version(manifest, path, original_input=original_input)
         if recorded and version is None:
             return None
-        try:
-            observed = FileVersion.capture(path, expected=version, digest=version is not None and version.digest is not None)
-        except OSError:
-            return None
-        fingerprint = observed.fingerprint
-        return fingerprint if fingerprint is not None and stat.S_ISREG(fingerprint.mode) else None
+        return observe_regular_file(path, version)[0]
 
     def file_is_current(self, path, *, original_input=False):
         """Whether the current contents can be used by this result."""
@@ -308,25 +286,12 @@ class TaskResult:
             raise OSError(f"Result file is missing, overwritten, or not attributed: {path}")
         return fingerprint
 
-    def parse_result_file(self, file, potential=None):
-        """Parse a registered structured result file in this calculation context."""
-
-        from ..result_files import read_plottable_file
-
-        if not isinstance(file, OutputFileOption) or file._container.result is not self:
-            raise ValueError("A parsed result file must belong to this TaskResult")
-        path = file.require_current()
-        # An associated result provides the authoritative potential lazily.
-        # Merely asking for its filename must not parse the potential either.
-        return read_plottable_file(
-            path,
-            try_only=file.file_type,
-            potential=potential,
-            potential_source=self if potential is None else None,
-        )
-
     def new_task(self, task):
-        """Create a fresh calculator for *task* using values from this result."""
+        """Create a calculator with independent task parameters and the shared result potential.
+
+        Physical state is shared, including atoms and any embedded host. Copy it
+        explicitly before independent structural or electronic edits.
+        """
         from ..input_parameters.task_definition import TaskDefinition
         from ..sprkkr.calculator import SPRKKR
 
@@ -341,7 +306,7 @@ class TaskResult:
             )
         )
         return SPRKKR(
-            potential=self.potential if self.is_embedded else self.potential_filename,
+            potential=self.potential,
             input_parameters=parameters,
         )
 
@@ -366,8 +331,6 @@ class TaskResult:
 
     def _ordered_output_files(self):
         """Put actual result files first; omit internal, untyped task caches."""
-        from .file_provenance import result_file_manifest
-
         manifest = result_file_manifest(self)
         cache_paths = {entry.local_path for entry in manifest.outputs.caches} if manifest else set()
         task_files, other_files = {}, {}
@@ -486,8 +449,6 @@ class KkrOutputReader:
         output_source = output if hasattr(output, "read") else result.path_to("output")
         output_version = None
         if standalone_loader is not None and result.output_file is not None:
-            from kkrunner.files import FileVersion
-
             output_version = FileVersion.capture(result.path_to("output"), digest=False)
 
         if on_files_parsed is not None:

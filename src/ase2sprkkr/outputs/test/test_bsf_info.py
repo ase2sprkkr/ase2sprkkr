@@ -52,16 +52,21 @@ def test_bsf_kk_has_grid_fixed_energy_and_warnings_but_no_kpoint_progress():
         "constant E mode for:\n"
         "         fixed energy         0.125439  0.000000\n"
         "         k-space parameters:\n"
-        "         NK1 =   60    K1 =  (   1.000   0.000   0.000 )\n"
-        "         NK2 =   60    K2 =  (   0.000   1.000   0.000 )\n"
-        "    IE=   1  E=    0.1254    0.0000    all matrices set up  -  enter k-loop\n"
+        "         NK1 =  200    K1 =  (   1.000   0.000   0.000 )\n"
+        "         NK2 =  100    K2 =  (   0.000   1.000   0.000 )\n"
+        "    IE=   1  E=    1.254D-01    2.0D-03    all matrices set up  -  enter k-loop\n"
     )
-    assert any(event == {"kind": "bsf_grid", "data": BsfGridInfo("KK", nk1=60, nk2=60)}
+    assert any(event == {"kind": "bsf_grid", "data": BsfGridInfo("KK", nk1=200, nk2=100)}
                for event in events)
     assert any(event == {"kind": "bsf_fixed_energy", "data": 0.125439}
                for event in events)
     energies = [event["data"] for event in events if event["kind"] == "bsf_energy"]
-    assert energies == [BsfEnergyInfo(1, 0.1254, 0.0, None)]
+    assert energies == [BsfEnergyInfo(1, 0.1254, 0.002, None)]
+
+    parser.feed("outer k-loop:   100 k-points done\ninner k-loop:     1 k-points done\n")
+    assert {"kind": "bsf_outer_krow", "data": 100} in events
+    assert "not yet complete" in parser.format_info("bsf_outer_krow", 100)
+    assert not any(event["kind"] == "bsf_rank_progress" for event in events)
 
     # Native output may contain thousands of identical diagnostics.
     parser.feed("WARNING <BLOCHBSF>: Spectral function negative\n" * 1461)
@@ -74,12 +79,6 @@ def test_bsf_kk_has_grid_fixed_energy_and_warnings_but_no_kpoint_progress():
     assert events[-1] == {"kind": "bsf_finished", "data": BsfFinishedInfo(1461)}
     assert "1,461" in parser.format_info(**events[-1])
     assert not any(event["kind"] in {"bsf_progress", "progress"} for event in events)
-
-
-def test_bsf_info_parser_accepts_d_exponents():
-    parser, events = _collect()
-    parser.feed("constant E mode for:\nIE= 1 E= 1.0D-01 2.0D-03 all matrices set up - enter k-loop\n")
-    assert events[-1]["data"] == BsfEnergyInfo(1, 0.1, 0.002, None)
 
 
 @pytest.mark.parametrize(("ranks", "total", "nk", "indices", "block", "start"), [
@@ -130,20 +129,3 @@ def test_native_bsf_photon_shift_two_windows_reset_rank_progress():
     assert energy[0].real_ry == 0.2
     assert energy[1].real_ry == 0.3
     assert not any(event["kind"] == "bsf_finished" for event in events)
-
-
-def test_native_bsf_outer_row_marker_precedes_processing():
-    """BLOCHSF writes 'k-points done' before its inner row is evaluated."""
-    parser, events = _collect()
-    parser.feed(
-        "constant E mode for:\n"
-        "NK1 = 200 K1 = (1.0 0.0 0.0)\n"
-        "NK2 = 100 K2 = (0.0 1.0 0.0)\n"
-        "outer k-loop:   100 k-points done\n"
-        "inner k-loop:     1 k-points done\n"
-    )
-    assert ("bsf_outer_krow", 100) in [
-        (event["kind"], event["data"]) for event in events
-    ]
-    assert "not yet complete" in parser.format_info("bsf_outer_krow", 100)
-    assert not any(event["kind"] == "bsf_rank_progress" for event in events)

@@ -1,3 +1,4 @@
+import asyncio
 import os
 from io import BytesIO
 from pathlib import Path
@@ -7,6 +8,7 @@ import pytest
 from ase.build import bulk
 
 from ...common.file_utils import FilePath, filename_from_file
+from ...common.process_output_reader import AsyncioFileReader
 from ...common.options import Option
 from ...input_parameters.input_parameters import InputParameters
 from ...result_files.definitions.sfn import SFNResultFile
@@ -14,9 +16,13 @@ from ...result_files import ResultFile
 from ...potentials.potentials import Potential
 from ..readers.bsf import BsfResult
 from ..readers.dos import DosResult
-from ..readers.jxc import JxcOutputReader
-from ..readers.scf import ScfResult, atomic_types_definition
+from ..readers.jxc import (
+    JxcCurieTemperatureInfo, JxcOutputFileInfo, JxcOutputReader, JxcPairCountInfo,
+    JxcProgressParser,
+)
+from ..readers.scf import ScfProgressParser, ScfResult
 from ..task_result import TaskResult
+from ..sprkkr_output_reader import SprKkrOutputParser
 
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
@@ -72,19 +78,6 @@ class TestOutput:
         no_output.files.add_file("output", filename)
         assert no_output.output_file is no_output.files["output"]()
 
-    def test_scf_atomic_types(self):
-        atomic_types_definition.parse(
-            """  33 E= 0.6083 0.0000          IT=   1  Li_1
-         DOS      NOS     P_spin   m_spin    P_orb    m_orb    B_val      B_core
-  s    0.4387   0.0296    0.0000   0.0000   0.00000  0.00000    0.00 s      0.00
-  p    1.2579   0.0962    0.0000   0.0000   0.00000  0.00000    0.00 ns     0.00
-  d    0.6886   0.0926    0.0000   0.0000   0.00000  0.00000    0.00 cor    0.00
-  f    0.3427   0.0476    0.0000   0.0000   0.00000  0.00000    0.00
- sum   2.7279   0.2660    0.0000   0.0000   0.00000  0.00000    0.00 v+c    0.00
- E_band         0.11559127 [Ry]
-dipole moment   1      0.0000000000000000      0.0000000000000000      0.0000000000000000"""
-        )
-
     def test_output(self):
         directory = os.path.realpath(EXAMPLES)
         filename = FilePath("scf.out", directory)
@@ -93,9 +86,19 @@ dipole moment   1      0.0000000000000000      0.0000000000000000      0.0000000
         assert os.fspath(result.output_file) == result.path_to("output") == os.path.join(directory, "scf.out")
 
         assert result.iterations[-1]["energy"]["EMIN"]() == -0.5
-        assert len(result.iterations[-1]["atomic_types"]) == 2
+        atomic_types = result.iterations[-1]["atomic_types"]
+        assert len(atomic_types) == 2
+        for atom in atomic_types.values():
+            assert len(atom.orbitals()) >= 4
+            assert len(atom["dipole moment"]()[1]) == 3
         assert result.iterations[0].converged() is False
         assert result.iterations[-1].converged() is True
+        latest = ScfProgressParser.latest_from_file(EXAMPLES / "scf.out")
+        last = result.last_iteration
+        assert latest["iteration"] == last.iteration()
+        assert latest["error"] == last.error()
+        assert latest["moment"]["spin"] == last.moment.spin()
+        assert latest["converged"] == last.converged()
         values = result.output_values
         assert isinstance(values["Converged"], Option)
         assert values["Converged"]._definition.is_generated
@@ -207,9 +210,9 @@ dipole moment   1      0.0000000000000000      0.0000000000000000      0.0000000
             assert result.sfn.nm == 2
 
     @pytest.mark.parametrize("result_class, name, suffix, accessor, display, info", [
-        (DosResult, "DOS", "dos", "_dos_file", "Density of states (DOS)",
+        (DosResult, "DOS", "dos", "dos", "Density of states (DOS)",
          "Density-of-states data produced by the calculation."),
-        (BsfResult, "Bloch-SF", "bsf", "_bsf_file", None, None),
+        (BsfResult, "Bloch-SF", "bsf", "bsf", None, None),
     ])
     def test_result_file_types_are_inferred_without_duplicate_aliases(
         self, tmp_path, result_class, name, suffix, accessor, display, info,
@@ -218,11 +221,14 @@ dipole moment   1      0.0000000000000000      0.0000000000000000      0.0000000
         assert name not in result.output_values
         with pytest.raises(FileNotFoundError, match=f"{suffix.upper()} result file is not listed"):
             getattr(result, accessor)
-        filename = "result." + suffix
+        filename = "result.dat"
         (tmp_path / filename).write_bytes(b"result")
-        option = result.files.add_file(name, filename)
-        assert result.output_values[name] is option
+        stream = AsyncioFileReader(BytesIO(f"FILES:\n\n{name}: {filename}\n\n".encode()))
+        asyncio.run(SprKkrOutputParser().parse_files(stream, result))
+        option = result.files[name]
         assert option.file_type == suffix and option.value_label() == filename
+        assert getattr(result, accessor + "_filename") == str(tmp_path / filename)
+        assert result.output_values[name] is option
         assert "plot" in option.actions()
         assert list(result.files.items()) == [name] and next(iter(result.output_values)) == name
         if display:
@@ -236,7 +242,22 @@ dipole moment   1      0.0000000000000000      0.0000000000000000      0.0000000
             with open(filename, "rb") as output:
                 result = JxcOutputReader.read_from_file(output, directory=directory)
         else:
-            result = JxcOutputReader.read_from_file("Fe_jxc.out", directory=directory)
+            events = []
+            reader = JxcOutputReader(None, None, directory, on_info=lambda **event: events.append(event))
+            result = reader.read_from_file("Fe_jxc.out")
+            live = []
+            parser = JxcProgressParser(on_info=lambda **event: live.append(event))
+            parser.feed(Path(filename).read_text())
+            parser.finish()
+            kinds = {"jxc_pair_count", "jxc_result_file", "jxc_curie_temperature"}
+            assert [e for e in live if e["kind"] in kinds] == [e for e in events if e["kind"] in kinds]
+            assert result.tau_pair_count == 89
+            assert JxcPairCountInfo(89) in [e["data"] for e in events if e["kind"] == "jxc_pair_count"]
+            assert JxcCurieTemperatureInfo(763.4) in [e["data"] for e in events if e["kind"] == "jxc_curie_temperature"]
+            produced = [e["data"] for e in events if e["kind"] == "jxc_result_file"]
+            for kind, name in (("jxc", "XCPLTEN_Jij"), ("dij", "XCPLTEN_Dij"), ("dmi", "DMIVEC_Dij")):
+                assert JxcOutputFileInfo(kind, f"Fe_JXC_{name}.dat") in produced
+            assert reader.parser.format_info("jxc_pair_count", JxcPairCountInfo(89)) == "Calculating 89 TAU(I,J) pairs"
         assert result.path_to("output") == result.files["output"].path() == filename
         assert result.file_manifest.outputs.stdout.local_path == filename
         assert result.files["output"].recorded_version is result.file_manifest.outputs.stdout.version

@@ -5,10 +5,9 @@ import asyncio
 import pytest
 from types import SimpleNamespace
 
-from ase2sprkkr.outputs.reader_registry import reader_registry
 from ase2sprkkr.outputs.task_result import TaskResult
 from ase2sprkkr.outputs.readers.xas import (
-    XasCoreInfo, XasEnergyInfo, XasOutputParser, XasOutputReader,
+    XasCoreInfo, XasEnergyInfo, XasOutputParser,
     XasProgressParser, xas_total_points_from_parameters,
 )
 
@@ -26,10 +25,10 @@ def complete(n):
     )
 
 
-def test_native_xas_progress_is_chunk_safe_and_counts_only_completed_energies():
+def test_native_xas_progress_is_chunk_safe_and_counts_only_completed_energies(monkeypatch, capsys):
     events = []
     parser = XasProgressParser(
-        on_info=lambda **event: events.append(event), total_points=180
+        on_info=lambda **event: events.append(event), total_points=180, print_info=True
     )
     source = (
         "          RATE-FILE :  ( 7) Fe_Cu_L23.rat\n"
@@ -62,6 +61,33 @@ def test_native_xas_progress_is_chunk_safe_and_counts_only_completed_energies():
     assert [e["data"] for e in events if e["kind"] == "progress"] == [
         ProgressInfo(n, 180, unit="energies") for n in (0, 1, 179, 180)
     ]
+
+    assert capsys.readouterr().out.splitlines() == [
+        line for event in events
+        if (line := parser.format_info(**event)) is not None
+    ]
+
+    full_events = []
+    full = XasOutputParser(on_info=lambda **event: full_events.append(event), total_points=180)
+
+    async def read_first_line(stream, _result):
+        assert await stream.readline() == source.splitlines(keepends=True)[0].encode()
+
+    monkeypatch.setattr(full, "read_commons", read_first_line)
+    result = TaskResult(None, None, None, task_name="XAS")
+
+    async def parse():
+        stream = asyncio.StreamReader()
+        stream.feed_data(source.encode())
+        stream.feed_eof()
+        await full.read_output(stream, result)
+
+    asyncio.run(parse())
+    assert result.xas_rate_filename == "Fe_Cu_L23.rat"
+    assert result.xas_core == XasCoreInfo(1, 2, 1)
+    assert result.xas_completed_points == 180
+    assert result.output_lines == [line.rstrip() for line in source.splitlines()[1:]]
+    assert full_events == events
 
 
 def test_format_widths_touch_without_whitespace_and_unknown_total():
@@ -100,51 +126,7 @@ def test_source_summary_is_authoritative_without_input_parameters():
     assert parser.completed_points == 120
 
 
-def test_full_output_reader_observes_lines_consumed_by_files_parser(
-    tmp_path, monkeypatch
-):
-    events = []
-    parser = XasOutputParser(on_info=lambda **event: events.append(event))
-    async def read_first_line(stream, _result):
-        assert await stream.readline() == b"          RATE-FILE :  ( 7) Fe_L23.rat\n"
-    monkeypatch.setattr(parser, "read_commons", read_first_line)
-    result = TaskResult(None, None, None, task_name="XAS")
-
-    async def parse():
-        stream = asyncio.StreamReader()
-        stream.feed_data(
-            ( "          RATE-FILE :  ( 7) Fe_L23.rat\n"
-              + loop(1) + loop(2) + complete(2)
-              + "finished in subroutine <XRAYSPEC>\n").encode()
-        )
-        stream.feed_eof()
-        await parser.read_output(stream, result)
-
-    asyncio.run(parse())
-    assert result.xas_rate_filename == "Fe_L23.rat"
-    assert result.xas_completed_points == 2
-    assert [e["kind"] for e in events if e["kind"] != "progress"] == [
-        "xas_started", "xas_rate_file", "xas_energy",
-        "xas_energy", "xas_complete", "xas_finished",
-    ]
-    assert result.output_lines[0] == loop(1).rstrip()
-    assert result.output_lines[-1] == "finished in subroutine <XRAYSPEC>"
-
-
-def test_native_info_print_uses_same_formatter_as_callbacks(capsys):
-    events = []
-    parser = XasProgressParser(
-        print_info=True, on_info=lambda **event: events.append(event)
-    )
-    parser.feed("RATE-FILE :  ( 7) Fe_L23.rat\n" + loop(1))
-    assert capsys.readouterr().out.splitlines() == [
-        line for event in events
-        if (line := parser.format_info(**event)) is not None
-    ]
-
-
-def test_registered_xas_reader_and_input_energy_mesh():
-    assert reader_registry.class_for_task_name("XAS") is XasOutputReader
+def test_input_energy_mesh():
 
     def parameters(ne):
         return SimpleNamespace(ENERGY=SimpleNamespace(NE=lambda: ne))

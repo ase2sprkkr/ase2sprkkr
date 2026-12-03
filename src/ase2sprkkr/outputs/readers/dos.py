@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass
 from numbers import Integral
@@ -12,7 +11,6 @@ from ..progress import ProgressInfo
 from .default import DefaultOutputParser
 from ...common.process_output_reader import LineProgressParser, ObservedLineStream
 from ...common.decorators import cached_property
-from ...input_parameters.definitions._filenames import dataset_adsi
 
 
 def dos_total_points_from_parameters(parameters):
@@ -192,30 +190,16 @@ class DosResult(TaskResult):
     @cached_property
     def dos_filename(self):
         """Density of states file name"""
-        fname = dataset_adsi(self.input_parameters) + ".dos"
-        if self.directory:
-            fname = os.path.join(self.directory, fname)
-        return fname
+        return self.path_to("DOS")
 
     @cached_property
     def dos(self):
         """The computed density of states."""
-        return self._dos_file.parsed_file()
-
-    @cached_property
-    def _dos_file(self):
         try:
-            return self.files.set_file_type("DOS", "dos")
+            option = self.files["DOS"]
         except KeyError as exc:
             raise FileNotFoundError("DOS result file is not listed in the SPR-KKR output.") from exc
-
-    @property
-    def output_values(self):
-        # The file may be absent in an incomplete or imported calculation.
-        # Do not hide the whole result summary when the DOS file is missing.
-        if "DOS" in self.files:
-            self._dos_file
-        return super().output_values
+        return option.parsed_file()
 
 
 class DosOutputReader(KkrOutputReader):

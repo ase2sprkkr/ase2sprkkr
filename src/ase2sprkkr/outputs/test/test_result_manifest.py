@@ -14,7 +14,8 @@ def test_manifest_captures_native_files_and_preserves_original_version(tmp_path,
     inputs = {"run.inp", "start.pot"}
     outputs = {"start.pot_new", "run_DOS.dos"}
     result = TaskResult(None, None, tmp_path, output_file=out, task_name="SCF")
-    for role, name in (("input", "run.inp"), ("potential", "start.pot"),
+    for role, name in (("input_alias", "run.inp"), ("potential_alias", "start.pot"),
+                       ("input", "run.inp"), ("potential", "start.pot"),
                        ("converged", "start.pot_new"), ("DOS", "run_DOS.dos"),
                        ("spectrum", "spectrum[1].dos")):
         result.files.add_file(role, name)
@@ -83,7 +84,7 @@ def test_task_cache_pattern_and_shape_function_origin(tmp_path):
     assert not result.result_values
     manifest = result.file_manifest
     assert {Path(cache.local_path).name for cache in manifest.outputs.caches} == {shape.name}
-    assert all(cache.version is None for cache in manifest.outputs.caches)
+    assert all(cache.version.is_current(shape) for cache in manifest.outputs.caches)
     expected = {"run.out", "Fe.pot_new"}
     assert {Path(entry.local_path).name for entry in manifest.outputs.entries} == expected | {dos.name}
     optional = next(entry for entry in manifest.outputs.entries if entry.local_path == str(dos))
@@ -101,7 +102,7 @@ def test_task_cache_pattern_and_shape_function_origin(tmp_path):
 
 
 @pytest.mark.parametrize("task, cache_name", [("XAS", "Fe_XAS.tau.dir"), ("BSFEK", "Fe_BLOCHSF.tau.dir")])
-def test_internal_tau_cache_stays_in_manifest_not_result_actions(tmp_path, task, cache_name):
+def test_internal_tau_cache_stays_in_manifest_not_result_actions(tmp_path, task, cache_name, monkeypatch):
     from ase2sprkkr import InputParameters
 
     parameters = InputParameters.create(task)
@@ -122,10 +123,34 @@ def test_internal_tau_cache_stays_in_manifest_not_result_actions(tmp_path, task,
     assert entry.availability_state == "available"
     assert tau.as_posix() not in {item.local_path for item in manifest.outputs.entries}
 
+    from dataclasses import replace
+    from kkrunner.files import FileEntry
+    baseline = tuple(result.output_values)
+    result.file_manifest = replace(manifest, outputs=replace(manifest.outputs, caches=(
+        *manifest.outputs.caches, FileEntry(tmp_path / "cache.untyped"), FileEntry(tmp_path / "typed.dos"),
+    )))
+    for name, filename, *kind in (
+        ("internal", "cache.untyped"), ("typed", "typed.dos", "dos"), ("other", "other.untyped"),
+        ("second", "second.dos", "dos"), ("late", "cache-other.untyped"),
+    ):
+        result.files.add_file(name, filename, *kind)
+    monkeypatch.setattr(InputParameters, "cache_files",
+                        lambda *args: pytest.fail("Recorded cache membership must not depend on task declarations"))
+    values = result.output_values
+    assert set(values) == set(baseline) | {"typed", "second", "other", "late"}
+    assert tuple(name for name in values if name in baseline) == baseline
+    assert list(values).index("typed") < list(values).index("other")
+    assert list(values).index("second") < list(values).index("late")
+
 
 def test_manifest_can_snapshot_file_backed_result_without_stdout(tmp_path, monkeypatch):
     from ase2sprkkr import InputParameters
     from ase2sprkkr.input_parameters.task_file import TaskFile
+
+    empty = TaskResult(None, None, tmp_path, task_name="DOS")
+    assert empty.file_manifest is None
+    empty_manifest = ResultLoader().associate_result(empty).file_manifest
+    assert not empty_manifest.outputs.entries and empty_manifest.inputs == ()
 
     parameters = InputParameters.create("DOS")
     parameters.CONTROL.POTFIL = "start.pot"

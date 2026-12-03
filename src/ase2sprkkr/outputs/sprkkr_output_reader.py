@@ -5,6 +5,10 @@ import re
 
 
 class SprKkrOutputParser(ProcessOutputParser):
+    _NATIVE_FILE_TYPES = {
+        "dos": "dos", "bloch-sf": "bsf", "sfn": "sfn",
+        "jxc": "jxc", "dij": "jxc", "dmi": "jxc",
+    }
     _common_output_line = re.compile(
         rb"VERSION|programm execution|^\s*from file:|"
         rb"shape function file not available:|^\s*FILES:\s*$"
@@ -63,7 +67,7 @@ class SprKkrOutputParser(ProcessOutputParser):
 
                     role = name.casefold()
                     if role != "output" and (not captured or role != "input"):
-                        result.files.add_file(name, rhs)
+                        result.files.add_file(name, rhs, self._NATIVE_FILE_TYPES.get(role))
 
                 line = (await stdout.readline()).decode("utf8").strip()
 

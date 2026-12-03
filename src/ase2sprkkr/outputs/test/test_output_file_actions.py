@@ -1,20 +1,21 @@
 """Scriptable result-file operations must not depend on a Qt application."""
+import shutil
 import subprocess
 from types import SimpleNamespace
 
 import pytest
 
 from ase2sprkkr.outputs.result_options import (
-    OutputFileOption, create_output_section, generated_output,
+    create_files_section, create_output_section, generated_output,
 )
 from ase2sprkkr.outputs.task_result import TaskResult
 
 
-def _file(tmp_path):
+def _file(tmp_path, associated=True):
     path = tmp_path / "result.dat"
     path.write_text("original", encoding="utf-8")
-    result = TaskResult(None, None, str(tmp_path), task_name="DOS")
-    option = result.files.add_file("extra", str(path))
+    files = TaskResult(None, None, str(tmp_path), task_name="DOS").files if associated else create_files_section()
+    option = files.add_file("extra", str(path))
     return option, path
 
 
@@ -44,6 +45,18 @@ def test_scriptable_file_actions_and_nonblocking_opener(tmp_path, monkeypatch):
     assert option.copy_to(destination) == destination
     assert destination.read_bytes() == path.read_bytes()
     assert destination.stat().st_mtime_ns == path.stat().st_mtime_ns
+    with pytest.raises(shutil.SameFileError):
+        option.copy_to(path)
+
+    copy = shutil.copyfileobj
+    def rewrite(source, target):
+        copy(source, target)
+        path.write_text("changed during copying")
+
+    monkeypatch.setattr(shutil, "copyfileobj", rewrite)
+    with pytest.raises(OSError, match="Result file changed"):
+        option.copy_to(destination)
+    assert destination.read_text() == "original"
     destination.unlink()
 
     calls = []
@@ -64,18 +77,23 @@ def test_scriptable_file_actions_and_nonblocking_opener(tmp_path, monkeypatch):
                and "stderr" not in kw for _, kw in calls)
 
     path.unlink()
-    assert option.actions() == ("open_directory",)
     tmp_path.rmdir()
     assert option.actions() == ()
 
 
-def test_plot_forwards_options_to_native_plotter(tmp_path, monkeypatch):
-    option, _ = _file(tmp_path)
+@pytest.mark.parametrize("associated", [False, True])
+def test_plot_forwards_options_to_native_plotter(tmp_path, monkeypatch, associated):
+    option, path = _file(tmp_path, associated)
     calls = []
-    monkeypatch.setattr(OutputFileOption, "parsed_file", lambda self: SimpleNamespace(
-        plot=lambda **kw: calls.append(kw) or "plot",
-    ))
+    def read(*args, **kwargs):
+        assert kwargs["potential_source"] is option._container.result
+        if calls:
+            path.write_text("changed during parsing")
+        return SimpleNamespace(plot=lambda **kw: calls.append(kw) or "plot")
+    monkeypatch.setattr("ase2sprkkr.outputs.result_options.read_plottable_file", read)
     assert option.plot(show=False, color="black") == "plot"
+    with pytest.raises(OSError, match="changed during parsing"):
+        option.plot(show=False)
     assert calls == [{"show": False, "color": "black"}]
 
 

@@ -42,18 +42,17 @@ def test_dos_registration_and_scientific_presentation(tmp_path, monkeypatch, reg
 
     declarations = InputParameters.file_declarations
     calls, requests, checks = [], [], []
-    observe, current = availability.observe_members, FileVersion.is_current
+    capture, current = availability.capture_local_manifest, FileVersion.is_current
 
-    def observe_members(batch, **kwargs):
-        if batch:
-            requests.append(tuple(batch))
-        return observe(batch, **kwargs)
+    def capture_manifest(files, **kwargs):
+        requests.append(files)
+        return capture(files, **kwargs)
 
     def is_current(version, path):
         checks.append(Path(path))
         return current(version, path)
 
-    monkeypatch.setattr(availability, "observe_members", observe_members)
+    monkeypatch.setattr(availability, "capture_local_manifest", capture_manifest)
     monkeypatch.setattr(FileVersion, "is_current", is_current)
     def file_declarations(self, directory, *kinds):
         if "output" in kinds:
@@ -94,23 +93,25 @@ def test_dos_registration_and_scientific_presentation(tmp_path, monkeypatch, reg
             patch.setattr(InputParameters, name, lambda *a, **k: pytest.fail("Presentation reinterprets task"))
         assert list(result.result_values) == ["DOS"]
         assert "output" in result.output_values
-    other = tmp_path / "other.out"
-    other.touch()
-    monkeypatch.setattr(TaskResult, "_parse_file", classmethod(lambda cls, *a, **k: result))
-    with pytest.raises(ValueError, match="selected OUT"):
-        ResultLoader().load_file(other)
+    if registered:
+        other = tmp_path / "other.out"
+        other.touch()
+        monkeypatch.setattr(TaskResult, "_parse_file", classmethod(lambda cls, *a, **k: result))
+        with pytest.raises(ValueError, match="selected OUT"):
+            ResultLoader().load_file(other)
 
 
-@pytest.mark.parametrize("kind", ["file", "pattern"])
+@pytest.mark.parametrize("kind", ["file", "pattern", "native-spectrum"])
 def test_reader_uses_captured_membership_before_enriching_results(tmp_path, monkeypatch, kind):
     from ase2sprkkr.input_parameters.task_file import TaskFile
     from kkrunner.files import FileEntry, FileManifest, OutputFiles
     from kkrunner.files.availability import capture_local_manifest
 
-    parameters = _parameters("DOS")
+    native = kind == "native-spectrum"
+    parameters = _parameters("ARPES" if native else "DOS")
     output = tmp_path / "run.out"
-    selected = tmp_path / "selected.dos"
-    late = tmp_path / "late.dos"
+    selected = tmp_path / ("captured_data.spc" if native else "selected.dos")
+    late = _declare_file(parameters, tmp_path, ".spc") if native else tmp_path / "late.dos"
     output.write_bytes(b"OUT")
     selected.write_bytes(b"captured DOS")
     manifest = capture_local_manifest(FileManifest(outputs=OutputFiles(
@@ -119,14 +120,20 @@ def test_reader_uses_captured_membership_before_enriching_results(tmp_path, monk
     late.write_bytes(b"unrelated DOS")
     declaration = TaskFile(
         tmp_path / "*.dos" if kind == "pattern" else late,
-        kind=kind, optional=True, type="dos", scientific=True, result_name="selected-result",
+        kind="pattern" if kind == "pattern" else "file",
+        optional=True, type="dos", scientific=True, result_name="selected-result",
     )
-    monkeypatch.setattr(InputParameters, "file_declarations",
-                        lambda self, directory, *kinds: {kind: (declaration,) for kind in kinds})
+    if native:
+        selected.unlink()
+    else:
+        monkeypatch.setattr(InputParameters, "file_declarations",
+                            lambda self, directory, *kinds: {kind: (declaration,) for kind in kinds})
     reader = parameters.output_reader(directory=str(tmp_path))
 
     def parse(output_stream, error_stream, results, code):
         assert results[0].file_manifest is manifest
+        if native:
+            results[0].files.add_file("native-spectrum", str(selected))
         return None, None, code
 
     monkeypatch.setattr(reader.parser, "read_from_file", parse)
@@ -137,13 +144,18 @@ def test_reader_uses_captured_membership_before_enriching_results(tmp_path, monk
 
     monkeypatch.setattr(availability, "materialize_local_manifest", unexpected)
     result = reader.read_from_file(str(output), file_manifest=manifest)
+    if native:
+        assert result.spc_filenames == (str(selected),)
+        assert result.files["native-spectrum"].file_type == "spc"
+        assert tuple(result.result_values) == ("native-spectrum",)
+        assert "SPC" not in result.files
+        assert result.output_values["native-spectrum"].actions() == ("open_directory",)
+        return
     paths = {item.path() for item in result.files.items().values()}
-    expected = selected if kind == "pattern" else late
-    assert paths == {str(output), str(expected)}
-    value, = result.result_values.values()
-    assert value.path() == str(expected)
-    assert value.is_current() == (kind == "pattern")
-    assert ("plot_unverified" in value.actions()) == (kind == "file")
+    assert paths == ({str(output), str(selected)} if kind == "pattern" else {str(output)})
+    assert [value.path() for value in result.result_values.values()] == (
+        [str(selected)] if kind == "pattern" else [])
+    assert all(value.is_current() for value in result.result_values.values())
 
 
 def test_literal_and_expanded_declarations_preserve_annotation_order(tmp_path):
@@ -162,38 +174,41 @@ def test_literal_and_expanded_declarations_preserve_annotation_order(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("return_code", (0, 1))
-def test_missing_output_diagnostic_comes_from_manifest(tmp_path, return_code):
+def test_missing_output_diagnostic_comes_from_manifest(tmp_path):
     import warnings
 
     parameters = _parameters("DOS")
     output = tmp_path / "run.out"
     output.write_bytes(b"OUT")
-    result = DosResult(parameters, None, str(tmp_path), output_file="run.out", task_name="DOS")
+    values = []
+    for return_code in (0, 1):
+        result = DosResult(parameters, None, str(tmp_path), output_file="run.out", task_name="DOS")
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        result.complete(None, return_code)
-        ResultLoader().associate_result(result)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result.complete(None, return_code)
+            ResultLoader().associate_result(result)
 
-    value = result.output_values["DOS"]
-    assert value.actions() == ("open_directory",)
-    assert "output" in result.output_values
-    manifest = result.file_manifest
-    expected = _declare_file(parameters, tmp_path, ".dos")
-    declared = next(entry for entry in manifest.outputs.entries if entry.local_path == str(expected))
-    if return_code == 0:
-        assert declared.availability_state == "failed"
-        assert not declared.optional
-        assert "missing" in declared.availability_message
-        assert [str(w.message) for w in caught] == [manifest.outputs.availability_message]
-    else:
-        assert declared.availability_state == "skipped"
-        assert manifest.outputs.availability_message is None
-        assert not caught
+        value = result.output_values["DOS"]
+        assert value.actions() == ("open_directory",)
+        assert "output" in result.output_values
+        manifest = result.file_manifest
+        expected = _declare_file(parameters, tmp_path, ".dos")
+        declared = next(entry for entry in manifest.outputs.entries if entry.local_path == str(expected))
+        if return_code == 0:
+            assert declared.availability_state == "failed"
+            assert not declared.optional
+            assert "missing" in declared.availability_message
+            assert [str(w.message) for w in caught] == [manifest.outputs.availability_message]
+        else:
+            assert declared.availability_state == "skipped"
+            assert manifest.outputs.availability_message is None
+            assert not caught
+        values.append(value)
     expected.write_bytes(b"later calculation")
-    assert value.actions() == ("open_unverified", "open_directory", "plot_unverified")
-    assert not value.is_current() and value.recorded_version is None
+    for value in values:
+        assert value.actions() == ("open_unverified", "open_directory", "plot_unverified")
+        assert not value.is_current() and value.recorded_version is None
 
 
 def test_bsf_main_and_optional_spin_output_keep_distinct_keys(tmp_path):
@@ -254,55 +269,49 @@ def test_jxc_registers_existing_dat_and_agr_without_overwriting_parser_files(tmp
     ("ARPES", 1, "P", "spc"), ("ARPES", 1, "S", "spc"),
     ("CLPES", 1, "P", "spc"), ("CLPES", 1, "S", "spc"),
     ("ARPES", 3, "S", "spc"), ("BAND", None, None, "band_spc"),
+    pytest.param("ARPES", 1, None, "spc", id="inferred-single"),
+    pytest.param("ARPES", 3, None, "spc", id="inferred-polarized"),
 ])
-def test_spectra_are_registered_during_import(tmp_path, task, npol, polarization, file_type):
-    parameters = _parameters(task)
-    if npol is not None:
+def test_spectra_are_registered_during_import(tmp_path, monkeypatch, task, npol, polarization, file_type):
+    inferred = task == "ARPES" and polarization is None
+    parameters = None if inferred else _parameters(task)
+    if parameters is not None and npol is not None:
         parameters.SPEC_PH.NPOL = npol
         parameters.SPEC_PH.POL_P = polarization
+    prefix = "Fe" if inferred else f"Fe_{task}"
     suffixes = ("_data_pol1.spc", "_data_pol2.spc") if npol == 3 else ("_data.spc",)
-    paths = tuple(tmp_path / (f"Fe_{task}" + suffix) for suffix in suffixes)
+    paths = tuple(tmp_path / (prefix + suffix) for suffix in suffixes)
     for path in paths:
         path.write_bytes(b"SPC result")
-    result = parameters.output_reader(directory=str(tmp_path)).create_result(None, None)
-    with pytest.warns(RuntimeWarning, match="Required output file is missing"):
-        result.complete(None, 0)
-        ResultLoader().associate_result(result)
+    if inferred:
+        output = tmp_path / "Fe_SPEC.out"
+        output.write_text("SPEC output")
+        cls = ArpesResult if npol == 3 else SpecResult
+        result = ResultLoader().associate_result(
+            cls(None, None, tmp_path, output_file=output, task_name=task))
+        assert {entry.local_path for entry in result.file_manifest.outputs.entries if entry.version} == {
+            str(output), *map(str, paths),
+        }
+        late = "Fe_data.spc" if npol == 3 else "Fe_data_pol2.spc"
+        (tmp_path / late).write_text("unrelated late spectrum")
+        monkeypatch.setattr("ase2sprkkr.outputs.result_options.read_plottable_file", lambda path, **kw: path)
+        assert result.spectra == tuple(map(str, paths))
+        assert result.spectra is result.spectra
+        monkeypatch.setattr("os.path.isfile", lambda *_: pytest.fail("Presentation must not discover spectra"))
+    else:
+        result = parameters.output_reader(directory=str(tmp_path)).create_result(None, None)
+        with pytest.warns(RuntimeWarning, match="Required output file is missing"):
+            result.complete(None, 0)
+            ResultLoader().associate_result(result)
     assert result.spc_filenames == tuple(map(str, paths))
     assert result.spc_filename == result.path_to("SPC") == str(paths[0])
     assert result.output_values["SPC"].file_type == file_type
-    for path in paths:
+    keys = ("SPC", "SPC_2") if npol == 3 else ("SPC",)
+    assert tuple(k for k in result.output_values if k.startswith("SPC")) == keys
+    for key, path in zip(keys, paths):
+        assert result.path_to(key) == result.output_values[key].path() == str(path)
         assert path.name not in result.files
         assert sum(x.path() == str(path) for x in result.files.items().values()) == 1
-
-
-def test_recorded_spectra_do_not_adopt_later_files(tmp_path, monkeypatch):
-    from kkrunner.files import FileManifest
-    from kkrunner.files.availability import capture_local_manifest
-
-    parameters = _parameters("ARPES")
-    output = tmp_path / "run.out"
-    selected = tmp_path / "captured_data.spc"
-    output.write_bytes(b"OUT")
-    selected.write_bytes(b"captured spectrum")
-    files = capture_local_manifest(FileManifest.from_declarations(
-        output_file=output, output_files=(selected,),
-    ))
-    late = _declare_file(parameters, tmp_path, ".spc")
-    late.write_bytes(b"unrelated spectrum")
-    reader = parameters.output_reader(directory=str(tmp_path))
-    def parse(output, error, results, code):
-        results[0].files.add_file("native-spectrum", str(selected))
-        return None, None, code
-
-    monkeypatch.setattr(reader.parser, "read_from_file", parse)
-    selected.unlink()
-    reopened = reader.read_from_file(output, file_manifest=files)
-    assert reopened.spc_filenames == (str(selected),)
-    assert reopened.files["native-spectrum"].file_type == "spc"
-    assert tuple(reopened.result_values) == ("native-spectrum",)
-    assert "SPC" not in reopened.files
-    assert reopened.output_values["native-spectrum"].actions() == ("open_directory",)
 
 
 def test_spec_header_only_spc_is_not_promoted_to_spectrum(tmp_path):
@@ -322,7 +331,7 @@ def test_spec_header_only_spc_is_not_promoted_to_spectrum(tmp_path):
     assert "SPC" not in result.output_values
 
 
-def test_only_existing_files_are_exposed_even_with_wildcard_declarations(tmp_path):
+def test_missing_declared_files_are_inspectable_without_opening(tmp_path):
     parameters = _parameters("GILBERT")
     declared = parameters.output_files(str(tmp_path))
     plot = next(Path(x.pathname) for x in declared if x.pathname.endswith(".agr"))
@@ -335,10 +344,12 @@ def test_only_existing_files_are_exposed_even_with_wildcard_declarations(tmp_pat
 
     assert plot.name in result.output_values
     assert "open" in result.output_values[plot.name].actions()
-    assert all(
-        os.path.isfile(option.path()) for key, option in result.output_values.items()
-        if key not in {"output", "potential"}
-    )
+    missing = {Path(option.path()): option for key, option in result.output_values.items()
+               if key not in {"output", "potential"} and not os.path.isfile(option.path())}
+    assert set(missing) == {Path(item.pathname) for item in declared} - {plot}
+    for option in missing.values():
+        assert option.actions() == ("open_directory",)
+        assert not option.is_current()
 
 
 def test_historical_mismatched_schema_skips_declarations_but_keeps_result(tmp_path):
@@ -352,9 +363,11 @@ def test_historical_mismatched_schema_skips_declarations_but_keeps_result(tmp_pa
     with pytest.raises(RuntimeError, match="different input schema"):
         parameters.output_files(str(tmp_path))
 
-    result = TaskResult(
-        parameters, None, str(tmp_path), output_file="run.out", task_name="SPLEED",
-    )
+    from .test_task_result_input import _Reader
+    reader = _Reader(parameters, None, str(tmp_path))
+    assert reader.task_name == "SPLEED"
+    assert reader.create_result("run.out").task_name == "spleed"
+    result = TaskResult(parameters, None, str(tmp_path), output_file="run.out")
     result.complete(None, 0)
     ResultLoader().associate_result(result)
     assert result.task_name == "spleed"

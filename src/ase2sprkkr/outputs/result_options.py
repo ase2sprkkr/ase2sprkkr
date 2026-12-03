@@ -1,15 +1,15 @@
 """Option and section types used to expose task results."""
 
 import os
-import stat
 import platform
 import shutil
 import subprocess
 import functools
+from contextlib import contextmanager
 from enum import Enum, auto
 from typing import Any, Tuple
 
-from kkrunner.files import FileVersion, FileVersionCaptureError
+from kkrunner.files import FileVersion
 
 from ..common.container_definitions import SectionDefinition
 from ..common.generated_configuration_definitions import GeneratedValueDefinition
@@ -19,6 +19,7 @@ from ..common.file_utils import FilePath
 from ..common.value_definitions import ValueDefinition
 from ..common.warnings import ValidationResult
 from ..result_files import ResultFile, read_plottable_file
+from .file_provenance import manifest_file_version, observe_regular_file, result_file_manifest
 
 
 def _open_system_path(path):
@@ -168,10 +169,8 @@ class OutputFileOption(OutputOption):
 
     def _assess_file(self):
         """Return attribution, evidence and the usable current fingerprint."""
-        from .file_provenance import result_file_manifest
-
         owner = self._container.result
-        manifest = result_file_manifest(owner) if owner is not None else None
+        manifest = result_file_manifest(owner)
         recorded = self._version_from_manifest(manifest)
         original, evidence, observed, _ = self._file_evidence
         rejected = self._rejected_attribution()
@@ -182,34 +181,20 @@ class OutputFileOption(OutputOption):
                 return FileAttribution.UNKNOWN, "not_in_manifest", None
 
         expected = recorded if recorded is not None else observed
-        if expected is not None and expected.fingerprint is not None and not stat.S_ISREG(expected.fingerprint.mode):
-            return FileAttribution.UNKNOWN, "not_regular_file", None
-        try:
-            fingerprint = FileVersion.capture(
-                self.path(), expected=expected,
-                digest=expected is not None and expected.digest is not None,
-            ).fingerprint
-        except FileNotFoundError:
-            reason = "recorded_file_missing"
-        except FileVersionCaptureError:
-            reason = "recorded_version_changed"
-        except OSError:
-            reason = "recorded_file_unavailable"
-        else:
-            if fingerprint is not None and stat.S_ISREG(fingerprint.mode):
-                if recorded is not None:
-                    if recorded.available:
-                        return ((FileAttribution.LIKELY, "import_manifest", fingerprint)
-                                if owner._imported_manifest else
-                                (FileAttribution.VERIFIED, "run_manifest_digest", fingerprint))
-                    if rejected:
-                        return (*rejected, None)
-                    return FileAttribution.LIKELY, evidence or (
-                        "import_manifest" if owner._imported_manifest else "run_manifest_metadata_only"), fingerprint
+        fingerprint, reason = observe_regular_file(self.path(), expected)
+        if fingerprint is not None:
+            if recorded is None:
                 return (FileAttribution.LIKELY if original is FileAttribution.VERIFIED else original,
                         evidence, fingerprint)
-            reason = "missing"
-        if recorded is None:
+            if recorded.available:
+                return ((FileAttribution.LIKELY, "import_manifest", fingerprint)
+                        if owner._imported_manifest else
+                        (FileAttribution.VERIFIED, "run_manifest_digest", fingerprint))
+            if rejected:
+                return (*rejected, None)
+            return FileAttribution.LIKELY, evidence or (
+                "import_manifest" if owner._imported_manifest else "run_manifest_metadata_only"), fingerprint
+        if recorded is None and reason != "not_regular_file":
             reason = "observed_version_changed" if expected is not None else "missing"
         attribution = (FileAttribution.NOT_THIS_RESULT
                        if recorded is not None and recorded.available and reason == "recorded_version_changed"
@@ -238,17 +223,13 @@ class OutputFileOption(OutputOption):
     @property
     def recorded_version(self):
         """Resolve the authoritative version without copying it from a manifest."""
-        from .file_provenance import result_file_manifest
-
-        owner = self._container.result
-        return self._version_from_manifest(result_file_manifest(owner)) if owner is not None else None
+        return self._version_from_manifest(result_file_manifest(self._container.result))
 
     def _version_from_manifest(self, manifest):
         if manifest is not None:
-            from .file_provenance import manifest_file_version
-
             return manifest_file_version(manifest, self.path(),
-                                         original_input=self.name.casefold() == "input")
+                                         original_input=self.name.casefold() == "input",
+                                         include_cache=self.name.casefold() == "sfn")
 
     @property
     def observed_version(self):
@@ -275,12 +256,17 @@ class OutputFileOption(OutputOption):
         """Can this file's *current bytes* be used by its owning result?"""
         return self._assess_file()[2] is not None
 
-    def require_current(self):
-        """Validate this file once, raising for missing or wrong bytes."""
-        if not self._assess_file()[2]:
+    def _require_current_fingerprint(self, *, required=True):
+        fingerprint = self._assess_file()[2]
+        if required and fingerprint is None:
             raise OSError(
                 f"Result file is missing, overwritten, or not attributed: {self.path()}"
             )
+        return fingerprint
+
+    def require_current(self):
+        """Validate this file once, raising for missing or wrong bytes."""
+        self._require_current_fingerprint()
         return self.path()
 
     def path(self):
@@ -296,6 +282,10 @@ class OutputFileOption(OutputOption):
         if self._definition.file_type:
             return self._definition.file_type
         return extension if extension in ResultFile.definitions else None
+
+    @file_type.setter
+    def file_type(self, value):
+        self._definition.file_type = value
 
     def definition(self):
         return ResultFile.definitions[self.file_type]
@@ -357,16 +347,26 @@ class OutputFileOption(OutputOption):
     def _run_file_action(self, action, *args, **kwargs):
         return getattr(self.parsed_file(), action)(*args, **kwargs)
 
+    @contextmanager
+    def _verified_path(self, *, required=True):
+        path = self.path()
+        fingerprint = self._require_current_fingerprint(required=required)
+        yield path if fingerprint is not None else None
+        if fingerprint is not None and not FileVersion(fingerprint).is_current(path):
+            raise OSError(f"Result file changed during parsing: {path}")
+
     def parsed_file(self, potential=None):
         """Parse the file, using its task result as context when available."""
-        owner = self._container.result
-        if owner is not None:
-            return owner.parse_result_file(self, potential=potential)
-        return read_plottable_file(
-            self.require_current(),
-            try_only=self.file_type,
-            potential=potential,
-        )
+        with self._verified_path() as path:
+            return read_plottable_file(
+                path, try_only=self.file_type, potential=potential,
+                potential_source=self._container.result if potential is None else None,
+            )
+
+    def read_text(self, read=None):
+        """Read text or parse it incrementally under the same identity check."""
+        with self._verified_path() as path, open(path, encoding="utf-8", errors="replace") as stream:
+            return stream.read() if read is None else read(stream)
 
     def export_nexus(self, destination, **kwargs):
         """Export an ARPES spectrum to a caller-selected NeXus file.
@@ -387,10 +387,12 @@ class OutputFileOption(OutputOption):
                 known_parameters = owner.known_input_parameters
                 if known_parameters is not None:
                     kwargs["input_parameters"] = known_parameters
-                else:
-                    recorded_input = owner.input_parameters_file
-                    if recorded_input is not None:
-                        kwargs["input_file"] = recorded_input
+                elif "input" in owner.files:
+                    from ..input_parameters.input_parameters_definitions import _read_input_text, _snapshot_stream
+
+                    with owner.files["input"]._verified_path(required=False) as source:
+                        if source is not None:
+                            kwargs["input_file"] = _snapshot_stream(_read_input_text(source), source)
         return exporter(destination, **kwargs)
 
     def plot(self, *args, **kwargs):
@@ -398,8 +400,20 @@ class OutputFileOption(OutputOption):
         return self.parsed_file().plot(*args, **kwargs)
 
     def copy_to(self, destination):
-        """Copy an existing result file after verifying its historical identity."""
-        return shutil.copy2(self.require_current(), destination)
+        """Publish a verified copy atomically; preserve its filesystem metadata."""
+        from kkrunner.files.staging import atomic_writer
+
+        source = self.path()
+        if os.path.isdir(destination):
+            destination = os.path.join(destination, os.path.basename(source))
+        with atomic_writer(os.path.realpath(destination)) as target, self._verified_path() as source:
+            if os.path.exists(destination) and os.path.samefile(source, destination):
+                raise shutil.SameFileError(f"{source!r} and {destination!r} are the same file")
+            with open(source, "rb") as stream:
+                shutil.copyfileobj(stream, target)
+            target.flush()
+            shutil.copystat(source, target.name)
+        return destination
 
     def open(self):
         """Open this verified result file in its default external application."""
@@ -443,7 +457,7 @@ class OutputFilesSection(Section):
             option = self[name]
             option.set(filename)
             if file_type is not None:
-                option._definition.file_type = file_type
+                option.file_type = file_type
             return option
         definition = ResultFileDefinition(name, file_type)
         definition.added_to_container(self._definition)
@@ -451,12 +465,6 @@ class OutputFilesSection(Section):
         option = definition.create_object(self)
         option.set(filename)
         self._add(option)
-        return option
-
-    def set_file_type(self, name, file_type):
-        """Set the parser type for an already registered output file."""
-        option = self[name]
-        option._definition.file_type = file_type
         return option
 
 

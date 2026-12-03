@@ -6,17 +6,20 @@ from pathlib import Path
 from dataclasses import replace
 from typing import TYPE_CHECKING
 import os
+import stat
 
-from kkrunner.files import FileManifest, FileSpec, FileVersion
+from kkrunner.files import FileManifest, FileSpec, FileVersion, FileVersionCaptureError
+from kkrunner.files.paths import FileReference, normalized_local_path
 
 if TYPE_CHECKING:
     from .task_result import TaskResult
 
 
-def result_file_manifest(result: TaskResult) -> FileManifest | None:
-    """Return the recorded manifest for either a persistent or a live run."""
-    record = result.run_record
-    return record.files if record is not None else result.file_manifest
+def result_file_manifest(result: TaskResult | None) -> FileManifest | None:
+    """Return the owning result's recorded manifest, if any."""
+    if result is not None:
+        record = result.run_record
+        return record.files if record is not None else result.file_manifest
 
 
 def result_file_version(result: TaskResult, path, *, require_digest=False,
@@ -33,13 +36,36 @@ def result_file_version(result: TaskResult, path, *, require_digest=False,
     return manifest_file_version(files, path, original_input=original_input)
 
 
-def manifest_file_version(files, path, *, original_input=False) -> FileVersion | None:
+def manifest_file_version(files, path, *, original_input=False, include_cache=False) -> FileVersion | None:
     """Select a recorded identity by pathname and role without filesystem I/O."""
     if files is None or files.outputs.captured_at is None:
         return None
-    path = os.path.abspath(os.fspath(path))
-    return next((entry.version for entry in files.versioned_entries(original_input=original_input)
-                 if entry.local_path == path), None)
+    path = normalized_local_path(path)
+    version = next((entry.version for entry in files.versioned_entries(original_input=original_input)
+                    if entry.local_path == path), None)
+    if version is not None or original_input or not include_cache:
+        return version
+    # A caller requesting an explicitly registered SFN may use its recorded
+    # cache identity. Cache membership alone is not scientific provenance.
+    return next((entry.version for entry in files.outputs.caches
+                 if entry.local_path == path and entry.availability_state == "available"), None)
+
+
+def observe_regular_file(path, expected):
+    """Observe the selected identity once, returning a regular-file fingerprint or failure reason."""
+    if expected is not None and expected.fingerprint is not None and not stat.S_ISREG(expected.fingerprint.mode):
+        return None, "not_regular_file"
+    try:
+        fingerprint = FileVersion.capture(
+            path, expected=expected, digest=expected is not None and expected.digest is not None,
+        ).fingerprint
+    except FileNotFoundError:
+        return None, "recorded_file_missing"
+    except FileVersionCaptureError:
+        return None, "recorded_version_changed"
+    except OSError:
+        return None, "recorded_file_unavailable"
+    return (fingerprint, None) if fingerprint is not None and stat.S_ISREG(fingerprint.mode) else (None, "missing")
 
 
 def task_file_declarations(result, *, kinds=("input", "cache", "output")):
@@ -86,15 +112,13 @@ def _result_task(result):
 
 def match_result_declarations(directory, declarations, paths):
     """Match scientific metadata to already selected paths, without discovery."""
-    from kkrunner.files.paths import FileReference
-
     # Manifest paths are already absolute and normalized. Preserve their order
     # and lexical spelling, including on case-insensitive filesystems.
     paths = {os.fspath(path): path for path in paths}
     for declaration in declarations:
         if not declaration.collect:
             continue
-        declared = os.path.abspath(directory / Path(declaration.pathname).expanduser())
+        declared = normalized_local_path(declaration.pathname, directory)
         if declaration.kind == "file":
             if declared in paths:
                 yield paths[declared], declaration
@@ -116,23 +140,26 @@ def register_declared_result_files(result, declarations, manifest):
         return
 
     directory = Path(result.directory)
-    # Literal expected names are inspectable even when not captured.
-    # Patterns, on the other hand, may only use frozen manifest membership.
-    captured = tuple(dict.fromkeys(
-        [Path(entry.local_path) for entry in manifest.outputs.entries
-         if entry.kind == "file" and entry.local_path is not None]
-        + [Path(os.path.abspath(directory / Path(declaration.pathname).expanduser()))
-           for declaration in declarations if declaration.collect and declaration.kind == "file"]
-    ))
+    # Missing manifest members remain inspectable, but declarations alone
+    # cannot introduce a new member of an already selected result.
+    captured = {}
+    for entry in manifest.outputs.entries:
+        if entry.kind == "file" and entry.local_path is not None:
+            path = Path(entry.local_path)
+            captured[path] = (captured.get(path, False) or entry.version is not None
+                              or entry.availability_state == "available")
+    observed = tuple(path for path, present in captured.items() if present)
     registered = {}
     for option in result.files.items().values():
         path = Path(option.path())
         if path not in registered or (option.file_type and not registered[path].file_type):
             registered[path] = option
 
-    annotations = (annotate(result, captured, declarations) if annotate is not None
+    annotations = (annotate(result, observed, declarations) if annotate is not None
                    else match_result_declarations(directory, declarations, captured))
     for path, declaration in annotations:
+        if declaration.optional and not captured.get(path) and path not in registered:
+            continue
         file_type = declaration.type.lower() if declaration.type else None
         if file_type and file_type not in ResultFile.definitions:
             file_type = None
@@ -142,7 +169,7 @@ def register_declared_result_files(result, declarations, manifest):
             # Preserve a more specific type supplied by the native parser.
             if file_type and (current := option.file_type) != file_type and (
                     not current or current == path.suffix[1:].lower()):
-                result.files.set_file_type(option.name, file_type)
+                option.file_type = file_type
             option.scientific |= declaration.scientific
             continue
         key = declaration.result_name or path.name
@@ -159,12 +186,7 @@ def register_declared_result_files(result, declarations, manifest):
 
 def import_declarations(result, parameters, declarations):
     """Translate scientific roles into KKRunner declarations, without filesystem I/O."""
-    from kkrunner.files.paths import FileReference
-
-    directory = Path(result.directory).expanduser().absolute()
-
-    def absolute(value):
-        return os.path.abspath(directory / Path(os.fspath(value)).expanduser())
+    directory = normalized_local_path(result.directory)
 
     output = os.fspath(result.output_file) if result.output_file is not None else None
     from ..input_parameters.task_file import as_file_spec
@@ -173,7 +195,7 @@ def import_declarations(result, parameters, declarations):
     # KKRunner still owns duplicate and role validation.
     def file_spec(declaration):
         spec = as_file_spec(declaration)
-        path = absolute(spec.pathname)
+        path = normalized_local_path(spec.pathname, directory)
         return spec if path == spec.pathname else replace(spec, pathname=path)
 
     specs = {role: list(map(file_spec, declarations.get(role, ())))
@@ -192,15 +214,19 @@ def import_declarations(result, parameters, declarations):
 
     if parameters is not None:
         if potential := parameters.CONTROL.POTFIL():
-            add_reference(absolute(potential), "input", explicit=True)
+            add_reference(normalized_local_path(potential, directory), "input", explicit=True)
     else:
         task = _result_task(result)
         if task is not None and task.infer_output_files is not None:
             for filename in task.infer_output_files(result):
-                add_reference(absolute(filename), "output", optional=True)
+                add_reference(normalized_local_path(filename, directory), "output", optional=True)
 
     primary = None if result.input_file is None else os.fspath(result.input_file)
-    for name, option in result.files.items().items():
+    input_roles = {"input", "potential", "start_potential", "cluster_potential"}
+    native_roles = input_roles | {"sfn", "taudir", "tau_dir"}
+    # Recognize native roles before generic aliases, regardless of parser order.
+    for name, option in sorted(result.files.items().items(),
+                               key=lambda pair: str(pair[0]).casefold() not in native_roles):
         name = str(name).casefold()
         path = option.path()
         if name == "output":
@@ -210,7 +236,7 @@ def import_declarations(result, parameters, declarations):
                 primary = path
             if path == primary:
                 continue  # The named primary is already a declaration.
-        if name in {"input", "potential", "start_potential", "cluster_potential"}:
+        if name in input_roles:
             add_reference(path, "input", explicit=True)
         elif name == "sfn" and result.sfn_generated is not None:
             # Native evidence refines the task's provisional SFN cache role.

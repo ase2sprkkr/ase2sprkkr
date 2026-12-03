@@ -74,26 +74,24 @@ def test_opt_in_exposes_original_output(saved_run, monkeypatch, error):
     assert manager.retrieve_calls == 0
 
 
-@pytest.mark.parametrize("error", [
-    ValueError("Bug"), RuntimeError("Bug"), TypeError("Bug"),
-    KeyError("Bug"), AttributeError("Bug"), IndexError("Bug"),
-    OSError("Cannot read file"),
-])
-def test_unrecognized_failures_still_raise(saved_run, monkeypatch, error):
+@pytest.mark.parametrize("error,construction", [
+    (error, False) for error in (
+        ValueError("Bug"), RuntimeError("Bug"), TypeError("Bug"),
+        KeyError("Bug"), AttributeError("Bug"), IndexError("Bug"),
+        OSError("Cannot read file"),
+    )
+] + [(EOFError("Reader setup failed"), True)])
+def test_unrecognized_failures_still_raise(saved_run, monkeypatch, error, construction):
     manager, record, _ = saved_run
-    fail_read(monkeypatch, error)
+    if construction:
+        def broken_reader(*_args, **_kwargs):
+            raise error
+        monkeypatch.setattr(project_results, "_reader_for_record", broken_reader)
+    else:
+        fail_read(monkeypatch, error)
     with pytest.raises(type(error)) as caught:
         project_results.load_project_result(manager, record.id, allow_unparsed=True)
     assert caught.value is error
-
-
-def test_reader_construction_errors_do_not_fall_back(saved_run, monkeypatch):
-    manager, record, _ = saved_run
-    def broken_reader(*_args, **_kwargs):
-        raise EOFError("Reader setup failed")
-    monkeypatch.setattr(project_results, "_reader_for_record", broken_reader)
-    with pytest.raises(EOFError, match="Reader setup failed"):
-        project_results.load_project_result(manager, record.id, allow_unparsed=True)
 
 
 @pytest.mark.parametrize("when", ["before", "overwrite", "disappear"])

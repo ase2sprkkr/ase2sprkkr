@@ -78,45 +78,39 @@ class ResultLoader:
 
     def __init__(self, *, file_operations: FileOperations | None = None):
         self.file_operations = file_operations if file_operations is not None else FileOperations()
+        self._owns_file_operations = file_operations is None
         self._inputs = {}
         self._directories = None
         self._scf_probes = {}
         self._potentials = {}
 
-    def _parse_input(self, filename):
-        path = os.path.realpath(os.fspath(filename))
-        identity = self.file_operations.fingerprint(path)
+    def _parse_input(self, filename, identity):
+        path = os.fspath(filename)
         entry = self._inputs.get(path)
         if entry is None or entry[0] != identity:
             try:
                 parameters = input_parameters.InputParameters.from_file(path)
-                # A native input is shared between results.  Do not cache a
-                # partial or mixed parse if its contents changed in the middle
-                # of reading, even if a later output load is otherwise valid.
-                if self.file_operations.fingerprint(path, refresh=True) != identity:
-                    raise _FileChangedDuringReadError(f"Native input changed during parsing: {path}")
-            except _INPUT_DISCOVERY_ERRORS as exc:
-                self._inputs[path] = (identity, exc)
-                raise
+            except NATIVE_INPUT_ERRORS as exc:
+                parameters = exc
+            # Even a failed parse must not adopt a replacement input.
+            if not FileVersion(identity).is_current(path):
+                raise _FileChangedDuringReadError(f"Native input changed during parsing: {path}")
             self._inputs[path] = (identity, parameters)
         else:
             parameters = entry[1]
-            if isinstance(parameters, Exception):
-                raise parameters
+        if isinstance(parameters, Exception):
+            raise parameters
         # Parameters are mutable; every result receives its own detached copy.
-        return parameters.copy(copy_values=True), identity
+        return parameters.copy(copy_values=True)
 
     @contextmanager
     def _filesystem_batch(self):
-        """Share a derived directory index within one import operation.
-
-        FileOperations owns physical observations, including their lifetime:
-        a caller who passes an instance explicitly controls when it is
-        invalidated. A new ResultLoader creates its own fresh observations.
-        """
+        """Share observations within one operation; callers own injected caches."""
         if self._directories is not None:
             yield
             return
+        if self._owns_file_operations:
+            self.file_operations.invalidate()
         self._directories = {}
         try:
             yield
@@ -172,8 +166,10 @@ class ResultLoader:
             entry = self._scf_probes.get(output)
             if entry is None or entry[0] != version:
                 entry = version, probe_scf_output(output, find_potential=True)[1]
+                if not FileVersion(version).is_current(output):
+                    raise _FileChangedDuringReadError(f"SCF output changed during discovery: {output}")
                 self._scf_probes[output] = entry
-            if entry[1] == expected:
+            if entry[1] is not None and entry[1].resolve() == expected:
                 found.append(output)
         return tuple(found)
 
@@ -214,8 +210,7 @@ class ResultLoader:
         explicit = "input" in result.files
         if explicit:
             item = result.files["input"]
-            if not item.is_current():
-                return
+            identity = item._require_current_fingerprint(required=False)
             filename = item.path()
         else:
             if result.output_file is None:
@@ -233,12 +228,14 @@ class ResultLoader:
                 if len(candidates) != 1:
                     return
                 filename = candidates[0]
-            if not result.file_is_current(filename):
-                return
+            identity = result._observe_file(filename)
+        if identity is None:
+            return
         try:
-            parameters, identity = self._parse_input(filename)
-        except _INPUT_DISCOVERY_ERRORS:
-            # An explicitly named input remains registered for inspection.
+            parameters = self._parse_input(filename, identity)
+        except NATIVE_INPUT_ERRORS:
+            # An explicitly named invalid input remains registered for inspection.
+            # A changed observation, unlike invalid syntax, cannot become new history.
             return
         if not explicit:
             task = parameters.task_name
@@ -281,11 +278,7 @@ class ResultLoader:
         from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest
 
         parameters, declarations = task_file_declarations(result)
-        selection = materialize_local_manifest(
-            import_declarations(result, parameters, declarations),
-            require_outputs=result.return_code == 0,
-        )
-        register_declared_result_files(result, declarations.get("output", ()), selection)
+        selection = import_declarations(result, parameters, declarations)
         output = Path(selection.outputs.stdout.local_path) if selection.outputs.stdout is not None else None
         versions = {output: output_version} if output is not None and output_version is not None else {}
         excluded = set()
@@ -305,9 +298,13 @@ class ResultLoader:
         excluded.update(path for path, version in versions.items()
                         if version.fingerprint is None and version.digest is None)
 
-        self._attribute_converged(result, output, selection, excluded)
+        if output is not None and result.produces_potential and "converged" in result.files:
+            # Only scientific ownership needs selected membership before capture.
+            selection = materialize_local_manifest(selection, require_outputs=result.return_code == 0)
+            self._attribute_converged(result, output, selection, excluded)
         try:
-            manifest = capture_local_manifest(selection, versions=versions, excluded=excluded)
+            manifest = capture_local_manifest(selection, versions=versions, excluded=excluded,
+                                              require_outputs=result.return_code == 0)
         except OSError as exc:
             raise _FileChangedDuringReadError(f"File changed after parsing or could not be captured: {exc}") from exc
         for entry in manifest.versioned_entries():
@@ -315,6 +312,7 @@ class ResultLoader:
         for path, observed in versions.items():
             if (observed.fingerprint is not None or observed.digest is not None) and not observed.is_current(path):
                 raise _FileChangedDuringReadError(f"File changed after parsing: {path}")
+        register_declared_result_files(result, declarations.get("output", ()), manifest)
         for item in result.files.items().values():
             if item.observed_version is not None:
                 attribution, evidence = item._rejected_attribution() or (FileAttribution.UNKNOWN, None)
@@ -327,8 +325,6 @@ class ResultLoader:
 
     def _attribute_converged(self, result, output, selection, excluded):
         """Refine scientific ownership using the already selected file membership."""
-        if output is None or not result.produces_potential or "converged" not in result.files:
-            return
         item = result.files["converged"]
         path = Path(os.path.abspath(item.path()))
         if path in excluded or not any(
@@ -336,9 +332,13 @@ class ResultLoader:
                 and entry.availability_state == "available"
                 for entry in (*selection.inputs, *selection.outputs.entries)):
             return
-        candidates = set(self.scf_claims(output.parent, path))
-        candidates.add(output)
-        if len(candidates) == 1 or (newest := next(self._newest_first(candidates), None)) == output:
+        try:
+            candidates = set(self.scf_claims(output.parent, path))
+            candidates.add(output)
+            newest = next(self._newest_first(candidates), None)
+        except _FileChangedDuringReadError:
+            newest = None
+        if newest == output:
             return  # Successful capture supplies the positive evidence.
         status, evidence = (
             (FileAttribution.UNKNOWN, "scf_mtime_tie_or_unreadable") if newest is None else
@@ -398,9 +398,10 @@ class ResultLoader:
         try:
             source = Path(result.output_file).resolve()
             potential = Path(result.potential_filename).resolve()
-        except _POTENTIAL_DISCOVERY_ERRORS:
+            claims = self.scf_claims(source.parent, potential)
+        except _POTENTIAL_DISCOVERY_ERRORS + (_FileChangedDuringReadError,):
             return None
-        for match in self._newest_first(self.scf_claims(source.parent, potential)):
+        for match in self._newest_first(claims):
             try:
                 companion = self.load_file(match)
             except _COMPANION_READ_ERRORS:
@@ -422,23 +423,32 @@ class ResultLoader:
         return None
 
     def potential(self, filename, *, host=None, fingerprints=None):
-        """Cache raw potentials without mutating shared SCF convergence state."""
-        from ..potentials.potential_base import Potential, require_unchanged_potential
-
-        path = Path(filename).expanduser().resolve()
-        host_path = Path(host).expanduser().resolve() if host is not None else None
+        """Share native potentials by source identity, without result-specific interpretation."""
         if fingerprints is None:
-            fingerprints = (self.file_operations.fingerprint(path, refresh=True),
-                            self.file_operations.fingerprint(host_path, refresh=True) if host_path is not None else None)
-        version, host_version = fingerprints
-        key, versions = (path, host_path), fingerprints
-        entry = self._potentials.get(key)
-        if entry is not None and entry[0] == versions:
-            return entry[1]
-        host_pot = self.potential(host_path, fingerprints=(host_version, None)) if host_path is not None else None
-        potential = Potential.from_file(path, atoms=False, host=host_pot,
-                                        check_file_unchanged=version)
-        if host_path is not None:
-            require_unchanged_potential(host_path, host_version)
-        self._potentials[key] = versions, potential
-        return potential
+            fingerprints = (self.file_operations.fingerprint(Path(filename).expanduser(), refresh=True),
+                            self.file_operations.fingerprint(Path(host).expanduser(), refresh=True) if host is not None else None)
+        return _read_potential(filename, host, fingerprints, self._potentials)
+
+
+def _read_potential(filename, host, fingerprints, cache, *, shared=True):
+    """Read and reconstruct one native potential, sharing host parses by identity."""
+    from ..potentials.potential_base import Potential, require_unchanged_potential
+    from ..potentials.cluster_potentials import ClusterPotential
+
+    path = Path(filename).expanduser()
+    host_path = Path(host).expanduser() if host is not None else None
+    key = (path.resolve(), host_path.resolve() if host_path is not None else None) if shared else None
+    entry = cache.get(key) if shared else None
+    if entry is not None and entry[0] == fingerprints:
+        return entry[1]  # No native read or reconstruction to verify.
+    host_pot = (_read_potential(host_path, None, (fingerprints[1], None), cache)
+                if host_path is not None else None)
+    cls = ClusterPotential if host_path is not None else Potential
+    potential = cls.from_file(path, atoms=False, host=host_pot)
+    potential.atoms  # Verify after reconstruction, not just after parsing.
+    for source, version in zip((path, host_path), fingerprints):
+        if version is not None:
+            require_unchanged_potential(source, version)
+    if shared:
+        cache[key] = fingerprints, potential
+    return potential

@@ -4,35 +4,45 @@ from types import SimpleNamespace
 
 import pytest
 
-from ase2sprkkr.outputs.task_result import OutputMatch, TaskResult
+from ase2sprkkr.outputs.task_result import TaskResult
 from ase2sprkkr.outputs.readers.dos import (
     DosOutputParser,
-    DosOutputReader,
     DosProgressInfo,
     DosProgressParser,
 )
 
 
-def test_dos_files_entry_is_tentative_not_decisive():
-    output = b"TASK = NONE\nFILES:\n potential : Fe2.pot\n DOS : x.dos\n\n"
-    assert DosOutputReader.matches_output(output) is OutputMatch.MAYBE
-    assert DosOutputReader.matches_output(b"TASK = NONE\nFILES:\n potential : Fe2.pot\n\n") is False
-
-
-def test_dos_progress_reports_only_valid_new_completed_points(capsys):
+def test_dos_progress_reports_only_valid_new_completed_points(capsys, tmp_path):
     events = []
     parser = DosProgressParser(print_info=True, on_info=lambda **event: events.append(event))
-    parser.feed("ENERGY NE=300\n13/300\n1/0 done.\n301/300 done.\n")
+    prefix = "ENERGY NE=300\n13/300\n1/0 done.\n301/300 done.\n"
+    suffix = "12/300 done.\n12/300 done.\n13/300 done.\n14/300 completed\nDOS energy points: 15 of 300 processed\n"
+    parser.feed(prefix)
     assert [e for e in events if e["kind"] != "progress"] == [{"kind": "dos_started", "data": None}]
     parser.feed("12/300 do")
     assert not any(e["kind"] == "dos_progress" for e in events)
-    parser.feed("ne.\n12/300 done.\n13/300 done.\n14/300 completed\nDOS energy points: 15 of 300 processed\n")
+    parser.feed(suffix[len("12/300 do"):])
     assert [e["data"] for e in events if e["kind"] == "dos_progress"] == [
         DosProgressInfo(n, 300) for n in (12, 13, 14, 15)
     ]
     assert capsys.readouterr().out == (
         "Calculating density of states...\n12/300 done.\n13/300 done.\n14/300 done.\n15/300 done.\n"
     )
+
+    class ParserWithoutHeader(DosOutputParser):
+        async def read_commons(self, stdout, result):
+            pass
+
+    path = tmp_path / "dos.out"
+    source = prefix + suffix + "Unrelated native message\n"
+    path.write_text(source)
+    full_events = []
+    full = ParserWithoutHeader(on_info=lambda **event: full_events.append(event))
+    result = TaskResult(None, None, tmp_path, task_name="DOS")
+    parsed, error, return_code = full.read_from_file(path, read_args=[result])
+    assert parsed is result and error is None and return_code is None
+    assert result.output_lines == source.splitlines()
+    assert full_events == events
 
 
 def test_standalone_dos_output_loads_with_mpi_header(tmp_path):
@@ -54,29 +64,6 @@ def test_standalone_dos_output_loads_with_mpi_header(tmp_path):
         "MPI calculation with NPROCS = 4",
         " 151 E= 0.4101 0.0010 IT= 1 Fe",
     ]
-
-
-def test_full_dos_output_parser_emits_same_events_and_retains_lines(tmp_path):
-    class ParserWithoutHeader(DosOutputParser):
-        async def read_commons(self, stdout, result):
-            pass
-
-    path = tmp_path / "dos.out"
-    path.write_text("13/300 done.\n14/300 done.\nUnrelated native message\n")
-    events = []
-    parser = ParserWithoutHeader(on_info=lambda **event: events.append(event))
-    result = TaskResult(None, None, tmp_path, task_name="DOS")
-    parsed, error, return_code = parser.read_from_file(path, read_args=[result])
-    assert parsed is result
-    assert error is None and return_code is None
-    assert result.output_lines == [
-        "13/300 done.",
-        "14/300 done.",
-        "Unrelated native message",
-    ]
-    assert [event["data"].completed for event in events if event["kind"] == "dos_progress"] == [13, 14]
-    assert events[0] == {"kind": "dos_started", "data": None}
-
 
 
 @pytest.mark.parametrize("total", (None, 300))

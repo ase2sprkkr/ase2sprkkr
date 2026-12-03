@@ -1,13 +1,4 @@
-from ase2sprkkr.outputs import ResultLoader, TaskResult
-
-
-def test_empty_result_exports_no_file_members(tmp_path):
-    result = TaskResult(None, None, tmp_path, task_name="DOS")
-    assert result.file_manifest is None
-
-    manifest = ResultLoader().associate_result(result).file_manifest
-    assert tuple(manifest.outputs.entries) == ()
-    assert manifest.inputs == ()
+from ase2sprkkr.outputs import TaskResult
 
 
 def test_captured_result_supersedes_input_version_but_not_original_input_role(tmp_path):
@@ -32,4 +23,27 @@ def test_captured_result_supersedes_input_version_but_not_original_input_role(tm
     assert result_file_version(result, path, original_input=True) == original
     assert result.files["DATA"].is_current()
     assert not result.files["input"].is_current()
+    assert not result.file_is_current(path, original_input=True)
     assert result.input_parameters_file is None
+
+
+def test_captured_shape_functions_use_cache_identity(tmp_path):
+    from kkrunner.files import FileEntry, FileManifest, FileVersion, OutputFiles
+    from ase2sprkkr.outputs.file_provenance import result_file_version
+
+    path = tmp_path / "shape.sfn"
+    path.write_text("captured shape functions")
+    version = FileVersion.capture(path, digest=False)
+    result = TaskResult(None, None, tmp_path, task_name="SCF")
+    result.file_manifest = FileManifest(outputs=OutputFiles(
+        declarations=None, caches=(FileEntry(path, version=version, cache_only=True,
+                                             availability_state="available"),),
+        captured_at="2026-11-26T00:00:00+00:00"))
+    assert result_file_version(result, path) is None
+    assert result_file_version(result, path, original_input=True) is None
+    assert not result.file_is_current(path)
+    option = result.files.add_file("SFN", path, "sfn")
+    assert option.recorded_version == version
+    assert option.is_current()
+    path.write_text("replacement")
+    assert not option.is_current()

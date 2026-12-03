@@ -72,7 +72,7 @@ class ScfResult(TaskResult):
         self.iterations = scf_section.create_object()
         self.scf_tolerance = None
 
-    def _interpret_potential(self, potential):
+    def _interpret_potential(self, potential, *, shared):
         """Project the final SCF convergence onto this result's embedded state.
 
         Native CLUPOT can retain SCFSTATUS=ITERATING after its OUT converges.
@@ -91,27 +91,21 @@ class ScfResult(TaskResult):
         if atoms is None:
             return potential
 
-        from ...sprkkr.sprkkr_atoms import SPRKKRAtoms
-
-        # Detach option containers and site metadata without duplicating the
-        # large radial arrays. The periodic embedding host remains shared.
-        selected = (
-            atoms.copy(shallow=True)
-            if isinstance(atoms, SPRKKRAtoms)
-            else atoms.copy()
-        )
-        selected.potential.SCF_INFO.SCFSTATUS = "CONVERGED"
-        selected.info["sprkkr_embedding_scf_status"] = "CONVERGED"
-        return selected.potential
+        # A fresh parse is private. Only a shared native CLUPOT needs separate
+        # convergence metadata; radial arrays and host remain shared.
+        if shared:
+            atoms = atoms.copy(shallow=True)
+            potential = atoms.potential
+        potential.SCF_INFO.SCFSTATUS = "CONVERGED"
+        atoms.info["sprkkr_embedding_scf_status"] = "CONVERGED"
+        return potential
 
     @cached_property
     def calculator(self):
-        """The calculator that has the new (output) potential assigned - i.e. that
-        can be used for further calculations with the (hopefully) converged wavefunctions etc."""
-        potential = self.potential if self.is_embedded else self.potential_filename
-        if self._calculator:
-            return self._calculator.copy_with_potential(potential)
-        return SPRKKR(potential=potential)
+        """Calculator sharing the mutable output potential, without selecting a new task."""
+        if self._calculator is not None:
+            return self._calculator.copy_with_potential(self.potential)
+        return SPRKKR(potential=self.potential)
 
     @cached_property
     def sfn_filename(self):
@@ -121,12 +115,7 @@ class ScfResult(TaskResult):
     @cached_property
     def sfn(self):
         """Shape functions used by a full-potential calculation."""
-        sfn_file = self._sfn_file
-        return sfn_file.parsed_file() if sfn_file is not None else None
-
-    @cached_property
-    def _sfn_file(self):
-        return self.files.set_file_type("SFN", "sfn") if "SFN" in self.files else None
+        return self.files["SFN"].parsed_file() if "SFN" in self.files else None
 
     @property
     def potential_filename(self):
@@ -243,7 +232,6 @@ class ScfResult(TaskResult):
 
     @property
     def output_values(self):
-        self._sfn_file
         output_values = super().output_values
         output_values.update(self._scf_output_values.items())
         return output_values

@@ -8,8 +8,6 @@ spin, photon, or reciprocal-space transformations.
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version as distribution_version
 from pathlib import Path
-import os
-import tempfile
 import warnings
 
 import numpy as np
@@ -124,8 +122,8 @@ def _resolve_input(spc, input_parameters, input_file, *, discover_input=True):
     """Explicit filename > supplied parameters > optional companion discovery."""
     explicit = input_file is not None
     if explicit:
-        candidate = Path(input_file)
-        if not candidate.is_file():
+        candidate = Path(input_file.name if hasattr(input_file, "read") else input_file)
+        if not hasattr(input_file, "read") and not candidate.is_file():
             raise FileNotFoundError(f"SPR-KKR input file not found: {candidate}")
     elif input_parameters is not None:
         return input_parameters, None, input_parameters.to_string(validate=False)
@@ -141,8 +139,10 @@ def _resolve_input(spc, input_parameters, input_file, *, discover_input=True):
         return None, None, None
 
     from ..input_parameters.input_parameters import InputParameters
+    from ..input_parameters.input_parameters_definitions import _read_input_text, _snapshot_stream
     try:
-        parsed = InputParameters.from_file(candidate)
+        text = _read_input_text(input_file if explicit else candidate)
+        parsed = InputParameters.from_file(_snapshot_stream(text, str(candidate)))
     except Exception:
         if explicit:
             raise
@@ -152,7 +152,7 @@ def _resolve_input(spc, input_parameters, input_file, *, discover_input=True):
             UserWarning, stacklevel=3
         )
         return None, None, None
-    return parsed, candidate, candidate.read_text(encoding="utf-8", errors="replace")
+    return parsed, candidate, text
 
 
 def _dataset(group, name, value):
@@ -492,8 +492,8 @@ def write_arpes_nexus(spc, filename, *, input_parameters=None,
                       input_file=None, metadata=None, discover_input=True):
     """Export native SPC without inferring unavailable instrument metadata.
 
-    An explicit input_file takes precedence. Companion discovery can be
-    disabled when an owning TaskResult has no verified input.
+    An explicit input_file (path or named snapshot stream) takes precedence.
+    Companion discovery can be disabled when an owning TaskResult has no verified input.
     Write to a temporary path and replace the target only on success.
     """
     try:
@@ -504,18 +504,11 @@ def write_arpes_nexus(spc, filename, *, input_parameters=None,
     parameters, source_path, input_text = _resolve_input(
         spc, input_parameters, input_file, discover_input=discover_input,
     )
+    from kkrunner.files.staging import atomic_writer
+
     target = Path(filename)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            prefix="." + target.name + ".", suffix=".tmp",
-            dir=target.parent, delete=False
-        ) as tmp:
-            temporary = Path(tmp.name)
-        _write_nexus(temporary, target, spc, parameters, source_path,
+    with atomic_writer(target, mode=0o600) as temporary:
+        temporary.close()  # h5py owns the HDF5 file handle.
+        _write_nexus(temporary.name, target, spc, parameters, source_path,
                      input_text, dict(metadata or {}))
-        os.replace(temporary, target)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
     return target

@@ -25,21 +25,11 @@ class BsfResult(TaskResult):
     @cached_property
     def bsf(self):
         """The computed Bloch spectral functions."""
-        return self._bsf_file.parsed_file()
-
-    @cached_property
-    def _bsf_file(self):
         try:
-            return self.files.set_file_type("Bloch-SF", "bsf")
+            option = self.files["Bloch-SF"]
         except KeyError as exc:
             raise FileNotFoundError("BSF result file is not listed in the SPR-KKR output.") from exc
-
-    @property
-    def output_values(self):
-        # Missing BSF outputs should not suppress the other parsed results.
-        if "Bloch-SF" in self.files:
-            self._bsf_file
-        return super().output_values
+        return option.parsed_file()
 
 
 

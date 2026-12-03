@@ -46,7 +46,7 @@ class JxcResult(TaskResult):
     @cached_property
     def dmi(self):
         """Dzyaloshinski-Moriya vectors."""
-        return self.output_values["dmi"].parsed_file()
+        return self.files["dmi"].parsed_file()
 
     @cached_property
     def dij_filename(self):
@@ -59,7 +59,7 @@ class JxcResult(TaskResult):
     @cached_property
     def dij(self):
         """Exchange tensors."""
-        return self.output_values["dij"].parsed_file()
+        return self.files["dij"].parsed_file()
 
     @cached_property
     def jxc_filename(self):
@@ -72,15 +72,7 @@ class JxcResult(TaskResult):
     @cached_property
     def jxc(self):
         """Exchange couplings."""
-        return self.output_values["jxc"].parsed_file()
-
-    @property
-    def output_values(self):
-        files = {"jxc": "Exchange couplings", "dij": "Exchange tensors", "dmi": "Dzyaloshinski-Moriya vectors"}
-        for key in files:
-            if key in self.files:
-                self.files.set_file_type(key, "jxc")
-        return super().output_values
+        return self.files["jxc"].parsed_file()
 
     def write_uppasd_files(
         self,
@@ -101,7 +93,7 @@ class JxcResult(TaskResult):
                 file_name = locals()[key + "_file"]
                 if file_name is False:
                     continue
-                output_file = self.output_values[key].parsed_file()
+                output_file = self.files[key].parsed_file()
                 output_file.write_uppasd_file(file_name=file_name, directory=directory)
                 argname = args[key]
                 if argname in kwargs:

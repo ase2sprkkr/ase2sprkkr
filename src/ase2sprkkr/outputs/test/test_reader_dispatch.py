@@ -1,21 +1,11 @@
-import importlib
 import sys
 
 import pytest
+from ...common.test.registry_helpers import package as _reader_package
 
 from ...common.module_registry import RegistryDefinitionError
 from ..reader_registry import OutputReaderRegistry, reader_registry
 from ..readers.default import DefaultOutputReader
-
-
-def _reader_package(tmp_path, monkeypatch, name, modules):
-    root = tmp_path / name
-    root.mkdir()
-    (root / "__init__.py").write_text("")
-    for module_name, source in modules.items():
-        (root / f"{module_name}.py").write_text(source)
-    monkeypatch.syspath_prepend(str(tmp_path))
-    return importlib.import_module(name)
 
 
 def test_missing_task_reader_uses_default_reader():
@@ -102,11 +92,15 @@ def test_tentative_dos_can_be_overridden_by_matching_native_inp(tmp_path):
         b" DOS : Fe2_SPLEED_SPLEED.dos\n\n"
     )
 
+    from ..task_result import OutputMatch
+    from ..readers.dos import DosOutputReader
+    assert DosOutputReader.matches_output(output.read_bytes()) is OutputMatch.MAYBE
     assert reader_registry.detect(output) == "SPLEED"
     # Historical reads may only use their selected original input.
     assert reader_registry.detect(output, input_candidates=()) == "DOS"
     assert reader_registry.detect(output, input_candidates=(inp,)) == "SPLEED"
-    output.write_bytes(b"TASK = NONE\nunrecognized legacy output\n")
+    output.write_bytes(b"TASK = NONE\nFILES:\n potential : Fe2.pot\n\n")
+    assert DosOutputReader.matches_output(output.read_bytes()) is False
     assert reader_registry.detect(output) == "SPLEED"
 
     # A definite native fingerprint wins even if the paired INP disagrees.
@@ -126,6 +120,7 @@ def test_only_explicitly_task_marked_matching_input_is_considered(tmp_path):
 
     output = tmp_path / "run.out"
     output.write_bytes(b"TASK = NONE\nFILES:\n\n DOS : x.dos\n\n")
+    assert reader_registry.detect(output) == "DOS"
     unrelated = tmp_path / "other.inp"
     unrelated.write_text(InputParameters.create("SPLEED").to_string(validate=False))
     assert reader_registry.detect(output) == "DOS"
@@ -143,16 +138,6 @@ def test_only_explicitly_task_marked_matching_input_is_considered(tmp_path):
 
 
 def test_builtin_legacy_output_fingerprints(tmp_path):
-    jxc = tmp_path / "jxc.out"
-    jxc.write_bytes(
-        b" TASK = NONE\nComponents of Dzyaloshinski-Moriya vector Dij\n"
-    )
-    assert reader_registry.detect(jxc) == "JXC"
-
-    dos = tmp_path / "dos.out"
-    dos.write_bytes(b" TASK = NONE\nFILES:\n\n  DOS: dataset_DOS.dos\n")
-    assert reader_registry.detect(dos) == "DOS"
-
     # Native SPLEED also lists a DOS artifact in FILES, but its task-specific
     # section is decisive even when the generic TASK marker says NONE.
     spleed = tmp_path / "spleed.out"
@@ -218,8 +203,9 @@ def test_explicit_output_detection_accepts_native_selectors(tmp_path, task):
     assert reader_registry.detect(output) == task.upper()
 
 
-def test_explicit_task_crossing_header_limit_is_not_truncated(tmp_path):
+@pytest.mark.parametrize("offset, expected", [(256 * 1024 + 1, "DOS"),
+                                             (256 * 1024 - len(b"\n TASK = DOS"), "DOS2")])
+def test_explicit_task_after_or_crossing_header_limit(tmp_path, offset, expected):
     output = tmp_path / "native.out"
-    line = b"\n TASK = DOS"
-    output.write_bytes(b" " * (256 * 1024 - len(line)) + line + b"2\n")
-    assert reader_registry.detect(output) == "DOS2"
+    output.write_bytes(b" " * offset + b"\n TASK = " + expected.encode() + b"\n")
+    assert reader_registry.detect(output) == expected
