@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [develop, refactor-independent-run-states]
   push:
-    branches: [develop, refactor-independent-run-states]
+    branches: [develop, refactor-independent-run-states, 'ci/verification-*']
     paths:
       - 'doc_src/**'
       - 'src/**'

@@ -4,16 +4,10 @@ permissions:
 
 on:
   push:
-    branches-ignore:
-      - 'chatgpt-**'
-      # Audit branches are tested as PRs against the integration snapshot.
-      - 'audit8-*'
+    # Test feature branches through their PR, including stacked PRs.
+    branches: [master, develop, cluster, workflow, refactor-independent-run-states, adopt-kkrunner-execution-api, 'ci/verification-*']
   pull_request:
-    branches:
-      - cluster
-      - develop
-      - workflow
-      - refactor-independent-run-states
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
