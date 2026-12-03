@@ -11,26 +11,7 @@ from .. import ResultFile
 from ..definitions.spleed_spc import SPLEEDSPCResultFile
 
 
-def native_header(keyword):
-    return (
-        f"KEYWORD   {keyword}\n"
-        "TITLE     SPR-KKR-ASA calculation for System:\n"
-        "SYSTEM    System:\n"
-        "NQ_eff             2\n"
-        "NT_eff             2\n"
-        "          \n"
-        "NE               200\n"
-        "IREL               3\n"
-        "EFERMI       0.73544\n"
-        "INFO      SPR-KKR-ASA\n"
-        "          \n"
-        "   IQ  NLQ \n"
-        "    1    4\n"
-        "    2    4\n"
-        "   IT       TXT_T      CONC  NAT IQAT\n"
-        "    1 Fe_1             1.00000    1    1\n"
-        "    2 Fe_2             1.00000    1    2\n"
-    )
+from .native_header import native_header
 
 
 def spleed_content():
@@ -72,6 +53,12 @@ def test_spleed_parsed_by_keyword_with_shared_spc_extension(tmp_path, hint):
     assert result.INTENSITY()[0] == pytest.approx(0.0070057)
     assert result.P_Z()[0] == pytest.approx(0.05693)
 
+    # Hints affect reader selection, not the already validated plotting data.
+    if hint is not None:
+        return
+    single = ResultFile.definitions["spleed_spc"].read_from_dict({"RAW_DATA": result.RAW_DATA()[:1]})
+    assert single.RAW_DATA().shape == (1, 7)
+    assert single.ENERGY()[0] == 11.
     target = tmp_path / "spleed.png"
     figure = result.plot(filename=str(target), show=False, dpi=72)
     try:

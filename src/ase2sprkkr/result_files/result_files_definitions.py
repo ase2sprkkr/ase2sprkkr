@@ -6,7 +6,7 @@ from ..sprkkr.configuration import (
 )
 
 from ..common.configuration_definitions import SeparatorDefinition
-from ..common.decorators import cached_class_property, cache
+from ..common.decorators import cached_class_property
 from ..common.grammar_types import (
     unsigned,
     Array,
@@ -102,7 +102,6 @@ class ResultFileDefinition(ConfigurationFileDefinition):
         return mod.rsplit(".", 1)[1]
 
 
-@cache
 def result_file_header():
     """Return the members of the common result file header, up to
     the first ``KEYWORD`` value (which differs for each result file)"""

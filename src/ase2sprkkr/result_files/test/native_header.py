@@ -1,0 +1,20 @@
+def native_header(keyword):
+    return (
+        f"KEYWORD   {keyword}\n"
+        "TITLE     SPR-KKR-ASA calculation for System:\n"
+        "SYSTEM    System:\n"
+        "NQ_eff             2\n"
+        "NT_eff             2\n"
+        "          \n"
+        "NE               200\n"
+        "IREL               3\n"
+        "EFERMI       0.73544\n"
+        "INFO      SPR-KKR-ASA\n"
+        "          \n"
+        "   IQ  NLQ \n"
+        "    1    4\n"
+        "    2    4\n"
+        "   IT       TXT_T      CONC  NAT IQAT\n"
+        "    1 Fe_1             1.00000    1    1\n"
+        "    2 Fe_2             1.00000    1    2\n"
+    )

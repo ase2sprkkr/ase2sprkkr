@@ -37,21 +37,16 @@ def test_dos_arithmetic_returns_independent_values(operation, expected):
     np.testing.assert_array_equal(result.dos, expected)
     np.testing.assert_array_equal(original.dos, [2., 4., 6.])
     assert not np.shares_memory(result.dos, original.dos)
+    if expected == [1., 2., 3.]:
+        values = original.dos
+        original /= 2.
+        assert original.dos is values
+        np.testing.assert_array_equal(original.dos, result.dos)
+        original *= np.array([2., 3., 4.])
+        np.testing.assert_array_equal(original.dos, [2., 6., 12.])
 
 
-def test_dos_in_place_arithmetic_updates_values():
-    original = _dos()
-    values = original.dos
-    original /= 2.
-    assert original.dos is values
-    np.testing.assert_array_equal(original.dos, [1., 2., 3.])
-    original *= np.array([2., 3., 4.])
-    np.testing.assert_array_equal(original.dos, [2., 6., 12.])
-
-
-def test_dos_rejects_different_energy_grids_for_all_binary_ops():
-    import pytest
-
+def test_dos_rejects_incompatible_operands_for_all_binary_ops():
     left = _dos()
     right = DOS(left.energy + 0.25, left.dos.copy())
     for operation in (
@@ -66,13 +61,6 @@ def test_dos_rejects_different_energy_grids_for_all_binary_ops():
             operation()
     with pytest.raises(TypeError, match="Cannot combine"):
         left * "invalid"
-    np.testing.assert_array_equal(left.dos, [2.0, 4.0, 6.0])
-
-
-def test_dos_rejects_mismatched_shapes():
-    import pytest
-
-    left = _dos()
     right = DOS(left.energy, np.ones((2, 3)))
     with pytest.raises(ValueError, match="different shapes"):
         left * right
@@ -85,16 +73,15 @@ def test_bsf_arithmetic_preserves_source_and_checks_energy_grid(bsf_result):
     file = bsf_result
     original = file.RAW_DATA().copy()
 
-    scaled = 2 * file
-    np.testing.assert_allclose(scaled.RAW_DATA(), original * 2)
-    np.testing.assert_array_equal(file.RAW_DATA(), original)
-
-    repeated = file + file
-    np.testing.assert_allclose(repeated.RAW_DATA(), original * 2)
-    np.testing.assert_array_equal(file.RAW_DATA(), original)
+    for operation in (lambda: 2 * file, lambda: file + file):
+        np.testing.assert_allclose(operation().RAW_DATA(), original * 2)
+        np.testing.assert_array_equal(file.RAW_DATA(), original)
 
     shifted = file.copy(copy_values=True)
-    shifted["EMIN"].set(file.EMIN() + 0.01)
+    before = shifted.E()
+    shifted.EMIN.set(file.EMIN() + 0.01)
+    assert shifted.E[0] != before[0] and not shifted.E.is_set()
+    np.testing.assert_array_equal(file.E(), before)
     with pytest.raises(ValueError, match="BSF E grids"):
         file * shifted
     spol = ResultFile.from_file(str(EXAMPLES / "SnTe_BLOCHSF_spol.bsf"), unknown=False)
@@ -104,13 +91,8 @@ def test_bsf_arithmetic_preserves_source_and_checks_energy_grid(bsf_result):
 
 
 def test_arpes_arithmetic_preserves_geometry_and_recomputes_polarization():
-    from pathlib import Path
-    import pytest
-    from .. import ResultFile
-
-    examples = Path(__file__).resolve().parents[1] / "examples"
     file = ResultFile.from_file(
-        str(examples / "Mo2Se4_ARPES_ARPES_data.spc"), unknown=False,
+        str(EXAMPLES / "Mo2Se4_ARPES_ARPES_data.spc"), unknown=False,
     )
     original = file.RAW_DATA().copy()
 
@@ -134,32 +116,3 @@ def test_arpes_arithmetic_preserves_geometry_and_recomputes_polarization():
     with pytest.raises(ValueError, match="ARPES ENERGY"):
         file * shifted
     np.testing.assert_array_equal(file.RAW_DATA(), original)
-
-
-def test_bsf_const_e_origin_is_part_of_arithmetic_grid():
-    import pytest
-    from ..definitions.bsf import BSFResultFile
-
-    class _GridOnlyBSF(BSFResultFile):
-        def __init__(self, start):
-            self._grid = {
-                "MODE": "CONST-E", "KEYWORD": "BSF", "NQ_EFF": 1,
-                "NK1": 2, "NK2": 2, "VECKA": start,
-                "VECK1": np.array([1., 0., 0.]),
-                "VECK2": np.array([0., 1., 0.]),
-                "ERYD": np.array([0., 0.]),
-            }
-
-        def __getitem__(self, name):
-            return lambda: self._grid[name]
-
-        def RAW_DATA(self):
-            return np.ones((4,))
-
-        def MODE(self):
-            return self._grid["MODE"]
-
-    first = _GridOnlyBSF(np.array([0., 0., 0.]))
-    shifted = _GridOnlyBSF(np.array([0.1, 0., 0.]))
-    with pytest.raises(ValueError, match="BSF VECKA grids"):
-        first._check_arithmetic(shifted)

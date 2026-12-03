@@ -2,14 +2,28 @@
 from ase2sprkkr.result_files import ResultFile
 from ase2sprkkr.result_files.definition_registry import result_file_definition_registry
 
-def test_native_spc_definitions_are_distinct():
-    names = ResultFile.definitions
+def test_native_spc_definitions_are_distinct(monkeypatch):
+    registry = result_file_definition_registry
+    by_extension = registry.by_extension()
+    lookups = []
+    original = type(registry).__getitem__
+
+    def getitem(self, name):
+        if self is registry:
+            lookups.append(name)
+        return original(self, name)
+
+    monkeypatch.setattr(type(registry), "__getitem__", getitem)
+    names = registry.by_name()
+    assert lookups == list(registry.names(include_aliases=False))
+    assert ResultFile.definitions == names
     assert names["band_spc"].extension == "spc"
     assert names["spleed_spc"].extension == "spc"
     assert names["spc"].extension == "spc"
     assert "spleed_intensity" not in names
-    assert "out" not in result_file_definition_registry.by_extension()
-    grouped = result_file_definition_registry.by_extension()["spc"]
+    assert "out" not in by_extension
+    grouped = by_extension["spc"]
+    assert by_extension["dos"] == (names["dos"],)
     assert len(grouped) == 3
     assert all(any(item is names[key] for item in grouped) for key in ("spc", "band_spc", "spleed_spc"))
     assert names["dat"] is names["jxc"]
@@ -18,85 +32,44 @@ def test_native_spc_definitions_are_distinct():
 
 def test_band_and_spleed_results_register_typed_spectra(tmp_path):
     from ase2sprkkr.outputs.readers.spec import SpecResult
+    from ase2sprkkr.outputs import ResultLoader
     (tmp_path / "Fe_data.spc").write_text("dummy")
+    (tmp_path / "Fe_SPEC.out").touch()
     for task, kind in (("BAND", "band_spc"), ("SPLEED", "spleed_spc")):
-        result = SpecResult(None, None, tmp_path, output_file="Fe_SPEC.out", task_name=task)
+        result = ResultLoader().associate_result(
+            SpecResult(None, None, tmp_path, output_file="Fe_SPEC.out", task_name=task))
         assert result.spc_filenames == (str(tmp_path / "Fe_data.spc"),)
         assert result.output_values["SPC"].file_type == kind
 
 
-def test_band_plot_uses_one_scatter_plot_and_correct_k_axis(monkeypatch):
-    """A BAND plot is not an ARPES intensity colormesh."""
-    from contextlib import contextmanager
-    from types import SimpleNamespace
+def test_band_plot_uses_one_scatter_plot_and_correct_k_axis(tmp_path):
+    """The actual BAND data, including complex components, is not an ARPES grid."""
     import numpy as np
-    import pytest
-    from ase2sprkkr.result_files.definitions import band_spc
+    import matplotlib.pyplot as plt
 
-    class FakeAxis:
-        def __init__(self):
-            self.points = []
-            self.lines = []
-            self.labels = []
-
-        def scatter(self, x, y, **kwargs):
-            self.points.append((np.asarray(x), np.asarray(y), kwargs))
-
-        def axhline(self, *args, **kwargs):
-            self.lines.append((args, kwargs))
-
-        def set_xlabel(self, label):
-            self.labels.append(("x", label))
-
-        def set_ylabel(self, label):
-            self.labels.append(("y", label))
-
+    definition = ResultFile.definitions["band_spc"]
     for nt, axis_symbol in ((1, "k_z"), (2, "k_{\\parallel}")):
-        axes = FakeAxis()
-        options = {}
-        @contextmanager
-        def fake_single_plot(**kwargs):
-            options.update(kwargs)
-            yield axes, {}
+        data = np.array([[0., -1., .25, -.125], [.5, 1.5, 12., -.3]])
+        band = definition.read_from_dict({"NT": nt, "RAW_DATA": data[:1]})
+        assert band.RAW_DATA().shape == (1, 4)
+        np.testing.assert_allclose(band.T_EIG(), [.25 - .125j])
+        band.RAW_DATA.set(data)
+        np.testing.assert_allclose(band.K_EIG(), data[:, 0])
+        np.testing.assert_allclose(band.E_EIG(), data[:, 1])
+        np.testing.assert_allclose(band.T_EIG_REAL(), data[:, 2])
+        np.testing.assert_allclose(band.T_EIG_IMAG(), data[:, 3])
 
-        monkeypatch.setattr(band_spc, "single_plot", fake_single_plot)
-        fake = SimpleNamespace(
-            NT=lambda: nt,
-            RAW_DATA=lambda: np.array([[0.0, -1.0, 8.0, 0.2], [0.5, 1.5, 12.0, -0.3]]),
-        )
-        actual = band_spc.BandSPCResultFile.plot(
-            fake, filename="band.png", show=False
-        )
-        assert actual is axes
-        assert len(axes.points) == 1
-        np.testing.assert_array_equal(axes.points[0][0], [0.0, 0.5])
-        np.testing.assert_array_equal(axes.points[0][1], [-1.0, 1.5])
-        assert axes.lines[0][0] == (0,)
-        assert axis_symbol in axes.labels[0][1]
-        assert "E" in axes.labels[1][1]
-        assert options["filename"] == "band.png"
-        assert options["show"] is False
-        axes.points.clear()
-        axes.lines.clear()
-        band_spc.BandSPCResultFile.plot(fake, axis=axes, show_fermi=False, s=3)
-        assert len(axes.points) == 1 and axes.points[0][2]["s"] == 3
-        assert axes.lines == []
-
-
-def test_spc_one_row_retains_two_dimensions():
-    import numpy as np
-    d = ResultFile.definitions["spleed_spc"]
-    f = d.read_from_dict({"RAW_DATA": np.array([[11., 45., .2, .1, .1, .2, .3]])})
-    assert f.RAW_DATA().shape == (1, 7)
-    assert f.ENERGY()[0] == 11.
-
-def test_band_four_columns_and_complex_components():
-    import numpy as np
-    d = ResultFile.definitions["band_spc"]
-    f = d.read_from_dict({"RAW_DATA": np.array([[0., -1., .25, -.125]])})
-    assert f.RAW_DATA().shape == (1, 4)
-    np.testing.assert_allclose(f.K_EIG(), [0.])
-    np.testing.assert_allclose(f.E_EIG(), [-1.])
-    np.testing.assert_allclose(f.T_EIG_REAL(), [.25])
-    np.testing.assert_allclose(f.T_EIG_IMAG(), [-.125])
-    np.testing.assert_allclose(f.T_EIG(), [.25 - .125j])
+        filename = tmp_path / "band.png"
+        axes = band.plot(filename=str(filename), show=False, dpi=72, latex=False)
+        try:
+            assert filename.stat().st_size > 0
+            assert len(axes.collections) == len(axes.lines) == 1
+            np.testing.assert_array_equal(axes.collections[0].get_offsets(), data[:, :2])
+            np.testing.assert_array_equal(axes.lines[0].get_ydata(), [0, 0])
+            assert axis_symbol in axes.get_xlabel() and "E" in axes.get_ylabel()
+            axes.clear()
+            assert band.plot(axis=axes, show_fermi=False, s=3) is axes
+            assert len(axes.collections) == 1 and not axes.lines
+            np.testing.assert_array_equal(axes.collections[0].get_sizes(), [3])
+        finally:
+            plt.close(axes.figure)

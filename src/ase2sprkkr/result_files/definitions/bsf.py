@@ -10,9 +10,8 @@ import numpy as np
 
 from ..result_files import Arithmetic, CommonResultFile
 from ...common.grammar_types import Array, NumpyArray, Keyword
-from ...common.generated_configuration_definitions import NumpyViewDefinition as NV
+from ...common.generated_configuration_definitions import GeneratedValueDefinition as GV, NumpyViewDefinition as NV
 from ...common.configuration_definitions import gather, switch
-from functools import lru_cache
 from ase.units import Rydberg
 from .._plot_support import colormesh, Multiplot
 
@@ -105,7 +104,7 @@ def create_definition():
                     "my_colormap", np.vstack((cmap1, cmap2))
                 )
             c = option._container
-            mesh = c.MESH()
+            k, y = axes(c)
             data = option()
             if fermi is True:
                 fermi = 0.5
@@ -140,7 +139,6 @@ def create_definition():
             else:
                 vmin = 0
                 vmax = np.max(data)
-            k = mesh[0, 0]
             kw = {
                 "vmin": vmin,
                 "vmax": vmax,
@@ -151,6 +149,7 @@ def create_definition():
             }
 
             if c.MODE() == "CONST-E":
+                data = data.T  # rows are K1, columns K2; plot x=K1, y=K2
 
                 def ticks(v):
                     return np.array2string(np.array(v), precision=3, separator=",")
@@ -159,8 +158,8 @@ def create_definition():
                     {
                         "xticks": [0.0, 1.0],
                         "xticklabels": ["" if c.VECKA() is None else ticks(c.VECKA()), ticks(c.VECK1())],
-                        "xlabel": r"Kx",
-                        "ylabel": r"Ky",
+                        "xlabel": "K1",
+                        "ylabel": "K2",
                         "yticks": [1.0],
                         "yticklabels": [ticks(c.VECK2())],
                     }
@@ -181,22 +180,17 @@ def create_definition():
 
                 def callback(ax):
                     for index in c.INDKDIR()[:-1]:
-                        ax.plot([k[index - 1], k[index - 1]], [mesh[1, 0, 1], mesh[1, -1, 1]], color="black", lw=0.5)
+                        ax.plot([k[index - 1], k[index - 1]], [y[0], y[-1]], color="black", lw=0.5)
 
             kw.update(kwargs)
-            colormesh(*mesh, data, callback=callback, **kw)
+            colormesh(k, y, data, callback=callback, **kw)
 
         return plot
 
     reorder = (1, 0, 2)
 
-    @lru_cache(maxsize=2)
-    def k_points(start, end, num):
-        return np.linspace(start, end, num)
-
-    @lru_cache(maxsize=2)
-    def energy_points(start, end, fermi, num):
-        return np.linspace(start - fermi, end - fermi, num) * Rydberg
+    def axes(c):
+        return (c.K1(), c.K2()) if c.MODE() == "CONST-E" else (c.K(), c.E())
 
     def i(type):
         def index(data: np.ndarray, section: object) -> np.ndarray:
@@ -267,13 +261,11 @@ def create_definition():
                         V("NK_a", int, written_name="NK", info="Number of K points (the last axis)", is_hidden=True),
                         V("K", NumpyArray(written_shape=(-1, 1), shape=(-1,), lines="NK"), name_in_grammar=False),
                         Separator(),
-                        V(
+                        GV(
                             "E",
-                            Array(float),
-                            default_value_from_container=lambda o: energy_points(
-                                o.EMIN(), o.EMAX(), o.EFERMI(), o.NE()
-                            ),
-                            is_stored=False,
+                            lambda c, key=slice(None): (
+                                np.linspace(c.EMIN() - c.EFERMI(), c.EMAX() - c.EFERMI(), c.NE()) * Rydberg
+                            )[key],
                             info="Energy (relative to Fermi energy)",
                         ),
                     ],
@@ -288,34 +280,20 @@ def create_definition():
                         V("VECK2", Array(float, length=3)),
                         V("VECKA", Array(float, length=3), is_optional=True),
                         Separator(),
-                        V(
+                        GV(
                             "K1",
-                            Array(float),
-                            init_by_default=True,
-                            default_value_from_container=lambda o: k_points(0.0, 1.0, o.NK1()),
-                            is_stored=False,
+                            lambda c, key=slice(None): np.linspace(0.0, 1.0, c.NK1())[key],
                             info="First axis for the data",
                         ),
-                        V(
+                        GV(
                             "K2",
-                            Array(float),
-                            init_by_default=True,
-                            default_value_from_container=lambda o: k_points(0.0, 1.0, o.NK2()),
-                            is_stored=False,
+                            lambda c, key=slice(None): np.linspace(0.0, 1.0, c.NK2())[key],
                             info="Second axis for the data",
                         ),
                     ],
                 },
             ),
-            V(
-                "MESH",
-                NumpyArray(float),
-                is_stored=False,
-                init_by_default=True,
-                default_value_from_container=lambda c: (
-                    np.meshgrid(c.K1(), c.K2()) if c.MODE() == "CONST-E" else np.meshgrid(c.K(), c.E())
-                ),
-            ),
+            GV("MESH", lambda c, key=slice(None): np.array(np.meshgrid(*axes(c)))[key]),
             V(
                 "RAW_DATA",
                 NumpyArray(

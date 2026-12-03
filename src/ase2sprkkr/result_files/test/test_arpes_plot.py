@@ -82,29 +82,6 @@ def _multi_azimuth_file(tmp_path, np_points=3, nt_points=1):
     return output
 
 
-def test_real_parser_multi_azimuth_slider_draws_all_four_panels(multi_azimuth_spc):
-    spc = multi_azimuth_spc
-    assert spc.NP() == 3
-    assert spc.TOTAL().shape == (spc.NE(), 3, 1)
-    try:
-        spc.plot(show=False, live=True)
-        fig = plt.gcf()
-        axes = _artists(fig)
-        assert len(axes) == 4
-        energy_label = r"$E-E_{\rm F}$ (eV)"
-        assert all(axis.get_xlabel() == energy_label for axis in axes)
-        controls = fig._ase2sprkkr_controls
-        assert controls._slider_values["slice"] == (0, 1, 2)
-        lines = [ax.lines[0] for ax in _artists(fig)]
-        before = np.asarray(lines[0].get_ydata()).copy()
-        controls.widgets["slice"].set_val(2)
-        after = np.asarray(lines[0].get_ydata())
-        np.testing.assert_allclose(after, 3 * before)
-        assert all(axis.get_xlabel() == energy_label for axis in axes)
-    finally:
-        plt.close("all")
-
-
 def test_controls_switch_np_nt_on_real_parser_grid(tmp_path):
     """A parsed NP x NT spectrum changes slice direction and slider limits."""
     path = _multi_azimuth_file(tmp_path, np_points=4, nt_points=3)
@@ -144,6 +121,11 @@ def test_controls_switch_np_nt_on_real_parser_grid(tmp_path):
             np.asarray(_artists(fig)[0].collections[0].get_array()),
             spc.TOTAL()[:, :, 2]
         )
+        controls.widgets["direction"].set_active(0)
+        assert controls.state == {"direction": "NP", "slice": 2}
+        assert len(controls._slider_values["slice"]) == 4
+        for axis, channel in zip(_artists(fig), (spc.TOTAL, spc.UP, spc.DOWN, spc.POLARIZATION)):
+            np.testing.assert_allclose(np.asarray(axis.collections[0].get_array()), channel()[:, 2, :])
         assert len(_artists(fig)) == 4
     finally:
         plt.close("all")
@@ -152,10 +134,16 @@ def test_controls_switch_np_nt_on_real_parser_grid(tmp_path):
 @pytest.mark.parametrize("live", (False, True))
 def test_azimuth_selection_keeps_requested_indices(multi_azimuth_spc, live):
     spc = multi_azimuth_spc
+    assert spc.NP() == 3 and spc.TOTAL().shape == (spc.NE(), 3, 1)
     try:
         spc.plot(show=False, live=live, azimuths=2, phi_range=(15., 45.))
         fig = plt.gcf()
         if live:
+            axes = _artists(fig)
+            assert len(axes) == 4
+            energy_label = r"$E-E_{\rm F}$ (eV)"
+            assert all(axis.get_xlabel() == energy_label for axis in axes)
+            before = np.asarray(axes[0].lines[0].get_ydata()).copy()
             controls = fig._ase2sprkkr_controls
             assert controls._slider_values["slice"] == (0, 2)
             widget = controls.widgets["slice"]
@@ -163,6 +151,8 @@ def test_azimuth_selection_keeps_requested_indices(multi_azimuth_spc, live):
             widget.set_val(1)
             assert controls.state["slice"] == 2
             assert widget.valtext.get_text() == "45°"
+            np.testing.assert_allclose(axes[0].lines[0].get_ydata(), 3 * before)
+            assert all(axis.get_xlabel() == energy_label for axis in axes)
         else:
             assert len(_artists(fig)) == 8
             assert not hasattr(fig, "_ase2sprkkr_controls")

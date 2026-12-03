@@ -66,13 +66,45 @@ def test_dataset_plot_types(kind, values):
         plt.close(fig)
 
 
-def test_plot_dataset_filter_and_errors(tmp_path):
-    document = GraceFile.from_string(
+def test_plot_dataset_filter_and_errors(tmp_path, monkeypatch, capsys):
+    import argparse
+    from ase2sprkkr_cli.commands import plot
+    from ase2sprkkr import result_files
+
+    source = tmp_path / "spectrum.agr"
+    source.write_text(
         '@target G0.S0\n@type xy\n0 1\n&\n'
         '@target G0.S1\n@type xy\n0 2\n&\n'
         '@target G1.S0\n@type xy\n0 3\n&\n'
     )
-    fig = document.plot(datasets=["G0.S1"], filename=tmp_path / "one.png")
+    from ase2sprkkr.outputs.task_result import TaskResult
+    result = TaskResult(None, None, tmp_path)
+    option = result.files.add_file("spectrum", source.name, "jxc")
+    assert option.file_type == "agr" and option.display_name == "Grace plot (AGR)"
+    assert "plot" in option.actions()
+    document = option.parsed_file()
+    assert isinstance(document, GraceFile)
+    assert set(document.datasets) == {"G0.S0", "G0.S1", "G1.S0"}
+    monkeypatch.setattr(result_files, "read_plottable_file", lambda *a, **kw: document)
+    parser = argparse.ArgumentParser()
+    plot.parser(parser)
+    def run(*args):
+        return plot.run(parser.parse_args([str(source), *args]), {"debug": False})
+
+    assert run("-V") is None
+    assert "G0.S0" in capsys.readouterr().out
+    figures = []
+    original = GraceFile.plot
+
+    def capture(self, *args, **kwargs):
+        fig = original(self, *args, **kwargs)
+        figures.append(fig)
+        return fig
+
+    monkeypatch.setattr(GraceFile, "plot", capture)
+    assert run("--value", "g0.s1", "-o", str(tmp_path / "one.png")) is None
+    assert len(figures) == 1
+    fig = figures[0]
     try:
         assert len(fig.axes) == 1
         assert len(fig.axes[0].lines) == 1
@@ -81,10 +113,10 @@ def test_plot_dataset_filter_and_errors(tmp_path):
     finally:
         plt.close(fig)
     with pytest.raises(ValueError, match="Unknown Grace dataset"):
-        document.plot(datasets=["G6.S9"])
+        run("-v", "G6.S9", "-o", str(tmp_path / "bad.png"))
     fig, ax = plt.subplots()
     try:
         with pytest.raises(ValueError, match="one selected Grace graph"):
-            document.plot(axis=ax)
+            option.plot(axis=ax)
     finally:
         plt.close(fig)

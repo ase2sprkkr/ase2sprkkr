@@ -28,6 +28,7 @@ def test_sprkkr_multiple_graphs_and_style():
 @  view ymax 0.85
 @  title "L\s2,3\N-XAS spectra of Cu"
 @  s0 legend "XAS spin up"
+@s0 line color 4
 @target G1.S0
 @type xy
  -0.439040E+01  0.714835E-01
@@ -37,6 +38,7 @@ def test_sprkkr_multiple_graphs_and_style():
 @type xy
  1.0D+00 2.0D+00
 &
+@G1.S0 line linewidth 3
 '''
     obj = GraceFile.from_string(source)
     assert set(obj.datasets) == {"G0.S0", "G1.S0"}
@@ -48,6 +50,9 @@ def test_sprkkr_multiple_graphs_and_style():
     assert obj.graphs[1].view == (0.15, 0.85, 0.5, 0.85)
     assert obj.graphs[1].title == r"L\s2,3\N-XAS spectra of Cu"
     assert obj.graphs[1].datasets[0].legend == "XAS spin up"
+    assert obj.datasets["G1.S0"].settings["line color"] == "4"
+    assert obj.datasets["G1.S0"].settings["line linewidth"] == "3"
+    assert obj.graphs[1].settings["enabled"] == "on"
     np.testing.assert_allclose(obj.data["G1.S0"], [[-4.3904, 0.0714835], [-4.3904, 0.0771264]])
     np.testing.assert_allclose(obj.data["G0.S0"], [[1., 2.]])
     assert obj.datasets["G1.S0"].columns == ("x", "y")
@@ -71,23 +76,6 @@ def test_vmd_style_without_target_and_open_stream(tmp_path):
     filename = tmp_path / "example.agr"
     filename.write_text(source, encoding="utf-8")
     assert read_agr(filename).data["G0.S1"].shape == (2, 2)
-
-
-def test_interleaved_graph_and_dataset_settings():
-    obj = GraceFile.from_string('''@g2 on
-@with g2
-@s3 legend "spin down"
-@s3 line color 4
-@target G2.S3
-@type xy
-0 0
-&
-@G2.S3 line linewidth 3
-''')
-    assert obj.datasets["G2.S3"].legend == "spin down"
-    assert obj.datasets["G2.S3"].settings["line color"] == "4"
-    assert obj.datasets["G2.S3"].settings["line linewidth"] == "3"
-    assert obj.graphs[2].settings["enabled"] == "on"
 
 
 def test_empty_block_and_missing_terminal_ampersand():
