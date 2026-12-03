@@ -56,7 +56,7 @@ def main():
     arpes_result = calculator.calculate(
         input_parameters="arpes", options=arpes_options
     )
-    arpes_result.spc.plot()
+    arpes_result.spectra[0].plot()
 
     # Reuse the same experimental geometry on a two-dimensional k grid at EF.
     fermi_options = {
@@ -74,7 +74,7 @@ def main():
     fermi_result = calculator.calculate(
         input_parameters="arpes", options=fermi_options
     )
-    fermi_result.spc.plot()
+    fermi_result.spectra[0].plot()
 
 
 if __name__ == "__main__":

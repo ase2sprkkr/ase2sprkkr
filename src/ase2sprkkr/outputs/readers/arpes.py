@@ -4,15 +4,12 @@ from ..task_result import TaskResult, KkrOutputReader
 from .default import DefaultOutputParser
 from ...common.process_output_reader import LineProgressParser, ObservedLineStream
 from ...common.decorators import cached_property
-import warnings
 import re
 from dataclasses import dataclass
 
 
 class ArpesResult(TaskResult):
-    """ARPES result provides acces to the generated SPC output file
-    containing the results of Angle resolved photoelectron electroscopy,
-    using the :py:attr:`~spc` property."""
+    """Angle-resolved photoemission results, accessed through :attr:`spectra`."""
 
     def _spectral_files(self):
         return sorted((file for file in self.result_values.values()
@@ -36,33 +33,6 @@ class ArpesResult(TaskResult):
         A single-polarization calculation still returns a one-element tuple.
         """
         return tuple(file.parsed_file() for file in self._spectral_files())
-
-    @property
-    def spc(self):
-        """Deprecated single-spectrum accessor; prefer :attr:`spectra`."""
-        warnings.warn(
-            "ArpesResult.spc is deprecated because a calculation can produce "
-            "multiple polarization spectra. Use result.spectra (always a tuple) "
-            "and select a spectrum explicitly, e.g. result.spectra[0].",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        if not self.spc_filenames:
-            raise FileNotFoundError("No SPC output file could be identified")
-        return self.spectra[0]
-
-    @property
-    def arpes(self):
-        """Legacy alias for the first spectral file."""
-        return self.spc
-
-    @property
-    def _spc_file(self):
-        files = self._spectral_files()
-        if not files:
-            raise FileNotFoundError("No SPC output file could be identified")
-        return files[0]
-
 
 
 @dataclass(frozen=True)

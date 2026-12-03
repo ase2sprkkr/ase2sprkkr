@@ -21,7 +21,7 @@ NATIVE = (
 )
 
 
-def test_arpes_live_info_reports_native_milestones():
+def test_arpes_live_and_saved_info_reports_native_milestones(tmp_path):
     events = []
     parser = ArpesProgressParser(on_info=lambda **event: events.append(event))
     parser.feed(NATIVE)
@@ -37,6 +37,18 @@ def test_arpes_live_info_reports_native_milestones():
     assert parser.format_info(**events[4]).startswith("Photon wavevector:")
     assert not any(event["kind"] == "arpes_progress" for event in events)
 
+    # Reuse the already checked live event prefix for the saved reader.
+    saved = tmp_path / "Fe_SPEC.out"
+    finished = "program stopped regularly via STOP_REGULAR\n"
+    saved.write_text("SPRKKR VERSION 9.7 build\nFILES:\n\n\n" + NATIVE + finished)
+    file_events = []
+    reader = ArpesOutputReader(None, None, str(tmp_path), task_name="ARPES",
+                               on_info=lambda **event: file_events.append(event))
+    result = reader.read_from_file(saved)
+    assert result.output_lines[0] == "parameter for potential barrier:"
+    assert result.output_lines[-1] == finished.strip()
+    assert file_events == events + [{"kind": "arpes_finished", "data": None}]
+
     parser.feed("100 of 300 energy points\n")
     parser.feed("lattice constant: 4.5")
     assert events[-1]["kind"] == "arpes_stokes"
@@ -46,27 +58,3 @@ def test_arpes_live_info_reports_native_milestones():
     parser.feed("program stopped regularly via STOP_REGULAR\n" * 2)
     assert events[-1] == {"kind": "arpes_finished", "data": None}
     assert [event["kind"] for event in events].count("arpes_finished") == 1
-
-
-def test_arpes_saved_output_reader_uses_same_info_and_keeps_output(tmp_path):
-    output = tmp_path / "Fe_SPEC.out"
-    output.write_bytes(
-        b"SPRKKR VERSION 9.7 build\nFILES:\n\n\n"
-        + NATIVE.encode()
-        + b"program stopped regularly via STOP_REGULAR\n"
-    )
-    events = []
-    reader = ArpesOutputReader(
-        None, None, str(tmp_path), task_name="ARPES",
-        on_info=lambda **event: events.append(event),
-    )
-    result = reader.read_from_file(output)
-    assert result.output_lines[0] == "parameter for potential barrier:"
-    assert result.output_lines[-1] == "program stopped regularly via STOP_REGULAR"
-    live_events = []
-    ArpesProgressParser(on_info=lambda **event: live_events.append(event)).feed(
-        NATIVE + "program stopped regularly via STOP_REGULAR\n"
-    )
-    assert events == live_events
-
-

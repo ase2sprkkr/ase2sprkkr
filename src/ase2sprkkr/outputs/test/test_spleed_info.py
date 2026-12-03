@@ -52,7 +52,6 @@ def test_spleed_full_parser_preserves_spectrum_and_emits_same_events(monkeypatch
         monkeypatch.setattr(SpecOutputParser, "parse_spleed_intensity",
                             lambda *a, **k: pytest.fail("Captured diagram reparsed"))
     np.testing.assert_allclose(result.spleed_intensity.RAW_DATA(), [[11., 2.], [12., 3.]])
-    np.testing.assert_allclose(result.spectral_data, [[11., 2.], [12., 3.]])
     if not specialized:
         return
     assert result.spleed_info_points == 2
@@ -104,9 +103,6 @@ def test_native_splout_branches_2_6_7_columns():
     row7 = native_record([13., 45., 0.9, 0.2, 0.3, 0.4, 0.5])
 
     assert [len(row) for row in (row2, row6, row7)] == [26, 82, 96]
-    assert SpecOutputParser.parse_spleed_diagram_row(row2) == (11., 0.25)
-    assert SpecOutputParser.parse_spleed_diagram_row(row6) == (12., 0.8)
-    assert SpecOutputParser.parse_spleed_diagram_row(row7) == (13., 0.9)
 
     for row, expected in ((row2, [11., 0.25]),
                           (row6, [12., 0.8]),

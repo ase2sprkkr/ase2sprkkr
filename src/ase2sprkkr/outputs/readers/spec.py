@@ -67,52 +67,18 @@ class SpecResult(ArpesResult):
     def spleed_intensity(self):
         """Current two-column SPLEED diagram from the main text output, if any.
 
-        Parsed streams are immutable; direct disk reads may still be growing.
+        Parsed streams are immutable; direct reads observe the current file anew.
         """
         if self.task_name != "spleed":
             return None
-        # A parsed SPEC stream is authoritative even when its output file is
-        # unavailable or has different contents.
         if self._file_content is not None:
             return self._captured_spleed_intensity
-        if self.output_file is None:
-            return None
-        filename = self.path_to("output")
-        if not os.path.isfile(filename):
-            return None
-        self.require_current_file(filename)
-        with open(filename, encoding="utf-8", errors="replace") as stream:
-            return SpecOutputParser.parse_spleed_intensity(stream)
+        if (output := self.files.items().get("output")) is not None and os.path.isfile(output.path()):
+            return output.read_text(SpecOutputParser.parse_spleed_intensity)
 
     @cached_property
     def _captured_spleed_intensity(self):
         return SpecOutputParser.parse_spleed_intensity(io.StringIO(self._file_content))
-
-    @property
-    def spectral_data(self) -> np.ndarray:
-        """Convenience array from the unique spectrum or legacy text log."""
-        if self.output_file is None:
-            if self.task_name == "spleed":
-                spectrum = self.spleed_intensity
-                if spectrum is not None:
-                    return spectrum.RAW_DATA()
-            return SpecOutputParser.parse_inline_spectral_data(
-                self._get_file_content()
-            )
-        if self.task_name == "spleed":
-            spectrum = self.spleed_intensity
-            if spectrum is not None:
-                return spectrum.RAW_DATA()
-        spectra = self.spectra
-        if len(spectra) > 1:
-            raise ValueError("Multiple spectral files; select one from result.spectra")
-        if spectra:
-            return spectra[0].RAW_DATA()
-        if os.path.isfile(self.path_to("output")):
-            return SpecOutputParser.parse_inline_spectral_data(
-                self._get_file_content()
-            )
-        return np.array([])
 
     @cached_property
     def potential_barrier(self) -> Dict[str, float]:
@@ -120,28 +86,12 @@ class SpecResult(ArpesResult):
         values = {}
         content = self._get_file_content()
 
-        # Parse potential barrier parameters
-        ibar_match = re.search(r"#\s*ibar:\s*(\d+)", content)
-        if ibar_match:
-            values["ibar"] = int(ibar_match.group(1))
-
-        epsx_match = re.search(r"#\s*epsx:\s*([\d.E+-]+)", content)
-        if epsx_match:
-            values["epsx"] = float(epsx_match.group(1))
-
-        # Parse zparup and zpardn (these appear to be arrays)
-        zpar_match = re.search(r"#\s*zparup:\s*([\d.E+-]+)\s+([\d.E+-]+)\s+([\d.E+-]+)", content)
-        if zpar_match:
-            values["zparup"] = [float(x) for x in zpar_match.groups()]
-
-        zpardn_match = re.search(r"#\s*zpardn:\s*([\d.E+-]+)\s+([\d.E+-]+)\s+([\d.E+-]+)", content)
-        if zpardn_match:
-            values["zpardn"] = [float(x) for x in zpardn_match.groups()]
-
-        # Parse bparp
-        bparp_match = re.search(r"#\s*bparp:\s*([\d.E+-]+)\s+([\d.E+-]+)\s+([\d.E+-]+)", content)
-        if bparp_match:
-            values["bparp"] = [float(x) for x in bparp_match.groups()]
+        for name, pattern, convert in (("ibar", r"\d+", int), ("epsx", r"[\d.E+-]+", float)):
+            if match := re.search(rf"#\s*{name}:\s*({pattern})", content):
+                values[name] = convert(match.group(1))
+        for name in ("zparup", "zpardn", "bparp"):
+            if match := re.search(rf"#\s*{name}:\s*([\d.E+-]+)\s+([\d.E+-]+)\s+([\d.E+-]+)", content):
+                values[name] = [float(x) for x in match.groups()]
 
         return values
 
@@ -168,12 +118,7 @@ class SpecResult(ArpesResult):
         """Reuse captured SPEC text; fall back to disk for unparsed results."""
         if self._file_content is not None:
             return self._file_content
-        if self.output_file is None:
-            return ""
-        filename = self.path_to("output")
-        self.require_current_file(filename)
-        with open(filename, encoding="utf-8", errors="replace") as stream:
-            return stream.read()
+        return self.files["output"].read_text() if "output" in self.files else ""
 
 
 class SpecOutputParser(DefaultOutputParser):
@@ -249,28 +194,6 @@ class SpecOutputParser(DefaultOutputParser):
                 break
         return SpleedIntensity(rows) if rows else None
 
-    @staticmethod
-    def parse_inline_spectral_data(content):
-        """Read legacy photoemission diagnostic rows from a text-only log."""
-        marker = re.search(r"stookes-vector\s+of the photonfield", content)
-        if marker is None:
-            return np.array([])
-        rows = []
-        for line in content[marker.end():].splitlines():
-            try:
-                values = [
-                    float(item.replace("D", "E").replace("d", "e"))
-                    for item in line.split()
-                ]
-            except ValueError:
-                if rows and line.strip():
-                    break
-                continue
-            if values:
-                if rows and len(values) != len(rows[0]):
-                    break
-                rows.append(values)
-        return np.asarray(rows) if rows else np.array([])
 
 class SpleedDiagram:
     """Select the first native diagram, independently of storage and INFO events."""

@@ -37,7 +37,7 @@ def main():
     calculator.calculate()
     calculator.change_task("arpes")
     result = calculator.calculate()
-    result.spc.plot()
+    result.spectra[0].plot()
 
 
 if __name__ == "__main__":

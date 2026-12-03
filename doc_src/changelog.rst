@@ -4,6 +4,12 @@ Changelog
 Unreleased (develop)
 --------------------
 
+* Removed ``SpecResult.spectral_data``. Use ``spectra`` for registered
+  SPC files and ``spleed_intensity`` for the native inline I(E) diagram.
+
+* Removed deprecated single-spectrum accessors ``ArpesResult.spc`` and
+  ``arpes``. Select a spectrum explicitly using ``result.spectra``.
+
 * Requires KKRunner 0.2.0 beta5 for staged input-version identities and
   pre-submission validation. Embedded calculations now stage both host and
   cluster potentials, and file-backed inputs are parsed only once.

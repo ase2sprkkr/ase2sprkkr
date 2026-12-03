@@ -20,10 +20,10 @@ def main():
     calc.set("NKTAB2D", 30)
     calc.set("NKTAB3D", 30)
     out = out.calculator.calculate()
-    print(out.spc.ENERGY())
+    print(out.spectra[0].ENERGY())
     # plotting
-    out.spc.plot()
-    out.spc.TOTAL.plot(filename="out.png")
+    out.spectra[0].plot()
+    out.spectra[0].TOTAL.plot(filename="out.png")
 
     # Direct reading of earlier calculated result files
     from ase2sprkkr import ResultFile
@@ -32,10 +32,10 @@ def main():
     of2.ENERGY()
 
     # One can do calculations with SPC files
-    print((out.spc).ENERGY())
-    print((of2 + out.spc).ENERGY())
-    print((of2 - out.spc).TOTAL())
-    (of2 - out.spc).plot()
+    print((out.spectra[0]).ENERGY())
+    print((of2 + out.spectra[0]).ENERGY())
+    print((of2 - out.spectra[0]).TOTAL())
+    (of2 - out.spectra[0]).plot()
 
 
 if __name__ == "__main__":
