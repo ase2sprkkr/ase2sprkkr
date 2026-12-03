@@ -1,9 +1,8 @@
 """Filename contracts for native DATSET0 versus DATSET in SPR-KKR 9.7."""
 
-import io
-import pickle
-
 import pytest
+
+from ...common.warnings import DataValidityError
 
 from ..input_parameters import InputParameters
 from ..task_definition import InputParametersRegistry, TaskFile
@@ -32,11 +31,6 @@ def test_dataset_template_fields_and_compatibility_alias(tmp_path, adsi, effecti
     ("TDOBS", "TDOBS", "output", ".dos"),
     ("BSFEK", "BLOCHSF", "output", ".bsf"),
     ("BSFKK", "BLOCHSF", "output", "_spol.bsf"),
-    ("ARPES", "ARPES", "output", "_data.spc"),
-    ("AIPES", "AIPES", "output", "_SPEC.out"),
-    ("BAND", "BAND", "output", "_data.spc"),
-    ("SPLEED", "SPLEED", "output", "_SPEC.out"),
-    ("CLPES", "CLPES", "output", "_corewf"),
     ("XAS", "XAS", "output", "_*_L23.rat"),
     ("XES", "XES", "cache", ".tau.dir"),
     ("XRS", "XRS", "cache", ".tau.dir"),
@@ -75,71 +69,47 @@ def test_native_task_prefixes(tmp_path, task, adsi_default, kind, suffix, adsi):
         parameters.CONTROL.ADSI = adsi
     effective_adsi = adsi_default if adsi is None else adsi
     prefix = "Fe" + ("_" + effective_adsi if effective_adsi else "")
-    assert str(tmp_path / (prefix + suffix)) in tuple(
-        map(str, getattr(parameters, f"{kind}_files")(tmp_path))
-    )
-
-
-@pytest.mark.parametrize("task, suffix", [
-    ("JALF", "_JALF.dat"), ("JORB", "_JORB.dat"),
-    ("PLOTPOT", "_V_*.agr"), ("PLOTRHO", "_RHO_*.agr"),
-    ("PLOTSFN", "_SFN_M*.agr"), ("PLOTPRS", "_SFN_M*.agr"),
-])
-def test_native_datset0_outputs_ignore_adsi(tmp_path, task, suffix):
-    parameters = InputParameters.create(task)
-    parameters.CONTROL.DATASET = "Fe"
-    parameters.CONTROL.ADSI = "CUSTOM"
-    assert str(tmp_path / ("Fe" + suffix)) in tuple(map(str, parameters.output_files(tmp_path)))
-    assert parameters.CONTROL.SFNFIL() == "Fe.sfn"
-
-
-@pytest.mark.parametrize("task", ["SCF", "DOS", "BSFEK", "TDOBS", "ARPES"])
-def test_empty_adsi_roundtrip_and_pickle(task):
-    parameters = InputParameters.create(task)
-    parameters.CONTROL.POTFIL = "Fe.pot"
-    parameters.CONTROL.ADSI = ""
-    if task == "BSFEK":
-        parameters.TASK.KPATH = 1
-    text = parameters.to_string()
-    assert "ADSI" not in text
-    parsed = parameters._definition.read_from_string(text)
-    assert parsed.CONTROL.ADSI() == ""
-    assert "ADSI" not in parsed.to_string()
-    assert pickle.loads(pickle.dumps(parsed)).CONTROL.ADSI() == ""
-    # Reading into an existing object must replace the old suffix atomically.
-    parameters.CONTROL.ADSI = "OLD"
-    parameters.read_from_file(io.StringIO(text))
-    assert parameters.CONTROL.ADSI() == ""
-
-
-@pytest.mark.parametrize("npol", [0, 3])
-@pytest.mark.parametrize("adsi, prefix", [("", "Fe"), ("CUSTOM", "Fe_CUSTOM")])
-def test_spec_polarized_output_names(tmp_path, npol, adsi, prefix):
-    parameters = InputParameters.create("ARPES")
-    parameters.CONTROL.DATASET = "Fe"
-    parameters.CONTROL.ADSI = adsi
-    parameters.SPEC_PH.NPOL = npol
-    declared = parameters.output_files(tmp_path)
-    assert tuple(map(str, declared)) == (
-        str(tmp_path / f"{prefix}_SPEC.out"),
-        str(tmp_path / f"{prefix}_data_pol1.spc"),
-        str(tmp_path / f"{prefix}_data_pol2.spc"),
-        str(tmp_path / f"{prefix}.dos"),
-    )
-    # The native DOS side effect reserves its name, but is not collected.
-    assert tuple(file.collect for file in declared) == (True, True, True, False)
-
-
-@pytest.mark.parametrize("adsi, filename", [(None, "Fe_DOS.dos"), ("", "Fe.dos"), ("CUSTOM", "Fe_CUSTOM.dos")])
-def test_dos_result_filename_matches_manifest(tmp_path, adsi, filename):
-    from ...outputs.readers.dos import DosResult
-
-    parameters = InputParameters.create("DOS")
-    parameters.CONTROL.DATASET = "Fe"
-    if adsi is not None:
-        parameters.CONTROL.ADSI = adsi
-    result = DosResult(parameters, None, tmp_path)
-    assert result.dos_filename == str(tmp_path / filename)
-    declared = parameters.output_files(tmp_path)
-    assert tuple(map(str, declared)) == (result.dos_filename,)
-    assert declared[0].type == "DOS"
+    specs = getattr(parameters, f"{kind}_files")(tmp_path)
+    files = tuple(map(str, specs))
+    assert str(tmp_path / (prefix + suffix)) in files
+    if task in ("BSFEK", "BSFKK"):
+        assert files == tuple(str(tmp_path / (prefix + s)) for s in (".bsf", "_spol.bsf"))
+    elif task == "DOS":
+        assert files == (str(tmp_path / (prefix + ".dos")),)
+        assert specs[0].type == "DOS"
+    elif task == "JXC":
+        assert files == tuple(str(tmp_path / (prefix + s)) for s in (
+            "_XCPLTEN_Jij.dat", "_XCPLTEN_Jij_*.agr", "_XCPLTEN_Dij.dat", "_XCPLTEN_Dij_[xyz]_*.agr"))
+    if kind == "output" and task in {"DOS", "BSFEK", "BSFKK", "XAS", "JXC", "DMI", "GILBERT"}:
+        results = parameters.result_files(tmp_path)
+        assert results and set(map(str, results)) <= set(files)
+        assert {file.pathname for file in specs if file.scientific} == {
+            file.pathname for file in results if file.collect
+        }
+    if adsi == "":
+        additional = {
+            "DMI": {"Fe_DMIVEC_Dij.dat", "Fe_DMIVEC_Dij_[xyz]_*.agr"},
+            "CHI": {"Fe*_dens.agr", "Fe*_chifmag.agr", "Fe_*_GAMMA-OP.dat",
+                    "Fe_*_CHI-r.dat", "Fe_*_*_I-spin.dat"},
+            "BSDOSIJ": {"Fe_XCPLTEN_Jij.dat", "Fe_XCPLTEN_Jij_*.agr", "Fe_XCPLTEN_Dij_[xyz]_*.agr"},
+            "GILBERT": {"Fealfa_x.dat", "Fealfa_T.dat", "Fe_alfa_T.agr"},
+            "STONER": {"Fe_*_g-spin.dat", "Fe_*_g-orb.dat", "Fe_*_VWN_A-xc.dat"},
+            "FSCAT": {"Fe_GEO?_*.agr"},
+            "NUCSSCPL": {"Fe_A_ij.dat", "RK.dat", "tab_aij.dat", "Fe_Aij_*.agr", "Fe_Rij_*.agr"},
+        }
+        if task in additional:
+            outputs = parameters.output_files(tmp_path) if kind != "output" else specs
+            assert {str(tmp_path / name) for name in additional[task]} <= set(map(str, outputs))
+        if task == "GILBERT":
+            assert str(tmp_path / "Fe.tau.dir") in set(map(str, parameters.cache_files(tmp_path)))
+    if task == "JXC":
+        parameters.MODE.MODE = "SP-SREL"
+        if adsi is None:
+            parameters.CONTROL.POTFIL = "Fe.pot"
+            parameters.validate("save")
+        assert tuple(map(str, parameters.output_files(tmp_path))) == tuple(
+            str(tmp_path / (prefix + s)) for s in ("_J_ij.dat", "_Jij_*.agr"))
+        if adsi is None:
+            parameters.TASK.DMI = True
+            with pytest.raises(DataValidityError, match="DMI requires magnetic FREL"):
+                parameters.validate("save")

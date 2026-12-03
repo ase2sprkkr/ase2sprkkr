@@ -1,4 +1,5 @@
 import io
+import pickle
 import pytest
 from ..input_parameters import InputParameters
 from ..definitions.tutorial import TUTORIAL_TASKS
@@ -18,48 +19,33 @@ def parameters(task="YLM"):
 @pytest.mark.parametrize("task", list(TUTORIAL_TASKS))
 def test_roundtrip(task):
     p = parameters(task)
-    q = p._definition.read_from_file(io.StringIO(p.to_string(validate=True)))
+    text = p.to_string(validate=True)
+    q = p._definition.read_from_file(io.StringIO(text))
     assert q.TASK["TUT-TASK"]() == task
     assert q.task_definition.executable == "kkrgen"
     assert not q.task_definition.mpi
-
-
-@pytest.mark.parametrize("task,option,value", [("YLM", "M", 3), ("YLM", "L", -1), ("JLX", "NX", 1), ("JLX", "LMAX", 5), ("JLX", "XMAX", .001), ("JLX", "XMIN", float("nan")), ("JLX-ASYMPT", "XMIN", .1)])
-def test_invalid(task, option, value):
-    p = parameters(task)
-    with pytest.raises((DataValidityError, DataValidityErrors, ValueError)):
-        p.TASK[option].set(value)
+    if task in ("POT-DECOMP", "POT-XC", "CORE-ALL"):
+        p.TASK.M.set(3)
+        p.TASK.XMAX.set(.001)
         p.validate("save")
-
-
-@pytest.mark.parametrize("task", ["POT-DECOMP", "POT-XC", "CORE-ALL"])
-def test_potential_decomposition_rejects_fullpot(task):
-    p = parameters(task)
-    p.SCF.FULLPOT.set(True)
-    with pytest.raises((DataValidityError, DataValidityErrors), match="ASA"):
-        p.validate("save")
-
-
-@pytest.mark.parametrize("task", ["POT-DECOMP", "POT-XC", "CORE-ALL"])
-def test_potential_decomposition_ignores_mathematical_range(task):
-    p = parameters(task)
-    p.TASK.M.set(3)
-    p.TASK.XMAX.set(.001)
-    p.validate("save")
-
-
-@pytest.mark.parametrize("task", ["RWF-L", "RWF-E"])
-def test_rwf_defaults_and_pickle(task):
-    import pickle
-    p = parameters(task)
-    assert p.MODE.MODE() == "SREL"
-    assert p.ENERGY.NE().tolist() == [10]
-    assert p.ENERGY.EMIN() == 1e-7
-    q = pickle.loads(pickle.dumps(p))
-    assert q.to_string(validate=True) == p.to_string(validate=True)
+        p.TASK.M.clear()
+        p.TASK.XMAX.clear()
+        p.SCF.FULLPOT.set(True)
+        with pytest.raises((DataValidityError, DataValidityErrors), match="ASA"):
+            p.validate("save")
+    elif task in ("RWF-L", "RWF-E"):
+        assert p.MODE.MODE() == "SREL"
+        assert p.ENERGY.NE().tolist() == [10]
+        assert p.ENERGY.EMIN() == 1e-7
+        assert pickle.loads(pickle.dumps(p)).to_string(validate=True) == text
 
 
 @pytest.mark.parametrize("task,option,value", [
+    *((task, "TASK." + option, value) for task, option, value in [
+        ("YLM", "M", 3), ("YLM", "L", -1), ("JLX", "NX", 1),
+        ("JLX", "LMAX", 5), ("JLX", "XMAX", .001), ("JLX", "XMIN", float("nan")),
+        ("JLX-ASYMPT", "XMIN", .1),
+    ]),
     ("RWF-E", "ENERGY.NE", [1]), ("RWF-L", "ENERGY.EMINEV", 1.),
     ("RWF-E", "MODE.MODE", "FREL"), ("RWF-L", "SCF.FULLPOT", True),
     ("RWF-E", "TASK.ITSEL", 0), ("DOS-BULK", "TAU.CLUSTER", True),

@@ -5,11 +5,6 @@ import pytest
 from ..input_parameters import InputParameters
 
 
-def _roundtrip(parameters):
-    stream = io.StringIO(parameters.to_string(validate=True))
-    return InputParameters.from_file(stream)
-
-
 def test_from_file_without_task_section_uses_scf_schema():
     text = """CONTROL DATASET=Fe
         ADSI=CUSTOM
@@ -29,47 +24,41 @@ SITES NL={3}
     assert parsed.SCF.NITER() == 80
 
 
-@pytest.mark.parametrize(
-    ("requested", "include_secondary_jxc", "expected_task"),
-    (
-        pytest.param("DMI", False, "DMI", id="dmi-only"),
-        pytest.param("DMI", True, "JXC", id="dmi-with-jxc"),
-        pytest.param("JXC", False, "JXC", id="jxc-with-dmi"),
-    ),
-)
-def test_native_jxc_dmi_flags_roundtrip(
-    requested, include_secondary_jxc, expected_task,
-):
-    params = InputParameters.create(requested)
+def test_native_jxc_dmi_flags_roundtrip():
+    from ..task_definition import TaskMismatchError
+
+    params = InputParameters.create("DMI")
     params.CONTROL.POTFIL = "Fe.pot"
-    assert params.requested_task_name == params.task_name == requested
-    assert params.TASK.JXC() == (requested == "JXC")
-    assert params.TASK.DMI() == (requested == "DMI")
-    if requested == "JXC":
-        params.TASK.DMI = True
-    elif include_secondary_jxc:
-        params.TASK.JXC = True
-
-    assert params.requested_task_name == requested
-    assert params.task_name == expected_task
-    assert params.TASK.DMI() and params.TASK.JXC() == (expected_task == "JXC")
-    restored = _roundtrip(params)
-
-    assert restored.definition_name == "JXC"
-    assert restored.TASK.DMI()
-    assert restored.TASK.JXC() == (expected_task == "JXC")
-    assert restored.task_name == expected_task
-    assert restored.task_definition is InputParameters.task_registry[expected_task]
-    assert restored.TASK.TASK() == expected_task
-
-
-def test_changing_between_jxc_and_dmi_switches_defaults():
-    params = InputParameters.create("JXC")
-    params.change_task("DMI")
-    assert params.requested_task_name == "DMI"
-    assert params.task_name == "DMI"
+    registry = InputParameters.input_parameters_registry
+    assert params.requested_task_name == params.task_name == "DMI"
     assert params.TASK.DMI() and not params.TASK.JXC()
-    params.change_task("JXC")
-    assert params.requested_task_name == "JXC"
-    assert params.task_name == "JXC"
-    assert params.TASK.JXC() and not params.TASK.DMI()
+    for expected_task in ("DMI", "JXC"):
+        if expected_task == "JXC":
+            params.TASK.JXC = True
+        assert params.requested_task_name == "DMI"
+        assert params.task_name == expected_task
+        assert params.TASK.DMI() and params.TASK.JXC() == (expected_task == "JXC")
+        text = params.to_string(validate=True)
+        restored = InputParameters.from_file(io.StringIO(text))
+        assert restored.definition_name == "JXC"
+        assert restored.TASK.DMI()
+        assert restored.TASK.JXC() == (expected_task == "JXC")
+        assert restored.task_name == restored.TASK.TASK() == expected_task
+        assert restored.task_definition is InputParameters.task_registry[expected_task]
+
+        parsed = registry.read_for_task(InputParameters.task_registry[expected_task], io.StringIO(text))
+        assert parsed.task_name == parsed.requested_task_name == expected_task
+        assert parsed.task_definition is restored.task_definition
+        other = "JXC" if expected_task == "DMI" else "DMI"
+        with pytest.raises(TaskMismatchError):
+            registry.read_for_task(InputParameters.task_registry[other], io.StringIO(text))
+
+    # Both requested modes serialize to the same native two-flag task.
+    for task in ("DMI", "JXC"):
+        parsed.change_task(task)
+        assert parsed.requested_task_name == parsed.task_name == task
+        assert parsed.TASK.DMI() == (task == "DMI")
+        assert parsed.TASK.JXC() == (task == "JXC")
+    parsed.TASK.DMI = True
+    assert parsed.requested_task_name == parsed.task_name == "JXC"
+    assert parsed.TASK.to_string() == restored.TASK.to_string()

@@ -68,30 +68,15 @@ def test_ipd_origin_defaults_registration_and_copy(tmp_path):
     with pytest.raises(TypeError, match="user_defined"):
         mapping.definitions("ARPES", user_defined="False")
 
-
-def test_class_vs_instance_from_file():
-    path = _EXAMPLES / "jxc.in"
-    selected = InputParametersDefinition.from_file(path)
-    explicit = InputParameters.definition("JXC").from_file(path)
-    conventional = InputParameters.from_file(path)
-    assert selected.definition_name == "JXC"
-    assert conventional.definition_name == "JXC"
-    assert explicit.definition_name == "JXC"
-    assert selected.TASK.DMI()
-    assert conventional.TASK.DMI()
-    assert conventional.task_name == "JXC"
-
-
-def test_explicit_ipd_never_autodetects(monkeypatch):
-    from unittest.mock import Mock
-
-    scf = InputParameters.definition("SCF")
-    parse = Mock(return_value=object())
-    monkeypatch.setattr(scf, "read_from_file", parse)
-    expected = scf.from_file(io.StringIO("TASK ARPES"))
-    assert expected is parse.return_value
-    parse.assert_called_once()
-    assert parse.call_args.args[0].read() == "TASK ARPES"
+    assert custom.accepted_task_selectors() == ("MYARPES",)
+    custom.task_selectors = "dmi"
+    assert custom.accepted_task_selectors() == ("DMI",)
+    custom.task_selectors = ("jxc", "dmi")
+    assert custom.accepted_task_selectors() == ("JXC", "DMI")
+    for invalid in ((), ("JXC", "jxc"), ("",), ("JXC", 3)):
+        custom.task_selectors = invalid
+        with pytest.raises(ValueError):
+            custom.accepted_task_selectors()
 
 
 @pytest.fixture
@@ -121,29 +106,6 @@ def test_limit_from_path_and_binary_and_text_stream(tmp_path, small_input_limit)
         with pytest.raises(ValueError, match="exceeds"):
             _read_input_text(source)
 
-
-def test_selected_parser_failure_never_falls_back(monkeypatch):
-    from unittest.mock import Mock
-    from .. import input_parameters_definitions as mod
-
-    selected = InputParameters.definition("ARPES")
-    fallback = InputParameters.definition("SCF")
-    error = pp.ParseException("invalid ARPES input")
-    chosen_reader = Mock(side_effect=error)
-    unrelated_reader = Mock(return_value=object())
-
-    monkeypatch.setattr(selected, "read_from_file", chosen_reader)
-    monkeypatch.setattr(fallback, "read_from_file", unrelated_reader)
-    monkeypatch.setattr(mod, "_task_selector_map", lambda: {
-        "ARPES": (selected,),
-        "SCF": (fallback,),
-    })
-
-    with pytest.raises(pp.ParseException, match="invalid ARPES"):
-        InputParametersDefinition.from_file(io.StringIO("TASK ARPES"))
-
-    chosen_reader.assert_called_once()
-    unrelated_reader.assert_not_called()
 
 @pytest.mark.parametrize(("source", "expected"), (
     ("TASK ARPES", ("ARPES",)),
@@ -198,6 +160,11 @@ def test_autodetection_candidate_outcomes(monkeypatch):
     monkeypatch.setattr(mod, "_task_selector_map", lambda: {
         "DMI": (first,), "JXC": (second,), "SCF": (unrelated,),
     })
+    with pytest.raises(pp.ParseException, match="missing parameter DMI"):
+        InputParametersDefinition.from_file(io.StringIO("TASK DMI"))
+    assert first.calls == ["TASK DMI"] and not second.calls and not unrelated.calls
+    first.calls.clear()
+
     source = "TASK DMI CLURAD=4.0 JXC"
 
     def read():
@@ -221,16 +188,8 @@ def test_autodetection_candidate_outcomes(monkeypatch):
     assert unrelated.calls == []
 
 
-@pytest.mark.parametrize("stream_type", (io.StringIO, io.BytesIO))
-def test_autodetection_preserves_source_and_reads_once(monkeypatch, stream_type):
+def test_autodetection_preserves_source_and_reads_once(monkeypatch):
     from .. import input_parameters_definitions as mod
-
-    class CountedStream(stream_type):
-        calls = 0
-
-        def read(self, *args):
-            self.calls += 1
-            return super().read(*args)
 
     source = _EXAMPLES / "scf.in"
     text = source.read_text()
@@ -242,38 +201,57 @@ def test_autodetection_preserves_source_and_reads_once(monkeypatch, stream_type)
         return original(value, mapping)
 
     monkeypatch.setattr(mod, "_scan_task_selectors", scan)
-    for parser in (InputParametersDefinition, InputParameters.definition("SCF")):
+    for parser, expected_scans in ((InputParametersDefinition, [text]),
+                                   (InputParameters.definition("SCF"), [])):
+        calls.clear()
         parsed = parser.from_file(source)
         assert parsed.original_filename == str(source)
         assert parsed.definition_name == "SCF"
+        assert calls == expected_scans
 
+    for stream_type in (io.StringIO, io.BytesIO):
+        class CountedStream(stream_type):
+            calls = 0
+    
+            def read(self, *args):
+                self.calls += 1
+                return super().read(*args)
+
+        calls.clear()
+        stream = CountedStream(text if stream_type is io.StringIO else text.encode("utf-8"))
+        stream.name = "origin-from-stream.inp"
+        parsed = InputParameters.from_file(stream, allow_dangerous=True)
+        assert parsed.original_filename == stream.name
+        assert parsed.definition_name == "SCF"
+        assert stream.calls == 1
+        assert calls == [text]
+
+    # The same real input also exercises the explicit task entry point.
     calls.clear()
-    stream = CountedStream(text if stream_type is io.StringIO else text.encode("utf-8"))
-    stream.name = "origin-from-stream.inp"
-    parsed = InputParameters.from_file(stream, allow_dangerous=True)
-    assert parsed.original_filename == stream.name
-    assert parsed.definition_name == "SCF"
-    assert stream.calls == 1
-    assert calls == [text]
+    task = InputParameters.task_registry["SCF"]
+    parsed = InputParameters.input_parameters_registry.read_for_task(task, source)
+    assert parsed.task_name == parsed.task_definition.name == parsed.requested_task_name == "SCF"
+    assert calls == []
+
+    # An explicitly selected schema must not redispatch even on a different selector.
+    from unittest.mock import Mock
+    scf = InputParameters.definition("SCF")
+    parse = Mock(return_value=object())
+    monkeypatch.setattr(scf, "read_from_file", parse)
+    calls.clear()
+    assert scf.from_file(io.StringIO("TASK ARPES")) is parse.return_value
+    parse.assert_called_once()
+    assert parse.call_args.args[0].read() == "TASK ARPES"
+    assert calls == []
 
 
-def test_scalar_task_selector_and_registration_immutability_contract():
-    from .. import input_parameters_definitions as definitions
-
-    schema = InputParametersDefinition("special", [])
-    assert schema.accepted_task_selectors() == ("SPECIAL",)
-    schema.task_selectors = "dmi"
-    assert schema.accepted_task_selectors() == ("DMI",)
-    schema.task_selectors = ("jxc", "dmi")
-    assert schema.accepted_task_selectors() == ("JXC", "DMI")
-    for invalid in ((), ("JXC", "jxc"), ("",), ("JXC", 3)):
-        schema.task_selectors = invalid
-        with pytest.raises(ValueError):
-            schema.accepted_task_selectors()
-
-
+@pytest.mark.filterwarnings("ignore:^Set finite positive incident EMINEV:ase2sprkkr.common.warnings.DataValidityError")
+@pytest.mark.filterwarnings("ignore:^This SPLEED definition uses fixed finite incidence angles:ase2sprkkr.common.warnings.DataValidityError")
+@pytest.mark.filterwarnings("ignore:^Fixed-angle SPLEED requires NT=NP=1:ase2sprkkr.common.warnings.DataValidityError")
+@pytest.mark.filterwarnings("ignore:^This dedicated definition requires TASK SPLEED:ase2sprkkr.common.warnings.DataValidityError")
 def test_incomplete_explicit_ipd_accepts_missing_required_selector():
     from ...common.warnings import DataValidityError, DataValidityWarning
+    from ..task_definition import TaskMismatchError
     import warnings
     source = (_EXAMPLES / "arpes.in").read_text()
     incomplete = source.replace("TASK     ARPES\n", "TASK\n", 1)
@@ -292,7 +270,6 @@ def test_incomplete_explicit_ipd_accepts_missing_required_selector():
     with pytest.raises(ValueError, match="Cannot autodetect incomplete"):
         InputParameters.from_file(io.StringIO(incomplete), allow_incomplete=True)
 
-
     with pytest.warns(DataValidityError, match=r"Missing non-optional input item.*TASK"):
         parsed = definition.read_from_file(io.StringIO(incomplete), allow_incomplete=True,
                                            report_invalid="warn")
@@ -310,11 +287,27 @@ def test_incomplete_explicit_ipd_accepts_missing_required_selector():
     assert not parsed.TASK.TASK.is_set()
 
 
-def test_incomplete_parse_does_not_warn_on_failed_parse():
-    from ...common.warnings import DataValidityWarning
-    import warnings
+    registry = InputParameters.input_parameters_registry
+    spleed = InputParameters.task_registry["SPLEED"]
 
-    definition = InputParameters.definition("ARPES")
+    # Strict parsing still requires the native task selector.
+    with pytest.raises(pp.ParseBaseException, match=r"Missing non-optional input item TASK.TASK"):
+        registry.read_for_task(spleed, io.StringIO(incomplete))
+
+    # Incomplete parsing is an explicit opt-in, with a diagnostic.
+    with pytest.warns(DataValidityWarning, match="TASK.TASK"):
+        parsed = registry.read_for_task(
+            spleed, io.StringIO(incomplete), allow_incomplete=True
+        )
+    assert parsed.task_name == "SPLEED"
+    assert parsed.requested_task_name == "SPLEED"
+    assert not parsed.TASK.TASK.is_set()
+
+    # An explicitly supplied, incompatible selector cannot be overridden.
+    for allow_incomplete in (False, True):
+        with pytest.raises(TaskMismatchError, match="read for task 'SPLEED'.*task 'ARPES'"):
+            registry.read_for_task(spleed, io.StringIO(source), allow_incomplete=allow_incomplete)
+
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always")
         with pytest.raises(pp.ParseBaseException):

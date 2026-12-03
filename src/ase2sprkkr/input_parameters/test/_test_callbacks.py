@@ -48,12 +48,6 @@ def repeated_validator_reject_two(section, values, why):
         return DataValidityError(f"{why}: repeated VALUE must not be two")
 
 
-def generated_source_length_validator(root, values, why):
-    source = values["CONTROL"]["VALUES"]()
-    if source is not None and len(source) > 1:
-        return DataValidityError(f"{why}: generated setter produced too many values")
-
-
 def get_cross_section_generated(section, key=None):
     target = section._get_root_container().find("SECTION_B.VALUE")
     return target()

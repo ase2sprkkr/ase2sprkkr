@@ -1,6 +1,7 @@
 """Task enumeration reads class metadata without constructing native IPDs."""
 
 import os
+from pathlib import Path
 import subprocess
 import sys
 import textwrap
@@ -8,9 +9,9 @@ import textwrap
 import pytest
 
 
-def _cold_run(tmp_path, code):
+def _cold_run(config_root, code):
     env = os.environ.copy()
-    env["XDG_CONFIG_HOME"] = str(tmp_path / "isolated-config")
+    env["XDG_CONFIG_HOME"] = str(config_root)
     result = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
         env=env, capture_output=True, text=True, timeout=90,
@@ -20,9 +21,12 @@ def _cold_run(tmp_path, code):
 
 @pytest.mark.smoke
 def test_task_names_are_cached_without_materializing_ipds(tmp_path):
-    _cold_run(tmp_path, """
+    _cold_run(tmp_path / "isolated-config", """
         from ase2sprkkr.input_parameters.input_parameters import InputParameters
 
+        from ase2sprkkr.input_parameters.input_parameters_definitions import (
+            _task_selector_map, _builtin_ipd_names, _BUILTIN_TASK_SELECTOR_ALIASES, _normalized_task_selectors,
+        )
         schemas = InputParameters.input_parameters_registry
         tasks = InputParameters.task_registry
         assert not schemas._values
@@ -54,10 +58,16 @@ def test_task_names_are_cached_without_materializing_ipds(tmp_path):
         for name in ("BSFEK", "BSFKK", "DMI", "JXC"):
             assert tasks[name].input_parameters_definition_name in schemas
         declared = set()
+        aliases = _BUILTIN_TASK_SELECTOR_ALIASES
+        assert aliases == {'DMI': 'JXC'}
+        builtins = set(_builtin_ipd_names())
         for name in schemas.names(include_aliases=False):
             cls = schemas.definition_class(name)
-            if cls is None:
-                continue
+            assert cls is not None, name
+            assert callable(cls.create_definition), name
+            if name in builtins:
+                expected = {name, *(alias for alias, target in aliases.items() if target == name)}
+                assert set(_normalized_task_selectors(cls.task_selectors, name)) == expected
             task = getattr(cls, "_task_definition", None)
             if task is None:
                 continue
@@ -67,6 +77,12 @@ def test_task_names_are_cached_without_materializing_ipds(tmp_path):
             declared.add(name)
         assert declared
         assert not schemas._values
+        selectors = _task_selector_map()
+        assert not schemas._values
+        assert 'DOS' in selectors
+        assert 'DMI' in selectors and 'JXC' in selectors
+        assert selectors['DMI'] == selectors['JXC']
+        assert set(schemas._values) == {'JXC'}
 
         # AIPES and the PLOT helper create a copy/base-class instance rather
         # than an instance of the exported definition class.
@@ -103,9 +119,7 @@ def test_custom_task_is_declared_on_class_without_building_schema(tmp_path):
         definition = UserDefinition
     """))
 
-    env = os.environ.copy()
-    env["XDG_CONFIG_HOME"] = str(config_root)
-    code = textwrap.dedent("""
+    _cold_run(config_root, """
         from ase2sprkkr.input_parameters.input_parameters import InputParameters
 
         schemas = InputParameters.input_parameters_registry
@@ -114,8 +128,34 @@ def test_custom_task_is_declared_on_class_without_building_schema(tmp_path):
         assert tasks["CUSTOM"] is schemas.definition_class("CUSTOM")._task_definition
         assert schemas._values == {}
     """)
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        env=env, capture_output=True, text=True, timeout=90,
-    )
-    assert result.returncode == 0, result.stdout + "\n" + result.stderr
+
+
+@pytest.mark.smoke
+def test_dos_autodetection_avoids_all_other_definition_modules(tmp_path):
+    path = Path(__file__).resolve().parent.parent / "examples" / "dos.in"
+    _cold_run(tmp_path, f"""
+from ase2sprkkr.input_parameters.input_parameters import InputParameters
+from ase2sprkkr.input_parameters.input_parameters_definitions import (
+    InputParametersDefinition, _task_selector_map,
+)
+
+reg = InputParameters.input_parameters_registry
+assert not reg._values
+cls = reg.definition_class('DOS')
+original = cls.create_definition.__func__
+calls = []
+def counted(definition_type):
+    calls.append(definition_type)
+    return original(definition_type)
+cls.create_definition = classmethod(counted)
+
+parameters = InputParametersDefinition.from_file({str(path)!r})
+assert reg['DOS'] is reg['DOS'] is parameters._definition
+assert calls == [cls], calls
+assert parameters.definition_name == 'DOS'
+assert _task_selector_map.cache_info().currsize == 1
+assert set(reg._values) == {{'DOS'}}
+assert 'JXC' not in reg._modules
+assert 'ARPES' not in reg._modules
+""")
+

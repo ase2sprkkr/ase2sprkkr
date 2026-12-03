@@ -8,9 +8,8 @@ from ...common.configuration_transaction import (
     PostChangeHookError,
 )
 from ...common.options import CustomOption
-from ...common.warnings import DataValidityError, DataValidityErrors
+from ...common.warnings import DataValidityError
 from .. import input_parameters_definitions as cd
-from ._test_callbacks import validator_error_if_three as _validator_error_if_three
 
 V = cd.InputValueDefinition
 
@@ -76,33 +75,6 @@ def test_post_change_hook_errors_are_aggregated_after_commit():
     assert parameters.CONTROL.FIRST() == 3
 
 
-def test_validation_and_post_change_hook_errors_are_reported_together():
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {"CONTROL": [V("VALUE", 1, validators=_validator_error_if_three)]}
-    )
-    parameters = definition.create_object()
-
-    def reject(_option):
-        raise RuntimeError("hook failed")
-
-    parameters.CONTROL.VALUE.add_hook(reject)
-
-    with pytest.raises(DataValidityErrors) as caught:
-        parameters.CONTROL.VALUE.set(
-            3,
-            retain_invalid="typed",
-            report_invalid="raise",
-        )
-
-    validation_error, hook_error = caught.value.exceptions
-    assert isinstance(validation_error, DataValidityError)
-    assert isinstance(hook_error, PostChangeHookError)
-    assert isinstance(hook_error.exceptions[0], RuntimeError)
-    assert isinstance(caught.value.subgroup(DataValidityError), DataValidityErrors)
-    assert not isinstance(caught.value.subgroup(PostChangeHookError), DataValidityErrors)
-    assert parameters.CONTROL.VALUE() == 3
-
-
 def test_failed_indexed_array_hook_does_not_roll_back_value():
     definition = cd.InputParametersDefinition.definition_from_dict(
         {"CONTROL": [V("VALUES", gt.Array(int), [1, 2])]}
@@ -145,33 +117,30 @@ def test_transaction_mutation_requires_context():
         parameters.CONTROL.VALUE.stage(transaction, 2)
     assert parameters.CONTROL.VALUE() == 1
 
+    option = parameters.CONTROL.VALUE
     with transaction:
-        parameters.CONTROL.VALUE.stage(transaction, 2)
-    assert parameters.CONTROL.VALUE() == 2
-
-    with pytest.raises(RuntimeError, match="context manager"):
-        parameters.CONTROL.VALUE.stage(transaction, 3)
-    assert parameters.CONTROL.VALUE() == 2
-
-    with pytest.raises(RuntimeError, match="abort"):
-        with transaction:
-            parameters.CONTROL.VALUE.stage(transaction, 3)
-            assert parameters.CONTROL.VALUE() == 3
-            raise RuntimeError("abort")
-    assert parameters.CONTROL.VALUE() == 2
-
+        option.stage(transaction, 2)
+    for abort in (False, True):
+        with pytest.raises(RuntimeError, match="context manager"):
+            option.stage(transaction, 3)
+        assert option() == 2
+        if abort:
+            with transaction:
+                option.stage(transaction, 3)
+                transaction.abort()
+        else:
+            with pytest.raises(RuntimeError, match="abort"):
+                with transaction:
+                    option.stage(transaction, 3)
+                    assert option() == 3
+                    raise RuntimeError("abort")
+        assert option() == 2
     with transaction:
-        parameters.CONTROL.VALUE.stage(transaction, 3)
-    assert parameters.CONTROL.VALUE() == 3
-
-    with transaction:
-        parameters.CONTROL.VALUE.stage(transaction, 4)
-        transaction.abort()
-    assert parameters.CONTROL.VALUE() == 3
+        option.stage(transaction, 3)
+    assert option() == 3
 
 
-@pytest.mark.parametrize("caught", [False, True])
-def test_nested_set_rollback(caught):
+def test_savepoint_rollback_and_coalesced_hooks():
     def reject_two(option, values, _why):
         if option() == 2:
             return DataValidityError("two rejected")
@@ -179,27 +148,19 @@ def test_nested_set_rollback(caught):
     parameters = cd.InputParametersDefinition.definition_from_dict(
         {"CONTROL": [V("FIRST", 1), V("SECOND", 1, validators=reject_two)]}
     ).create_object()
-
-    if caught:
-        with ConfigurationTransaction(parameters):
-            parameters.CONTROL.FIRST.set(2)
-            with pytest.raises(DataValidityError, match="two rejected"):
-                parameters.CONTROL.SECOND.set(2)
-    else:
-        with pytest.raises(DataValidityError, match="two rejected"):
-            with ConfigurationTransaction(parameters):
-                parameters.CONTROL.FIRST.set(2)
-                parameters.CONTROL.SECOND.set(2)
-
-    assert parameters.CONTROL.FIRST() == (2 if caught else 1)
-    assert parameters.CONTROL.SECOND() == 1
-
-
-def test_savepoint_rollback_and_coalesced_hooks():
-    parameters = cd.InputParametersDefinition.definition_from_dict(
-        {"CONTROL": [V("FIRST", 1), V("SECOND", 1)]}
-    ).create_object()
     first, second = parameters.CONTROL.FIRST, parameters.CONTROL.SECOND
+    with pytest.raises(DataValidityError, match="two rejected"):
+        with ConfigurationTransaction(parameters):
+            first.set(2)
+            second.set(2)
+    assert (first(), second()) == (1, 1)
+    with ConfigurationTransaction(parameters):
+        first.set(2)
+        with pytest.raises(DataValidityError, match="two rejected"):
+            second.set(2)
+    assert (first(), second()) == (2, 1)
+    first.set(1)
+
     calls = []
     for option in (first, second):
         option.add_hook(lambda option: calls.append((option.name, option(), ConfigurationTransaction.current(option))))
@@ -225,11 +186,37 @@ def test_savepoint_rollback_and_coalesced_hooks():
     assert ConfigurationTransaction.current(parameters) is None
 
 
-def test_unknown_member_is_validated_before_commit():
+def test_custom_member_validation_and_removal():
     section = cd.InputSectionDefinition("CONTROL", [V("KNOWN", 1)])
     section.custom_class = CustomOption.factory(V, int)
     definition = cd.InputParametersDefinition([section])
     parameters = definition.create_object()
+
+    original = parameters.CONTROL
+    with pytest.raises(TypeError, match="already in"):
+        parameters.set({"CONTROL": 2}, unknown="add")
+    assert parameters.CONTROL is original
+
+    # An unknown dotted member must not be installed inside a section.
+    with pytest.raises(KeyError, match="dotted path"):
+        parameters.CONTROL.set({"EXTRA.CHILD": 1}, unknown="add")
+    assert "EXTRA" not in parameters.CONTROL
+
+    # The same rule holds for unknown root paths.
+    with pytest.raises(KeyError, match="EXTRA.VALUE"):
+        parameters.get_member("EXTRA.VALUE")
+    assert list(parameters.get_members("EXTRA.VALUE")) == []
+    with pytest.raises(KeyError, match="dotted path"):
+        parameters.set("EXTRA.VALUE", 2, unknown="add")
+    assert "EXTRA" not in parameters
+
+    # A path beyond an existing option must not resolve or create a child.
+    with pytest.raises(KeyError, match="CONTROL.KNOWN.CHILD"):
+        parameters.get_member("CONTROL.KNOWN.CHILD")
+    assert list(parameters.get_members("CONTROL.KNOWN.CHILD")) == []
+    with pytest.raises(KeyError, match="CONTROL.KNOWN.CHILD"):
+        parameters.set("CONTROL.KNOWN.CHILD", 2, unknown="add")
+    assert parameters.CONTROL.KNOWN() == 1
 
     with pytest.raises(DataValidityError):
         parameters.CONTROL.set({"KNOWN": 2, "EXTRA": "not-an-integer"}, unknown="add")
@@ -239,20 +226,19 @@ def test_unknown_member_is_validated_before_commit():
                            retain_invalid="none", report_invalid="ignore")
     assert "EXTRA" not in parameters.CONTROL
 
-    def reject_extra(_root, values, _why):
-        if "EXTRA" in values["CONTROL"]:
+    def reject_extra(root, values, _why):
+        if "EXTRA" in root or "EXTRA" in values["CONTROL"]:
             return DataValidityError("custom member rejected")
 
     definition.validators = (reject_extra,)
     with pytest.raises(DataValidityError, match="custom member rejected"):
         parameters.CONTROL.add("EXTRA", 2)
     assert "EXTRA" not in parameters.CONTROL
+    with pytest.raises(DataValidityError, match="custom member rejected"):
+        parameters.add("EXTRA")
+    assert "EXTRA" not in parameters
 
-
-def test_only_custom_sections_and_values_can_be_removed():
-    parameters = cd.InputParametersDefinition.definition_from_dict(
-        {"CONTROL": [V("KNOWN", 1)]}
-    ).create_object()
+    definition.validators = ()
     parameters.CONTROL.add("EXTRA", 2)
     parameters.add("CUSTOM", {"X": 3})
     assert parameters.CONTROL.EXTRA() == 2
@@ -274,6 +260,6 @@ def test_only_custom_sections_and_values_can_be_removed():
         _ = parameters.CUSTOM
 
     parameters.CONTROL.add("EXTRA", 4)
-    parameters.add("CUSTOM", {"X": 5})
+    parameters.set({"CUSTOM": {"X": 5}}, unknown="add")
     assert parameters.CONTROL.EXTRA() == 4
     assert parameters.CUSTOM.X() == 5

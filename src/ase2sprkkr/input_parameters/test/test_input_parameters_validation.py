@@ -8,7 +8,8 @@ import pyparsing as pp
 import pytest
 
 from ...common.grammar import generate_grammar
-from ...common.warnings import DataValidityError, DataValidityWarning
+from ...common.warnings import DataValidityError, DataValidityErrors, DataValidityWarning
+from ...common.configuration_transaction import PostChangeHookError
 from .. import input_parameters as input_parameters
 from .. import input_parameters_definitions as cd
 from ._pytest_helpers import assert_equal, assert_not_valid, assert_parse, parse
@@ -163,13 +164,34 @@ def test_validators():
         with pytest.warns(DataValidityWarning, match="set: VALUE should not be two") as caught:
             assign(2)
         assert len(caught) == 1
-        parameters = root.create_object()
-        with pytest.raises(DataValidityError, match="set: VALUE must not be three"):
-            assign(3)
-        assert parameters.CONTROL.VALUE() == 1
-        with pytest.warns(DataValidityError, match="set: VALUE must not be three"):
-            assign(3, retain_invalid="typed", report_invalid="warn")
-        assert parameters.CONTROL.VALUE() == 3
+        assert parameters.CONTROL.VALUE() == 2
+        for retain, report, expected in ((None, None, 2), ("none", "warn", 2),
+                                         ("typed", "warn", 3), ("typed", "raise", 3)):
+            if retain == "typed" and report == "raise":
+                assign(1)
+            diagnostic = pytest.warns if report == "warn" else pytest.raises
+            with diagnostic(DataValidityError, match="set: VALUE must not be three"):
+                assign(3, **({} if retain is None else dict(retain_invalid=retain, report_invalid=report)))
+            assert parameters.CONTROL.VALUE() == expected
+
+    # A retained invalid value can be committed even when both its
+    # validation and its post-change hook raise.
+    option = parameters.CONTROL.VALUE
+    option.set(1)
+
+    def reject(_option):
+        raise RuntimeError("hook failed")
+
+    option.add_hook(reject)
+    with pytest.raises(DataValidityErrors) as caught:
+        option.set(3, retain_invalid="typed", report_invalid="raise")
+    validation_error, hook_error = caught.value.exceptions
+    assert isinstance(validation_error, DataValidityError)
+    assert isinstance(hook_error, PostChangeHookError)
+    assert isinstance(hook_error.exceptions[0], RuntimeError)
+    assert isinstance(caught.value.subgroup(DataValidityError), DataValidityErrors)
+    assert not isinstance(caught.value.subgroup(PostChangeHookError), DataValidityErrors)
+    assert option() == 3
 
     with pytest.warns(DataValidityWarning, match="parse: VALUE should not be two") as caught:
         parameters = root.read_from_string("CONTROL\n\tVALUE=2\n")
@@ -229,6 +251,10 @@ def test_validators():
     ) as caught:
         parameters.CONTROL.VALUE = 5
     assert len(caught) == 1
+    root.validators = (_root_validator_reject_all,)
+    with pytest.raises(DataValidityError, match="root validator rejects"):
+        parameters.CONTROL.VALUE = 2
+    assert parameters.CONTROL.VALUE() == 5
 
     warning_definition = V(
         "VALUE",
@@ -269,16 +295,3 @@ def test_cross_section_validator_for_proposed_values():
     parameters.set(SECTION_A={"VALUE": 4}, SECTION_B={"MODE": 4})
     assert parameters.SECTION_A.VALUE() == 4
     assert parameters.SECTION_B.MODE() == 4
-
-
-def test_set_runs_unconditional_root_validator():
-    root = cd.InputParametersDefinition(
-        [cd.InputSectionDefinition("CONTROL", [V("VALUE", 1)])],
-        validators=_root_validator_reject_all,
-    )
-    parameters = root.create_object()
-
-    with pytest.raises(DataValidityError, match="root validator rejects"):
-        parameters.CONTROL.VALUE = 2
-
-    assert parameters.CONTROL.VALUE() == 1

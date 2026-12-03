@@ -9,7 +9,7 @@ import pytest
 from ..task_file import TaskFile
 
 from ...common.grammar_types import Keyword
-from ...common.warnings import DataValidityError, DataValidityWarning, catch_warnings_of
+from ...common.warnings import DataValidityError, DataValidityErrors, DataValidityWarning, catch_warnings_of
 from ..input_parameters import InputParameters
 from ..task_definition import TaskDefinition
 
@@ -18,7 +18,11 @@ from ..task_definition import TaskDefinition
 # input roundtrip rather than serializing each task again in a separate test.
 # (MPI, option values, omitted TASK keys, absent input fragments, present fragments)
 _NATIVE_DEFAULTS = {
-    "DOS": (True, {"ENERGY.GRID": ["3"], "ENERGY.NE": [300]}, "", (),
+    "SCF": (True, {"ENERGY.EMIN": -.2, "SCF.NITER": 200, "SCF.MIX": .2, "SCF.TOL": 1e-5,
+                   "SCF.ITDEPT": 40, "SCF.ALG": "BROYDEN2", "ENERGY.GRID": ["5"]}, "", (), ()),
+    "ARPES": (False, {"ENERGY.EWORK_EV": 4.2, "SPEC_STR.N_LAYDBL": [10, 10],
+                      "SPEC_EL.NT": 1, "SPEC_EL.NP": 1}, "", (), ()),
+    "DOS": (True, {"ENERGY.EMIN": -.2, "ENERGY.EMAX": 1., "ENERGY.GRID": ["3"], "ENERGY.NE": [300]}, "", (),
             ("GRID={3}", "NE={300}", "EMAX=1.0", "ImE=0.01")),
     "GILBERT": (True, {}, "SETFLUCT", ("EMIN=", "EMAX=", "SETFLUCT"),
                 ("GRID={0}", "NE={1}", "GILBERT")),
@@ -66,6 +70,12 @@ _NATIVE_DEFAULTS = {
                       "ENERGY.NE": [18]}, "ME IT CL EPHOT ImE", (), ()),
     "EKREL": (True, {"TASK.NK": 1000, "TASK.NE": 501, "TASK.EMIN": .01, "TASK.EMAX": 1,
                      "TASK.ESLICE": None, "TASK.NKDIR": 0}, "NK NE EMIN EMAX ESLICE KPATH NKDIR", (), ()),
+    **{name: (False, {"ENERGY.GRID": ["1"], "ENERGY.NE": [300], "ENERGY.ImE": 0,
+                      "SITES.NL": None, "ENERGY.EMAX": 1.0 if name == "PSHIFT" else None,
+                      **({"ENERGY.EMIN": -.2} if name == "PSHIFT" else {})}, "",
+               () if name == "PSHIFT" else ("\tEMAX=",),
+               ("\tGRID={1}", "\tNE={300}") + (("\tEMAX=1.0",) if name == "PSHIFT" else ()))
+       for name in ("FSCAT", "PSHIFT", "SOCPAR")},
     "PHAGEN": (False, {"SCF.VXC": "VWN", "ENERGY.NE": [32]}, "", (), ("PHAGEN",)),
     "PLOT2DPR": (False, {"TASK.AVEC": [2.,0.,0.], "TASK.BVEC": [0,2,0],
                          "TASK.DVEC": [0.,0.,0.], "TASK.NA": 50, "TASK.NB": None,
@@ -99,9 +109,9 @@ _NATIVE_DEFAULTS = {
 def _check_native_defaults(name, ip, text):
     mpi, options, omitted, absent, present = _NATIVE_DEFAULTS[name]
     assert ip.task_definition.mpi == mpi
-    executable = ("kkrscf" if name == "PHAGEN" else
+    executable = ("kkrscf" if name in {"SCF", "PHAGEN"} else
                   "kkrchi" if name in {"GILBERT", "CHI", "CHILANDAU", "OPTABS", "SIGMA"} else
-                  "kkrspec" if name in {"AIPES", "BAND", "CLPES", "SPLEED"} else "kkrgen")
+                  "kkrspec" if name in {"ARPES", "AIPES", "BAND", "CLPES", "SPLEED"} else "kkrgen")
     assert ip.task_definition.executable == executable
     if name in {"JXC", "DMI"}:
         assert ip.name == "jxc"
@@ -118,11 +128,34 @@ def _check_native_defaults(name, ip, text):
     assert all(fragment in text for fragment in present)
     if name == "PHAGEN":
         assert "PHAGEN_CALCTYPE" not in ip.TASK
-    if name == "PLOTPRS":
-        assert task_text.strip() == "TASK\n\tPLOTPRS"
+    if name in {"PLOTPRS", "FSCAT", "PSHIFT", "SOCPAR"}:
+        assert task_text.strip() == "TASK\n\t" + name
     if name == "WFPLOT":
         assert re.search(r"\tGRID=\{?3\}?\n", text)
         assert re.search(r"\tNE=\{?1\}?\n", text)
+
+
+def _check_empty_adsi_roundtrip(ip):
+    from io import StringIO
+
+    ip.CONTROL.ADSI = ""
+    text = ip.to_string()
+    assert "ADSI" not in text
+    parsed = ip._definition.read_from_string(text)
+    assert parsed.CONTROL.ADSI() == ""
+    assert "ADSI" not in parsed.to_string()
+    assert pickle.loads(pickle.dumps(parsed)).CONTROL.ADSI() == ""
+    ip.CONTROL.ADSI = "OLD"
+    ip.read_from_file(StringIO(text))
+    assert ip.CONTROL.ADSI() == ""
+
+
+def _check_absolute_energy_precedence(ip, emin):
+    assert ip.ENERGY.EMIN() == emin
+    ip.ENERGY.EMINEV = -2.
+    assert ip.ENERGY.EMIN() is None
+    ip.ENERGY.EMINEV.clear()
+    assert ip.ENERGY.EMIN() == emin
 
 
 class TestDefinitions:
@@ -133,7 +166,7 @@ class TestDefinitions:
         ip.TASK.NK2 = 10
         ip.TASK.K2 = [0.0, 1.0, 0.0]
 
-    def test_set_option(self):
+    def test_scf_control_options(self):
         ip = InputParameters.create("SCF")
 
         ip.set_option("DATASET", "changed")
@@ -141,9 +174,6 @@ class TestDefinitions:
 
         with pytest.raises(KeyError, match="No option with name UNKNOWN_OPTION"):
             ip.set_option("UNKNOWN_OPTION", 1)
-
-    def test_adsi_is_customizable_string_with_task_default(self):
-        ip = InputParameters.create("SCF")
 
         assert ip.CONTROL.ADSI() == "SCF"
 
@@ -154,6 +184,27 @@ class TestDefinitions:
         with pytest.warns(DataValidityError, match="CONTROL.POTFIL"):
             parsed = InputParameters.definition("SCF").read_from_string(ip.to_string())
         assert parsed.CONTROL.ADSI() == "CUSTOM"
+
+        ip.CONTROL.DATASET = "calculation"
+        ip.CONTROL.POTFIL = "potential.pot"
+
+        assert ip.CONTROL.SFNFIL() == "calculation.sfn"
+        assert "SFNFIL" not in ip.CONTROL.to_string()
+
+        ip.CONTROL.DATASET = "renamed"
+        assert ip.CONTROL.SFNFIL() == "renamed.sfn"
+        assert "SFNFIL" not in ip.CONTROL.to_string()
+
+        ip.CONTROL.SFNFIL = "custom.sfn"
+        assert "SFNFIL=custom.sfn" in ip.CONTROL.to_string()
+
+        option = ip.MODE.SOC
+        assert option() == option.default_value
+        assert "def" not in option and 2 not in option
+        option.set({"def": option.default_value, 2: 0.4})
+        assert "def" in option and 2 in option and 3 not in option
+        option[2] = None
+        assert "def" in option and 2 not in option
 
     def test_task_files_and_schema_overrides(self, tmp_path):
         parameters = InputParameters.create("BSFEK")
@@ -168,11 +219,11 @@ class TestDefinitions:
 
         assert registry.files_for_task(
             task, parameters, str(tmp_path), "input"
-        ) == (str(tmp_path / "Fe.aux"),)
+        ) == (TaskFile(str(tmp_path / "Fe.aux")),)
         assert registry.files_for_task(
             task, parameters, str(tmp_path), "cache"
         ) == (
-            str(tmp_path / "Fe.cache"),
+            TaskFile(str(tmp_path / "Fe.cache")),
             TaskFile(str(tmp_path / "Fe_BLOCHSF.tau.dir"), kind="directory"),
         )
 
@@ -181,6 +232,24 @@ class TestDefinitions:
         definition = InputParameters.definition("BSF")
         ip = InputParameters.create(name)
         ek = name == "BSFEK"
+        assert ip._definition is definition
+        assert ip.requested_task_name == ip.task_name == name
+        assert ip.task_definition.output_reader_name == "BSF"
+        assert ip.input_parameters_registry.definition_for_task(ip.task_definition) is definition
+        assert ip.ENERGY.NE()[0] == (200 if ek else 1)
+        assert not ip.ENERGY.NE.is_set()
+        assert ip.ENERGY.EMAX() == (-1. if ek else .7)
+        if ek:
+            assert ip.ENERGY.GRID().tolist() == ["3"]
+        _check_absolute_energy_precedence(ip, -.2 if ek else .7)
+        for copy_values in (False, True):
+            copied = ip.copy(copy_values=copy_values)
+            assert copied.task_definition is ip.task_definition
+            assert copied._definition is definition
+            assert copied.task_name == copied.requested_task_name == name
+            assert copied.definition_name == copied.TASK.TASK() == "BSF"
+            np.testing.assert_array_equal(copied.ENERGY.NE(), ip.ENERGY.NE())
+            assert not copied.ENERGY.NE.is_set()
         missing = ("KA", "KE") if ek else ("NK1", "NK2", "K1", "K2")
         for why in ("setup", "save"):
             paths = {issue.path for issue in ip.validate(why, report_invalid="ignore")
@@ -203,7 +272,13 @@ class TestDefinitions:
             assert not any(key in text for key in ("NKDIR=", "KA1=", "KE1="))
         else:
             assert "\n\tKA={2.0,2.0,0.0}" in text and "\n\tKA1=" not in text
-        parsed = definition.read_from_string(text)
+        from ..task_definition import TaskMismatchError
+        from io import StringIO
+
+        registry = InputParameters.input_parameters_registry
+        tasks = InputParameters.task_registry
+
+        parsed = registry.read_for_task(tasks[name], StringIO(text))
         assert parsed.name == ip.name == "bsf"
         assert parsed.task_name == name
         if ek:
@@ -215,12 +290,6 @@ class TestDefinitions:
             with pytest.raises(DataValidityError, match="nondegenerate plane"):
                 parsed.validate("setup")
 
-        from ..task_definition import TaskMismatchError
-        from io import StringIO
-
-        registry = InputParameters.input_parameters_registry
-        tasks = InputParameters.task_registry
-        assert registry.read_for_task(tasks[name], StringIO(text)).task_name == name
         with pytest.raises(TaskMismatchError):
             registry.read_for_task(tasks["BSFKK" if ek else "BSFEK"], StringIO(text))
 
@@ -236,17 +305,46 @@ class TestDefinitions:
             definition.read_from_string(mixed)
 
         if ek:
+            path_type = ip.TASK.KPATH._definition.type
+            assert isinstance(path_type, Keyword)
+            paths = (0, 1, 2, 3, 4, 5, 6, 7, 10)
+            assert {value for value, _ in path_type.items()} == set(paths)
+            for path in paths:
+                # Both accepted input types select the same KPATH value.
+                for value in (path, str(path)):
+                    ip.TASK.KPATH = value
+                    assert ip.TASK.KPATH() == str(path)
+
+                # Formatting and parsing depend on the chosen path, not on
+                # whether its setter received an int or a numeric string.
+                if path == 1:
+                    continue  # This path was already serialized and parsed above.
+                text = ip.to_string(validate=True)
+                assert f"\n\tKPATH={path}\n" in text
+                parsed = InputParameters.definition("BSF").read_from_string(text)
+                assert parsed.TASK.KPATH() == str(path)
+            for path in (8, 9, 11, "custom"):
+                with pytest.raises(DataValidityError):
+                    ip.TASK.KPATH = path
+                assert ip.TASK.KPATH() == "10"
+            with pytest.raises(Exception):
+                ip.TASK.NKDIR = 2
             ip.TASK.KPATH = None
-            ip.TASK.NKDIR = 1
+            with pytest.raises(DataValidityError, match="NKDIR cannot be greater than 9"):
+                ip.TASK.NKDIR = 10
+            ip.TASK.NKDIR = 2
             text = ip.to_string(validate=True)
             assert "\n\tKA1=" in text and "\n\tKE1=" in text
-            definition.read_from_string(text)
+            np.testing.assert_equal(ip.to_dict(), definition.read_from_string(text).to_dict())
         for key in (("NKDIR", "KE1") if ek else ("K1",)):
             omitted = "".join(line for line in text.splitlines(keepends=True)
                               if not line.lstrip().startswith(key + "="))
-            member = "KE" if key == "KE1" else key
-            with pytest.raises(pp.ParseBaseException, match=f"Missing non-optional input item TASK.{member}"):
+            message = ("Missing indexed input item KE1" if key == "KE1" else
+                       f"Missing non-optional input item TASK.{key}")
+            with pytest.raises(pp.ParseBaseException, match=message):
                 definition.read_from_string(omitted)
+        if ek:
+            _check_empty_adsi_roundtrip(ip)
 
     def test_bsf_mode_is_selected_by_ne(self):
         bsfkk = InputParameters.create("BSFKK")
@@ -294,42 +392,6 @@ class TestDefinitions:
             bsfek.validate("setup")
         assert not found
 
-        # Without an explicit requested task, NE may select either mode
-        # without a mismatch warning.
-        detached = InputParameters.for_definition("BSF")
-        with catch_warnings_of(DataValidityWarning) as found:
-            detached.ENERGY.NE = 2
-        assert not found
-        assert detached.task_name == "BSFEK"
-
-    def test_bsf_path_limits(self):
-        ip = InputParameters.create("BSFEK")
-        ip.CONTROL.POTFIL = "x"
-        path_type = ip.TASK.KPATH._definition.type
-        assert isinstance(path_type, Keyword)
-        paths = (0, 1, 2, 3, 4, 5, 6, 7, 10)
-        assert {value for value, _ in path_type.items()} == set(paths)
-        for path in paths:
-            # Both accepted input types select the same KPATH value.
-            for value in (path, str(path)):
-                ip.TASK.KPATH = value
-                assert ip.TASK.KPATH() == str(path)
-
-            # Formatting and parsing depend on the chosen path, not on
-            # whether its setter received an int or a numeric string.
-            text = ip.to_string(validate=True)
-            assert f"\n\tKPATH={path}\n" in text
-            parsed = InputParameters.definition("BSF").read_from_string(text)
-            assert parsed.TASK.KPATH() == str(path)
-        for path in (8, 9, 11, "custom"):
-            with pytest.raises(DataValidityError):
-                ip.TASK.KPATH = path
-            assert ip.TASK.KPATH() == "10"
-
-        ip.TASK.KPATH = None
-        with pytest.raises(DataValidityError, match="NKDIR cannot be greater than 9"):
-            ip.TASK.NKDIR = 10
-
     # This test checks default input serialization, not whether incomplete
     # physical defaults are suitable for a production calculation.
     @pytest.mark.filterwarnings("ignore:^CHISPN, CHIVV and numbered NEF arrays are required:ase2sprkkr.common.warnings.DataValidityError")
@@ -338,44 +400,38 @@ class TestDefinitions:
     @pytest.mark.filterwarnings("ignore:^Choose EMIN for the bottom of the positron band:ase2sprkkr.common.warnings.DataValidityWarning")
     @pytest.mark.filterwarnings("ignore:^Choose integration bounds for the positron band:ase2sprkkr.common.warnings.DataValidityWarning")
     def test_defaults(self, tmp_path):
-        for name in InputParameters.task_registry.names():
+        registry = InputParameters.input_parameters_registry
+        spec_names = {"ARPES", "AIPES", "BAND", "SPLEED", "CLPES"}
+        names = InputParameters.task_registry.names()
+        canonical = {schema.name.upper() for schema in registry.iter_canonical_values()}
+        assert spec_names <= set(names) & canonical & set(registry.names())
+        for name in names:
             ip = InputParameters.for_task(name)
             ip.CONTROL.POTFIL = "Fe.pot"
             definition = ip._definition
             task = InputParameters.task_registry[name]
+            if name in spec_names:
+                assert ip.task_name == ip.requested_task_name == definition.display_name == name
+                assert definition is registry[name]
+                assert definition._task_definition is (None if name == "ARPES" else task)
+                assert task.input_parameters_definition_name == name
+                assert ip.TASK.TASK() == name and not ip.TASK.TASK.is_set()
             restored = pickle.loads(pickle.dumps(task))
             assert restored == task
             assert ip.input_parameters_registry.definition_for_task(restored) is definition
             assert ip.input_parameters_registry.create_for_task(restored).task_name == name
             assert not hasattr(task, "_input_parameters_registry")
-            try:
-                out = ip.to_string(validate=True)
-            except DataValidityError:
-                if name == "BSFEK":
-                    ip.TASK.KPATH = 1
-                    out = ip.to_string(validate=True)
-                    with pytest.raises(Exception):
-                        ip.TASK.NKDIR = 2
-                    ip.TASK.KPATH = None
-                    ip.TASK.NKDIR = 2
-                    out = ip.to_string(validate=True)
-                elif name == "BSFKK":
-                    self.set_bsfkk_grid(ip)
-                    out = ip.to_string(validate=True)
-                elif name == "CHIXAS":
-                    # CHIXAS intentionally requires physical type-dependent
-                    # NEF/CHISPN/CHIVV arrays, which no generic default supplies.
-                    out = ip.to_string(validate=False)
-                else:
-                    raise
-            else:
-                if name == "BSFEK":
-                    raise Exception("This tasks should not be runnable using the defaults argument")
+            if name in {"BSFEK", "BSFKK"}:
+                # The complete native mode contract above covers both inputs.
+                continue
+            # CHIXAS needs external physical arrays; its completed input is
+            # covered separately.
+            out = ip.to_string(validate=name != "CHIXAS")
 
-            direct_only = {"CHI", "CHILANDAU", "OPTABS", "SIGMA", "AIPES", "BAND", "CLPES", "SPLEED"}
-            if (name in _NATIVE_DEFAULTS or name in {"FSCAT", "PSHIFT", "SOCPAR"}) and name not in direct_only:
+            direct_only = {"CHI", "CHILANDAU", "OPTABS", "SIGMA", "ARPES", "AIPES", "BAND", "CLPES", "SPLEED", "SCF"}
+            if name in _NATIVE_DEFAULTS and name not in direct_only:
                 path = tmp_path / (name.lower() + ".in")
-                ip.save_to_file(path, atoms=False)
+                path.write_text(out)
                 ip2 = InputParameters.from_file(path)
                 assert ip2.to_string() == out
                 assert pickle.loads(pickle.dumps(ip)).to_string() == out
@@ -383,13 +439,55 @@ class TestDefinitions:
                 assert ip2.task_name == name
                 assert ip2.task_definition is InputParameters.task_registry[name]
             else:
-                ip2 = definition.read_from_string(out)
+                if name in {"ARPES", "AIPES", "BAND", "SPLEED"}:
+                    from io import StringIO
+                    ip2 = InputParameters.input_parameters_registry.read_for_task(task, StringIO(out))
+                    assert ip2.task_name == name
+                else:
+                    ip2 = definition.read_from_string(out)
                 if name in direct_only:
                     assert ip2.TASK.TASK() == name
                     assert pickle.loads(pickle.dumps(ip2)).to_string() == ip2.to_string()
+            if name in {"ARPES", "AIPES", "BAND", "SPLEED"}:
+                from io import StringIO
+                assert re.search(rf"(?m)^TASK\s+{name}\s*$", out)
+                registry = InputParameters.input_parameters_registry
+                missing = re.sub(rf"(?m)^(TASK\s+){name}\b", r"\1", out, count=1)
+                assert missing != out
+                with pytest.raises(pp.ParseBaseException):
+                    registry.read_for_task(task, StringIO(missing))
+            if name in {"ARPES", "AIPES", "BAND", "SPLEED", "CLPES"}:
+                assert ip.TASK.CRYS_VECS() is False
+                assert "CRYS_VEC" not in ip.TASK
+                assert "CRYS_VECS" not in out
             if name in _NATIVE_DEFAULTS:
                 _check_native_defaults(name, ip, out)
             np.testing.assert_equal(ip.to_dict(), ip2.to_dict())
+            if name in {"SCF", "DOS"}:
+                _check_absolute_energy_precedence(ip, -.2)
+
+            if name in {"ARPES", "AIPES", "BAND", "SPLEED", "CLPES"}:
+                from io import StringIO
+                ip.TASK.CRYS_VECS = True
+                text = ip.to_string(validate=True)
+                assert "CRYS_VECS" in text
+                assert ip2.TASK.CRYS_VECS() is False
+                ip2.read_from_file(StringIO(text))
+                assert ip2.TASK.CRYS_VECS() is True
+                assert ip2.task_name == name
+                if name in {"ARPES", "SPLEED"}:
+                    ip.SPEC_EL.THETA = [45., 45.]
+                    np.testing.assert_array_equal(ip.copy(copy_values=True).SPEC_EL.THETA(), [45., 45.])
+                    ip.SPEC_EL.THETA.clear()
+
+            if name == "ARPES":
+                ip.SPEC_EL.K1.set([1., 0.])
+                with pytest.raises((DataValidityError, DataValidityErrors), match="requires NK1"):
+                    ip.validate("save")
+                ip.SPEC_EL.K1.set([0., 0.])
+                ip.SPEC_EL.NK1.set(1)
+                q = definition.read_from_string(ip.to_string())
+                assert q.SPEC_EL.NK1() == 1
 
             if name == "SCF":
                 ip.MODE.MDIR[1] = 1.0, 1.0, 1.0
@@ -397,20 +495,8 @@ class TestDefinitions:
                 ip2 = definition.read_from_string(ip.to_string())
                 np.testing.assert_equal(ip.to_dict(), ip2.to_dict())
 
-    def test_sfn_filename_default(self):
-        ip = InputParameters.create("SCF")
-        ip.CONTROL.DATASET = "calculation"
-        ip.CONTROL.POTFIL = "potential.pot"
-
-        assert ip.CONTROL.SFNFIL() == "calculation.sfn"
-        assert "SFNFIL" not in ip.CONTROL.to_string()
-
-        ip.CONTROL.DATASET = "renamed"
-        assert ip.CONTROL.SFNFIL() == "renamed.sfn"
-        assert "SFNFIL" not in ip.CONTROL.to_string()
-
-        ip.CONTROL.SFNFIL = "custom.sfn"
-        assert "SFNFIL=custom.sfn" in ip.CONTROL.to_string()
+            if name in {"SCF", "DOS", "TDOBS", "ARPES"}:
+                _check_empty_adsi_roundtrip(ip)
 
     @pytest.mark.slow
     def test_definitions(self):
@@ -430,11 +516,9 @@ class TestDefinitions:
                 filename = os.path.join(path, filename_entry)
                 assert filename_entry[:-3].upper() in InputParameters.definitions
                 definition = InputParameters.definitions[filename_entry[:-3].upper()]
-                parameters = definition.read_from_file(filename)
-
                 name = filename_entry[:-3]
-                check(parameters, name)
                 parameters = InputParameters.from_file(filename)
+                assert parameters._definition is definition
                 check(parameters, name)
                 assert parameters.task_definition is not None
                 assert (
@@ -444,6 +528,8 @@ class TestDefinitions:
                     )
                 )
 
+                if name == "jxc":
+                    assert parameters.TASK.DMI()
                 if name == "scf":
                     assert "MODE" not in parameters.to_string()
                 if name == "arpes":

@@ -53,6 +53,23 @@ def run(args, global_args):
     print(f"plugin: {args.message}; debug={global_args['debug']}")
 """,
         "support.py": "VALUE = 42\n",  # Not a command, therefore not registered.
+        "lazy_command.py": """
+help = "Lazy plugin."
+description = "Do not configure unless selected."
+def parser(parser):
+    raise RuntimeError("plugin parser was selected")
+def run(args, global_args):
+    pass
+""",
+        "pass_through.py": """
+help = "Passthrough."
+description = "Accept additional flags."
+unknowns = "remaining"
+def parser(parser):
+    parser.set_defaults(remaining=[])
+def run(args, global_args):
+    print(repr(args.remaining))
+""",
     })
 
     with pytest.raises(SystemExit) as exc:
@@ -61,6 +78,7 @@ def run(args, global_args):
     output = capsys.readouterr().out
     assert "hello-world" in output
     assert "greet" in output
+    assert "lazy-command" in output and "pass-through" in output
     assert "support" not in output
 
     run(["greet", "--message", "from alias"])
@@ -70,41 +88,10 @@ def run(args, global_args):
         run(["hello-world", "--help"])
     assert exc.value.code == 0
     assert "PLUGIN EXTENDED HELP" in capsys.readouterr().out
-
-
-def test_plugin_parsers_are_only_initialized_on_selection(monkeypatch, tmp_path, capsys):
-    _install_plugin(monkeypatch, tmp_path, "ase2sprkkr_plugin_lazy", {
-        "lazy_command.py": """
-help = "Lazy plugin."
-description = "Do not configure unless selected."
-def parser(parser):
-    raise RuntimeError("plugin parser was selected")
-def run(args, global_args):
-    pass
-""",
-    })
-    with pytest.raises(SystemExit) as exc:
-        run(["--help"])
-    assert exc.value.code == 0
-    assert "lazy-command" in capsys.readouterr().out
-
+    run(["pass-through", "--custom-flag", "value"])
+    assert "['--custom-flag', 'value']" in capsys.readouterr().out
     with pytest.raises(RuntimeError, match="plugin parser was selected"):
         run(["lazy-command"])
-
-
-def test_native_names_and_aliases_cannot_be_overridden(monkeypatch, tmp_path, capsys):
-    _install_plugin(monkeypatch, tmp_path, "ase2sprkkr_plugin_conflicts", {
-        "run.py": _COMMAND,
-        "custom.py": 'aliases = ["view"]\n' + _COMMAND,
-        "safe.py": _COMMAND,
-    })
-
-    run(["safe", "--message", "available"])
-    captured = capsys.readouterr()
-    assert "available" in captured.out
-    assert "run" in captured.err
-    assert "view" in captured.err
-    assert "conflicts with an existing command" in captured.err
 
 
 def test_broken_plugin_modules_do_not_hide_working_commands(monkeypatch, tmp_path, capsys):
@@ -112,6 +99,8 @@ def test_broken_plugin_modules_do_not_hide_working_commands(monkeypatch, tmp_pat
         "broken.py": 'raise ImportError("bad optional dependency")\n',
         "incomplete.py": 'help = "Bad"\ndescription = "No run"\ndef parser(p): pass\n',
         "working.py": _COMMAND,
+        "run.py": _COMMAND,
+        "custom.py": 'aliases = ["view"]\n' + _COMMAND,
     })
     # The entry point itself can be invalid independently of its modules.
     invalid = tmp_path / "ase2sprkkr_plugin_invalid_entry-1.0.dist-info"
@@ -129,22 +118,8 @@ def test_broken_plugin_modules_do_not_hide_working_commands(monkeypatch, tmp_pat
     assert "bad optional dependency" in captured.err
     assert "incomplete" in captured.err
     assert "must expose a Python package" in captured.err
-
-
-def test_plugin_unknown_argument_passthrough(monkeypatch, tmp_path, capsys):
-    _install_plugin(monkeypatch, tmp_path, "ase2sprkkr_plugin_pass", {
-        "pass_through.py": """
-help = "Passthrough."
-description = "Accept additional flags."
-unknowns = "remaining"
-def parser(parser):
-    parser.set_defaults(remaining=[])
-def run(args, global_args):
-    print(repr(args.remaining))
-""",
-    })
-    run(["pass-through", "--custom-flag", "value"])
-    assert "['--custom-flag', 'value']" in capsys.readouterr().out
+    assert "run" in captured.err and "view" in captured.err
+    assert "conflicts with an existing command" in captured.err
 
 
 def test_python39_entry_points_mapping_is_supported(monkeypatch, tmp_path, capsys):

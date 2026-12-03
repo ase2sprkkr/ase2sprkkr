@@ -106,20 +106,14 @@ def test_repeated_value_roundtrip(vector, numbered, ordered, values):
 
 
 def test_numbered_if():
-    definition = cd.InputParametersDefinition.definition_from_dict(
-        {
-            "ENERGY": [
-                V("MODE", 0),
-                V(
-                    "KA",
-                    int,
-                    is_repeated=V.Repeated.NUMBERED_IF(
-                        lambda option: option._container["MODE"]() == 1
-                    ),
-                ),
-            ]
-        }
-    )
+    def make_definition(value_type):
+        return cd.InputParametersDefinition.definition_from_dict({"ENERGY": [
+            V("MODE", 0),
+            V("KA", value_type, is_repeated=V.Repeated.NUMBERED_IF(
+                lambda option: option._container["MODE"]() == 1)),
+        ]})
+
+    definition = make_definition(int)
 
     for text, expected, written in (
         ("ENERGY MODE=0 KA1=4", [4], "ENERGY MODE=0 KA=4"),
@@ -153,20 +147,7 @@ def test_numbered_if():
     parameters = copied.read_from_string("ENERGY MODE=1 KA=3")
     assert compact(parameters.to_string()) == "ENERGY MODE=1 KA1=3"
 
-    vector_definition = cd.InputParametersDefinition.definition_from_dict(
-        {
-            "ENERGY": [
-                V("MODE", 0),
-                V(
-                    "KA",
-                    gt.SetOf(int, length=3),
-                    is_repeated=V.Repeated.NUMBERED_IF(
-                        lambda option: option._container["MODE"]() == 1
-                    ),
-                ),
-            ]
-        }
-    )
+    vector_definition = make_definition(gt.SetOf(int, length=3))
     vector = vector_definition.read_from_string("ENERGY MODE=0 KA={1,2,3}")
     assert vector.ENERGY.KA().shape == (1, 3)
     assert compact(vector.to_string()) == "ENERGY MODE=0 KA={1,2,3}"
@@ -212,19 +193,10 @@ def test_sparse_numbered():
         {"ENERGY": {"NE": as_array(1), "Ime": {1: 0.4, 5: 0.8}}},
     )
     check_invalid("ENERGY NE=1 Ime=0.5 Ime=2.0")
-    check_parse(
-        "ENERGY NE=1 Ime=0.5 Ime1=0.4 Ime5=0.8",
-        {
-            "ENERGY": {
-                "NE": as_array(1),
-                "Ime": {"def": 0.5, 1: 0.4, 5: 0.8},
-            }
-        },
-    )
-
     parameters = definition.read_from_file(
         io.StringIO("ENERGY NE=1 Ime=0.5 Ime1=0.4 Ime5=0.8")
     )
+    assert_equal(parameters.ENERGY.NE(), as_array(1))
     assert parameters.ENERGY.Ime() == 0.5
     assert parameters.ENERGY.Ime[5] == 0.8
     assert_equal(parameters.ENERGY.Ime[:], [0.4, 0.5, 0.5, 0.5, 0.8])
@@ -237,9 +209,8 @@ def test_sparse_numbered():
         "ENERGY GRID={3} NE={1} Ime=0.5 Ime1=0.7 Ime5=0.8 Ime9=0.9"
     )
 
-    parameters.ENERGY.Ime[[1, 4, 9]] = 0.2
-    assert_equal(parameters.ENERGY.Ime[1, 5, 9], [0.2, 0.8, 0.2])
     parameters.ENERGY.Ime[[1, 4, 9]] = 0.3
+    assert_equal(parameters.ENERGY.Ime[1, 5, 9], [0.3, 0.8, 0.3])
     assert_equal(parameters.ENERGY.Ime[[1, 5, 9]], [0.3, 0.8, 0.3])
     parameters.ENERGY.Ime[5:9] = 0.2
     assert_equal(parameters.ENERGY.Ime[5:10], [0.2, 0.2, 0.2, 0.2, 0.3])
@@ -258,9 +229,7 @@ def test_sparse_numbered():
     parameters.ENERGY.Ime[1:3] = 7.0
     assert_equal(parameters.ENERGY.Ime[:], [7.0, 7.0, 3.0, 8.0])
 
-    parameters = definition.read_from_file(
-        io.StringIO("ENERGY NE=1 Ime=0.5 Ime1=0.4 Ime5=0.8")
-    )
+    parameters.ENERGY.Ime = {"def": 0.5, 1: 0.4, 5: 0.8}
     with pytest.raises(DataValidityError):
         parameters.ENERGY.Ime = "ss"
     parameters.ENERGY.Ime.set_dangerous("uu")

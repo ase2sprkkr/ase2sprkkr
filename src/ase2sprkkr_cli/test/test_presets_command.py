@@ -28,52 +28,33 @@ def _run_args(*argv):
     return args
 
 
-def test_preset_cli_roundtrip(tmp_path, monkeypatch, capsys):
-    source = InputParameters.for_task("DOS")
-    source.ENERGY.NE.set(417)
-    input_file = tmp_path / "source.inp"
-    source.save_to_file(input_file, validate=False)
-
-    presets.run(_args("create", "dos.my_mesh", str(input_file)), None)
-    assert (tmp_path / "presets" / "input_parameters" / "dos" / "my_mesh.yaml").is_file()
-
-    presets.run(_args("--list", "dos"), None)
-    assert "my_mesh" in capsys.readouterr().out
-    presets.run(_args("list"), None)
-    assert "input_parameters:dos.my_mesh" in capsys.readouterr().out
-    presets.run(_args("show", "my_mesh"), None)
-    assert "417" in capsys.readouterr().out
-    presets.run(_args("delete", "dos.my_mesh"), None)
-    assert not (tmp_path / "presets" / "input_parameters" / "dos" / "my_mesh.yaml").exists()
-
-
-def test_cli_create_from_yaml(tmp_path, monkeypatch, capsys):
-    source = tmp_path / "symmetry.yaml"
-    source.write_text("version: 1\nparameters: {CONTROL: {NOSYM: false}}\n")
-    presets.run(_args("create", "dos.symmetry", str(source)), None)
-    target = InputParameters.for_task("DOS")
-    target.CONTROL.NOSYM = True
-    target.load_preset("symmetry", clear_first=False)
-    assert target.CONTROL.NOSYM() is False
-    capsys.readouterr()
-    presets.run(_args("show", "symmetry"), None)
-    assert "NOSYM: false" in capsys.readouterr().out
-
-
-def test_run_parser_accepts_preset():
-    parser = argparse.ArgumentParser()
-    run.parser(parser)
-    args = parser.parse_args(["sample.pot", "--task", "dos", "--preset", "my_mesh"])
-    assert args.preset == "my_mesh"
-
-
 @pytest.mark.parametrize("task_scoped", [False, True])
-def test_run_preset_is_passed_before_cli_options(tmp_path, monkeypatch, task_scoped):
+def test_preset_cli_lifecycle_and_run_option_precedence(tmp_path, monkeypatch, capsys, task_scoped):
     import ase2sprkkr as package
 
-    preset = InputParameters.for_task("BSFKK" if task_scoped else "DOS")
-    preset.ENERGY.NE.set([1] if task_scoped else 415)
-    preset.save_preset("task:bsfkk.fermi" if task_scoped else "dos.fine")
+    task, mesh = ("BSFKK", 1) if task_scoped else ("DOS", 415)
+    scope, owner, bare = ("task", "bsfkk", "fermi") if task_scoped else ("input_parameters", "dos", "fine")
+    name = f"task:{owner}.{bare}" if task_scoped else f"{owner}.{bare}"
+    qualified = f"{scope}:{owner}.{bare}"
+    preset = InputParameters.for_task(task)
+    preset.ENERGY.NE.set([mesh])
+    input_file = tmp_path / "source.inp"
+    preset.save_to_file(input_file, validate=False)
+    destination = tmp_path / "presets" / scope / owner / f"{bare}.yaml"
+    presets.run(_args("create", name, str(input_file)), None)
+    assert destination.is_file()
+    if task_scoped:
+        presets.run(_args("list", "input_parameters:bsf"), None)
+        assert qualified in capsys.readouterr().out
+        presets.run(_args("list", "task:bsfek"), None)
+        assert qualified not in capsys.readouterr().out
+    else:
+        presets.run(_args("--list", owner), None)
+        assert bare in capsys.readouterr().out
+    presets.run(_args("list"), None)
+    assert qualified in capsys.readouterr().out
+    presets.run(_args("show", bare), None)
+    assert str(mesh) in capsys.readouterr().out
     observed = {}
 
     class FakeCalculator:
@@ -96,7 +77,9 @@ def test_run_preset_is_passed_before_cli_options(tmp_path, monkeypatch, task_sco
     monkeypatch.setattr(package, "SPRKKR", FakeCalculator)
     monkeypatch.setattr(package.Potential, "from_file", lambda *args, **kwargs: sentinel)
     argv = ["--preset", "task:bsfkk.fermi"] if task_scoped else ["--task", "dos", "--preset", "fine", "NE=521"]
-    assert run.run(_run_args("sample.pot", *argv), None) == "success"
+    args = _run_args("sample.pot", *argv)
+    assert args.preset == ("task:bsfkk.fermi" if task_scoped else "fine")
+    assert run.run(args, None) == "success"
     assert observed["potential"] is sentinel
     parameters = observed["input_parameters"]
     if task_scoped:
@@ -105,53 +88,25 @@ def test_run_preset_is_passed_before_cli_options(tmp_path, monkeypatch, task_sco
         assert int(parameters.ENERGY.NE()[0]) == 415
         assert observed["options"] == {"NE": 521}
 
-
-def test_create_invalid_source_is_cli_usage_error(tmp_path, monkeypatch):
-
-    bad = tmp_path / "bad.inp"
-    bad.write_text("ENERGY\n\tNE=NOT_A_NUMBER\n")
-    with pytest.raises(CLIUsageError, match="Preset .* failed"):
-        presets.run(_args("create", "dos.bad", str(bad)), None)
-
-
-def test_missing_show_is_cli_usage_error(tmp_path, monkeypatch):
-
-    with pytest.raises(CLIUsageError, match="Preset .* failed"):
-        presets.run(_args("show", "dos.no_such_preset"), None)
-
-
-def test_cli_task_scoped_create_and_list(tmp_path, monkeypatch, capsys):
-    source = InputParameters.for_task("BSFKK")
-    source.ENERGY.NE.set([1])
-    native = tmp_path / "kk.inp"
-    source.save_to_file(native, validate=False)
-    presets.run(_args("create", "task:bsfkk.fermi", str(native)), None)
-    destination = tmp_path / "presets" / "task" / "bsfkk" / "fermi.yaml"
-    assert destination.is_file()
-
-    presets.run(_args("list", "input_parameters:bsf"), None)
-    assert "task:bsfkk.fermi" in capsys.readouterr().out
-    presets.run(_args("list", "task:bsfek"), None)
-    assert "task:bsfkk.fermi" not in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("case, message", [
-    ("missing", "Cannot load preset"),
-    ("conflict", "explicitly requested"),
-    ("neutral", "select --task"),
-])
-def test_run_rejects_unusable_preset(monkeypatch, case, message):
-    import ase2sprkkr as package
-    monkeypatch.setattr(package.Potential, "from_file", lambda *args, **kwargs: object())
-    if case == "conflict":
-        InputParameters.for_task("BSFKK").save_preset("task:bsfkk.fermi")
-        argv = ["--task", "BSFEK", "--preset", "task:bsfkk.fermi"]
-    elif case == "neutral":
+    if task_scoped:
+        with pytest.raises(CLIUsageError, match="explicitly requested"):
+            run.run(_run_args("sample.pot", "--task", "BSFEK", "--preset", name), None)
         common = InputParameters.for_task("BSFEK")
         common.TAU.NKTAB.set(523)
         common.save_preset("input_parameters:bsf.common")
-        argv = ["--preset", "input_parameters:bsf.common"]
-    else:
-        argv = ["--task", "dos", "--preset", "missing"]
-    with pytest.raises(CLIUsageError, match=message):
-        run.run(_run_args("sample.pot", *argv), None)
+        with pytest.raises(CLIUsageError, match="select --task"):
+            run.run(_run_args("sample.pot", "--preset", "input_parameters:bsf.common"), None)
+    presets.run(_args("delete", name), None)
+    assert not destination.exists()
+    if not task_scoped:
+        with pytest.raises(CLIUsageError, match="Cannot load preset"):
+            run.run(_run_args("sample.pot", "--task", "DOS", "--preset", bare), None)
+
+
+@pytest.mark.parametrize("action", ("create", "show"))
+def test_invalid_preset_cli_usage(tmp_path, action):
+    bad = tmp_path / "bad.inp"
+    bad.write_text("ENERGY\n\tNE=NOT_A_NUMBER\n")
+    argv = ("dos.bad", str(bad)) if action == "create" else ("dos.no_such_preset",)
+    with pytest.raises(CLIUsageError, match="Preset .* failed"):
+        presets.run(_args(action, *argv), None)

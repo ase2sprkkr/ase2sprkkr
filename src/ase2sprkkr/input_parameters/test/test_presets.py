@@ -8,30 +8,6 @@ from ..input_parameters import InputParameters
 from ..presets import PresetStore
 
 
-@pytest.mark.parametrize("clear_first", (False, True))
-def test_sparse_save_and_load(tmp_path, clear_first):
-    store = PresetStore(tmp_path)
-    source = InputParameters.for_task("DOS")
-    source.ENERGY.NE.set(341)
-    source.TAU.NKTAB.set(250)
-    path = source.save_preset("mesh", store=store)
-    assert path == tmp_path / "input_parameters" / "dos" / "mesh.yaml"
-    assert YAML(typ="safe").load(path) == {
-        "version": 1, "parameters": {"ENERGY": {"NE": [341]}, "TAU": {"NKTAB": 250}},
-    }
-    target = InputParameters.for_task("DOS")
-    target.TAU.NKTAB.set(123)
-    target.ENERGY.NE.set(444)
-    target.CONTROL.PRINT.set(3)
-    target.load_preset("mesh", clear_first=clear_first, store=store)
-    assert int(np.asarray(target.ENERGY.NE()).flat[0]) == 341
-    assert target.TAU.NKTAB() == 250
-    if clear_first:
-        assert not target.CONTROL.PRINT.is_set()
-    else:
-        assert target.CONTROL.PRINT() == 3
-
-
 def test_numbered_array_values_keep_indices_and_default(tmp_path):
     store = PresetStore(tmp_path)
     source = InputParameters.for_task("SCF")
@@ -89,20 +65,6 @@ def test_ambiguous_name_and_cross_schema_rejected(tmp_path):
         dos.load_preset("scf.same", store=store)
 
 
-def test_invalid_fragment_is_atomic(tmp_path):
-    store = PresetStore(tmp_path)
-    path = InputParameters.for_task("DOS").save_preset("task:dos.bad", store=store)
-    path.write_text(
-        "version: 1\nparameters: {TAU: {NKTAB: 678}, ENERGY: {NE: NOT_A_NUMBER}}\n"
-    )
-    target = InputParameters.for_task("DOS")
-    target.TAU.NKTAB = 345
-    before = target.as_dict(only_changed="explicit")
-    with pytest.raises(DataValidityError):
-        target.load_preset("bad", store=store)
-    assert target.as_dict(only_changed="explicit") == before
-
-
 @pytest.mark.parametrize(("task", "flag", "default"), [
     ("DOS", "NOSYM", False),
     ("POSANI", "RDTAU", True),
@@ -129,8 +91,13 @@ def test_explicit_false_clears_flag_when_merging_or_replacing(tmp_path, task, fl
 
 
 @pytest.mark.parametrize("clear_first", [False, True])
-def test_null_assignments_are_omitted_when_applying_or_importing(tmp_path, clear_first):
-    store = PresetStore(tmp_path)
+def test_null_assignments_are_omitted_when_applying_or_importing(tmp_path, monkeypatch, capsys, clear_first):
+    from ase2sprkkr.input_parameters import presets as preset_module
+    from ase2sprkkr_cli.commands import presets as command
+    from argparse import ArgumentParser
+
+    monkeypatch.setattr(preset_module, "user_preferences_directory", lambda: str(tmp_path))
+    store = PresetStore()
     path = InputParameters.for_task("DOS").save_preset("direct", store=store)
     path.write_text(
         "version: 1\nparameters:\n"
@@ -138,7 +105,16 @@ def test_null_assignments_are_omitted_when_applying_or_importing(tmp_path, clear
         "  MODE: {SOC: {2: null}}\n"
         "  TAU: null\n"
     )
-    imported = store.import_yaml("dos.imported", path)
+    if clear_first:
+        parser = ArgumentParser()
+        command.parser(parser)
+        command.run(parser.parse_args(["create", "dos.imported", str(path)]), None)
+        imported = store.resolve("dos.imported")
+        capsys.readouterr()
+        command.run(parser.parse_args(["show", "imported"]), None)
+        assert "NONMAG: false" in capsys.readouterr().out
+    else:
+        imported = store.import_yaml("dos.imported", path)
     assert YAML(typ="safe").load(imported)["parameters"] == {
         "CONTROL": {"NONMAG": False, "PRINT": 0, "ADSI": ""},
     }
@@ -171,52 +147,60 @@ def test_structural_info_and_unrelated_values(tmp_path, clear_first, load_struct
                          CLUTYPE="embedded", POTFIL_CLU="from.clu", SFNFIL="from.shp")
     target_values = dict(DATASET="CURRENT", ADSI="KEEP", POTFIL="keep.pot",
                          CLUTYPE="embedded", POTFIL_CLU="keep.clu", SFNFIL="keep.shp")
+    source.ENERGY.NE.set(341)
+    source.TAU.NKTAB.set(250)
+    path = source.save_preset("mesh", store=store)
+    assert path == tmp_path / "input_parameters" / "dos" / "mesh.yaml"
+    assert YAML(typ="safe").load(path) == {
+        "version": 1, "parameters": {"ENERGY": {"NE": [341]}, "TAU": {"NKTAB": 250}},
+    }
     for params, values in ((source, source_values), (target, target_values)):
         for name, value in values.items():
             params.CONTROL[name].set(value)
-    source.ENERGY.NE.set(419)
-    source.save_preset("with_paths", store=store)
-    target.TAU.NKTAB.set(681)
+    target.TAU.NKTAB.set(123)
+    target.ENERGY.NE.set(444)
+    target.CONTROL.PRINT.set(3)
+    path = source.save_preset("with_paths", store=store)
+    assert path == tmp_path / "input_parameters" / "dos" / "with_paths.yaml"
     target.load_preset("with_paths", clear_first=clear_first,
                        load_structural_info=load_structural_info, store=store)
     for name, expected in (source_values if load_structural_info else target_values).items():
         assert target.CONTROL[name]() == expected
-    assert int(np.asarray(target.ENERGY.NE()).flat[0]) == 419
-    assert target.TAU.NKTAB() == (250 if clear_first else 681)
+    assert int(np.asarray(target.ENERGY.NE()).flat[0]) == 341
+    assert target.TAU.NKTAB() == 250
+    if clear_first:
+        assert not target.CONTROL.PRINT.is_set()
+        if not load_structural_info:
+            # Lowercase structural keys are filtered the same way.
+            path.write_text("version: 1\nparameters: {control: {dataset: other, NOSYM: false}}\n")
+            target.CONTROL.NOSYM = True
+            target.load_preset("with_paths", store=store)
+            assert target.CONTROL.DATASET() == target_values["DATASET"]
+            assert target.CONTROL.NOSYM() is False
+    else:
+        assert target.CONTROL.PRINT() == 3
 
 
-def test_structural_info_filter_handles_case_insensitive_yaml_keys(tmp_path):
-    store = PresetStore(tmp_path)
-    source = InputParameters.for_task("DOS")
-    path = source.save_preset("mesh", store=store)
-    path.write_text(
-        "version: 1\nparameters: {control: {dataset: other, NOSYM: false}}\n"
-    )
-    source.CONTROL.DATASET = "original"
-    source.CONTROL.NOSYM = True
-    source.load_preset("mesh", store=store)
-    assert source.CONTROL.DATASET() == "original"
-    assert source.CONTROL.NOSYM() is False
-
-
-@pytest.mark.parametrize(("document", "error"), [
-    ("version: [\n", "Invalid preset YAML"),
-    ("version: 2\nparameters: {}\n", "Unsupported preset version"),
-    ("version: 1\nparameters: {TAU: {}, TAU: {}}\n", "Invalid preset YAML"),
-    ("version: 1\nparameters: {CONTROL.DATASET: other}\n", "grouped by section name"),
+@pytest.mark.parametrize(("document", "error_type", "message"), [
+    ("version: [\n", ValueError, "Invalid preset YAML"),
+    ("version: 2\nparameters: {}\n", ValueError, "Unsupported preset version"),
+    ("version: 1\nparameters: {TAU: {}, TAU: {}}\n", ValueError, "Invalid preset YAML"),
+    ("version: 1\nparameters: {CONTROL.DATASET: other}\n", ValueError, "grouped by section name"),
+    ("version: 1\nparameters: {TAU: {NKTAB: 678}, ENERGY: {NE: NOT_A_NUMBER}}\n",
+     DataValidityError, None),
 ])
-def test_malformed_preset_keeps_all_existing_values(tmp_path, document, error):
+def test_invalid_preset_keeps_all_existing_values(tmp_path, document, error_type, message):
     store = PresetStore(tmp_path)
-    source = InputParameters.for_task("DOS")
-    source.save_preset("bad", store=store)
-    store.resolve("dos.bad").write_text(document)
+    name = "task:dos.bad" if error_type is DataValidityError else "dos.bad"
+    InputParameters.for_task("DOS").save_preset(name, store=store).write_text(document)
     target = InputParameters.for_task("DOS")
     target.ENERGY.NE.set(317)
     target.CONTROL.POTFIL.set("original.pot")
-    with pytest.raises(ValueError, match=error):
+    target.TAU.NKTAB.set(345)
+    before = target.as_dict(only_changed="explicit")
+    with pytest.raises(error_type, match=message):
         target.load_preset("bad", store=store)
-    assert int(np.asarray(target.ENERGY.NE()).flat[0]) == 317
-    assert str(target.CONTROL.POTFIL()) == "original.pot"
+    assert target.as_dict(only_changed="explicit") == before
 
 
 def test_scoped_storage_and_contextual_discovery(tmp_path):
@@ -226,13 +210,16 @@ def test_scoped_storage_and_contextual_discovery(tmp_path):
     neutral.save_preset("common", store=store)
     assert (tmp_path / "input_parameters" / "bsf" / "common.yaml").is_file()
 
-    ek = InputParameters.for_task("BSFEK")
+    ek = InputParameters.for_definition("BSF")
+    assert ek.requested_task_name is None
     ek.ENERGY.NE.set([300])
+    assert ek.task_name == "BSFEK"
     ek.save_preset("mesh", store=store)
     assert (tmp_path / "task" / "bsfek" / "mesh.yaml").is_file()
 
     kk = InputParameters.for_task("BSFKK")
     kk.ENERGY.NE.set([1])
+    kk.TASK.NK1.set(211)
     kk.save_preset("mesh", store=store)
     assert (tmp_path / "task" / "bsfkk" / "mesh.yaml").is_file()
 
@@ -248,56 +235,52 @@ def test_scoped_storage_and_contextual_discovery(tmp_path):
     with pytest.raises(ValueError, match="ambiguous"):
         store.resolve("mesh", definition="bsf")
     assert store.resolve("mesh", task="bsfkk").parent.name == "bsfkk"
-
-
-@pytest.mark.parametrize("mode", ("replace", "merge", "required"))
-def test_task_preset_switches_effective_task_only_on_allowed_replace(tmp_path, mode):
-    store = PresetStore(tmp_path)
-    kk = InputParameters.for_task("BSFKK")
-    kk.ENERGY.NE.set([1])
-    kk.TASK.NK1.set(211)
-    kk.save_preset("task:bsfkk.fermi", store=store)
-    ip = InputParameters.for_task("BSFEK") if mode == "required" else InputParameters.for_definition("BSF")
-    ip.ENERGY.NE.set([3])
-    ip.CONTROL.POTFIL.set("keep.pot")
-    before = ip.requested_task_name
-    if mode == "replace":
-        ip.load_preset("task:bsfkk.fermi", store=store)
-        assert ip.task_name == ip.requested_task_name == "BSFKK"
-        assert int(np.asarray(ip.ENERGY.NE()).flat[0]) == 1
-        assert ip.TASK.NK1() == 211
-    else:
-        kwargs = dict(clear_first=False) if mode == "merge" else dict(required_task="BSFEK")
-        with pytest.raises(ValueError, match="Merging" if mode == "merge" else "explicitly requested"):
-            ip.load_preset("task:bsfkk.fermi", store=store, **kwargs)
-        assert ip.task_name == "BSFEK"
-        assert ip.requested_task_name == before
-        assert int(np.asarray(ip.ENERGY.NE()).flat[0]) == 3
-    assert ip.CONTROL.POTFIL() == "keep.pot"
-
-
-def test_neutral_scope_preserves_current_effective_task_after_reset(tmp_path):
-    store = PresetStore(tmp_path)
-    neutral = InputParameters.for_definition("BSF")
-    neutral.TAU.NKTAB.set(504)
-    neutral.save_preset("input_parameters:bsf.shared", store=store)
+    ip = InputParameters.for_definition("BSF")
+    assert ip.requested_task_name is None
+    ip.load_preset("task:bsfek.mesh", store=store)
+    assert ip.task_name == "BSFEK"
     ip = InputParameters.for_definition("BSF")
     ip.ENERGY.NE.set([275])
-    assert ip.requested_task_name is None
-    ip.load_preset("input_parameters:bsf.shared", store=store)
-    assert ip.task_name == "BSFEK"
-    assert ip.requested_task_name == "BSFEK"
-    assert ip.TAU.NKTAB() == 504
-    assert int(np.asarray(ip.ENERGY.NE()).flat[0]) > 1
-
-
-def test_neutral_scope_rejects_task_selecting_values(tmp_path):
-    store = PresetStore(tmp_path)
-    ek = InputParameters.for_task("BSFEK")
-    ek.ENERGY.NE.set([280])
+    ip.load_preset("input_parameters:bsf.common", store=store)
+    assert ip.task_name == ip.requested_task_name == "BSFEK"
+    assert ip.TAU.NKTAB() == 542 and int(np.asarray(ip.ENERGY.NE()).flat[0]) > 1
+    ip.ENERGY.NE.set([280])
     with pytest.raises(ValueError, match="specific task"):
-        ek.save_preset("input_parameters:bsf.invalid", store=store)
+        ip.save_preset("input_parameters:bsf.invalid", store=store)
     assert not (tmp_path / "input_parameters" / "bsf" / "invalid.yaml").exists()
+    with pytest.raises(ValueError, match="Cannot save"):
+        ip.save_preset("task:bsfkk.invalid", store=store)
+
+    # A rejected merge must leave the neutral object available for replacement.
+    ip = InputParameters.for_definition("BSF")
+    ip.ENERGY.NE.set([3])
+    ip.CONTROL.POTFIL.set("keep.pot")
+    with pytest.raises(ValueError, match="Merging"):
+        ip.load_preset("task:bsfkk.mesh", clear_first=False, store=store)
+    assert ip.task_name == "BSFEK" and ip.requested_task_name is None
+    assert int(np.asarray(ip.ENERGY.NE()).flat[0]) == 3
+    assert ip.CONTROL.POTFIL() == "keep.pot"
+    ip.load_preset("task:bsfkk.mesh", store=store)
+    assert ip.task_name == ip.requested_task_name == "BSFKK"
+    assert int(np.asarray(ip.ENERGY.NE()).flat[0]) == 1
+    assert ip.TASK.NK1() == 211
+    assert ip.CONTROL.POTFIL() == "keep.pot"
+
+    ek = InputParameters.for_task("BSFEK")
+    ek.ENERGY.NE.set([3])
+    ek.CONTROL.POTFIL.set("keep.pot")
+    before = ek.requested_task_name
+    with pytest.raises(ValueError, match="explicitly requested"):
+        ek.load_preset("task:bsfkk.mesh", required_task="BSFEK", store=store)
+    assert ek.task_name == "BSFEK" and ek.requested_task_name == before
+    assert int(np.asarray(ek.ENERGY.NE()).flat[0]) == 3
+    assert ek.CONTROL.POTFIL() == "keep.pot"
+
+    common = store.resolve("input_parameters:bsf.common")
+    common.write_text("version: 1\nparameters: {ENERGY: {NE: [300]}}\n")
+    with pytest.raises(ValueError, match="not neutral"):
+        kk.load_preset("input_parameters:bsf.common", store=store)
+    assert kk.task_name == "BSFKK"
 
 
 def test_jxc_dmi_colliding_name_requires_explicit_scope(tmp_path):
@@ -321,41 +304,3 @@ def test_jxc_dmi_colliding_name_requires_explicit_scope(tmp_path):
         "task:dmi.dm",
         "task:jxc.shared",
     )
-
-
-def test_wrong_scope_cannot_mask_wrong_effective_task(tmp_path):
-    store = PresetStore(tmp_path)
-    ek = InputParameters.for_task("BSFEK")
-    ek.ENERGY.NE.set([220])
-    with pytest.raises(ValueError, match="Cannot save"):
-        ek.save_preset("task:bsfkk.invalid", store=store)
-
-
-def test_modified_ipd_preset_is_revalidated_on_load(tmp_path):
-    store = PresetStore(tmp_path)
-    source = InputParameters.for_definition("BSF")
-    source.TAU.NKTAB.set(550)
-    source.save_preset("input_parameters:bsf.neutral", store=store)
-    store.resolve("input_parameters:bsf.neutral").write_text(
-        "version: 1\nparameters: {ENERGY: {NE: [300]}}\n"
-    )
-    target = InputParameters.for_task("BSFKK")
-    assert target.task_name == "BSFKK"
-    with pytest.raises(ValueError, match="not neutral"):
-        target.load_preset("input_parameters:bsf.neutral", store=store)
-    assert target.task_name == "BSFKK"
-
-
-def test_task_inferred_from_ne_controls_automatic_scope(tmp_path):
-    store = PresetStore(tmp_path)
-    source = InputParameters.for_definition("BSF")
-    assert source.requested_task_name is None
-    source.ENERGY.NE.set([2])
-    assert source.task_name == "BSFEK"
-    source.save_preset("from_ne", store=store)
-    assert (tmp_path / "task" / "bsfek" / "from_ne.yaml").is_file()
-
-    target = InputParameters.for_definition("BSF")
-    assert target.requested_task_name is None
-    target.load_preset("task:bsfek.from_ne", store=store)
-    assert target.task_name == "BSFEK"
