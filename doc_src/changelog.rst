@@ -10,7 +10,7 @@ Unreleased (develop)
 * Removed deprecated single-spectrum accessors ``ArpesResult.spc`` and
   ``arpes``. Select a spectrum explicitly using ``result.spectra``.
 
-* Requires KKRunner 0.2.0 beta5 for staged input-version identities and
+* Requires KKRunner 0.4.0 beta2 for staged input-version identities and
   pre-submission validation. Embedded calculations now stage both host and
   cluster potentials, and file-backed inputs are parsed only once.
 * The supervised backend is named ``kkrunner`` (not ``process``).

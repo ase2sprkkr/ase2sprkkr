@@ -11,7 +11,7 @@ ase2sprkkr = "ase2sprkkr_cli.main:run"
 
 [project]
 name = "ase2sprkkr"
-version = "4.0.0-beta7"
+version = "4.0.0-beta8"
 requires-python = ">=3.9"
 authors = [
   { name = "Matyáš Novák", email = "novakmat@fzu.cz" },
@@ -24,7 +24,7 @@ description = "Wrapper/calculator for SPR-KKR to be used within ASE (Atomic Simu
 license-files = ["LICENCE"]
 
 dependencies = [
-    "kkrunner>=0.4.0b1,<0.5",
+    "kkrunner>=0.4.0b2,<0.5",
     "ase>=3.22.0",
 		"colorama",
     "spglib",
@@ -64,7 +64,7 @@ plot = [
     "scikit-image",
 ]
 psij = [
-    "kkrunner[psij]>=0.4.0b1,<0.5",
+    "kkrunner[psij]>=0.4.0b2,<0.5",
 ]
 
 [project.urls]
