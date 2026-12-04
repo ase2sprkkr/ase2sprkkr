@@ -300,11 +300,12 @@ class ResultLoader:
 
         if output is not None and result.produces_potential and "converged" in result.files:
             # Only scientific ownership needs selected membership before capture.
-            selection = materialize_local_manifest(selection, require_outputs=result.return_code == 0)
+            selection = materialize_local_manifest(selection, require_outputs=result.return_code == 0,
+                                                   directory=result.directory)
             self._attribute_converged(result, output, selection, excluded)
         try:
             manifest = capture_local_manifest(selection, versions=versions, excluded=excluded,
-                                              require_outputs=result.return_code == 0)
+                                              require_outputs=result.return_code == 0, directory=result.directory)
         except OSError as exc:
             raise _FileChangedDuringReadError(f"File changed after parsing or could not be captured: {exc}") from exc
         for entry in manifest.versioned_entries():
