@@ -179,7 +179,10 @@ def test_remote_executor_over_ssh(tmp_path, ssh_target, slurm):
     assert runner.record.execution.target.host == host
     assert runner.record.execution.directory.target == remote_root + "/calculation"
     assert runner.state.value == "finished"
-    assert result.return_code == 0
+    assert result.return_code == runner.record.return_code
+    # PSI/J can report COMPLETED without an exit code after attachment.
+    # Preserve missing native evidence; do not accept a known nonzero code.
+    assert result.return_code in ((0, None) if slurm else (0,))
     assert len(result.iterations) > 0
     if slurm:
         assert len(result.iterations) == 2

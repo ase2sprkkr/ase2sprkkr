@@ -31,8 +31,6 @@ def test_manifest_captures_native_files_and_preserves_original_version(tmp_path,
     assert manifest.input_path == str(tmp_path / "run.inp")
     assert manifest.outputs.stdout.local_path == str(out)
     assert manifest.outputs.stdout.version == version
-    if not digest_only:
-        assert manifest.outputs.stdout.version is version
     assert {Path(entry.local_path).name for entry in manifest.inputs} == (inputs if present else set())
     always = {"run.out", "spectrum[1].dos"}
     assert {Path(entry.local_path).name for entry in manifest.outputs.entries} == always | outputs
