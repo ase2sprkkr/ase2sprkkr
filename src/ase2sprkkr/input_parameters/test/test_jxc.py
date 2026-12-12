@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from ase2sprkkr.common.warnings import DataValidityError, DataValidityErrors
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
@@ -22,3 +24,11 @@ def test_cluster_options(tmp_path, task, shells):
     p.TASK.EXCLUDE = ["Ni"]
     with pytest.raises(DataValidityError, match="mutually exclusive"):
         p.validate("save")
+
+
+def test_copied_definition_initializes_from_result():
+    definition = InputParameters.definition("JXC").copy()
+    parameters = definition.create_object()
+    result = SimpleNamespace(last_iteration=SimpleNamespace(energy=SimpleNamespace(EMIN=lambda: -0.35)))
+    definition.initialize_from_result(parameters, result)
+    assert parameters.ENERGY.EMIN() == -0.35

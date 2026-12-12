@@ -1,7 +1,7 @@
 """Canonical JXC task using the common JXC/DMI input schema."""
 
 from ..task_definition import TaskDefinition, TaskFile
-from ..definitions.jxc import coupling_files
+from ...sprkkr.jxc import coupling_files
 
 
 task = TaskDefinition(

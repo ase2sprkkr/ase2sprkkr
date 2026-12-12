@@ -186,8 +186,8 @@ class JxcOutputParser(SprKkrOutputParser):
 
         if match := self._file_line.match(line):
             filename = match.group("file").decode("utf8", errors="replace")
-            from ...input_parameters.definitions.jxc import jxc_file_kind
-            file_type = jxc_file_kind(filename)
+            from ...sprkkr.jxc import coupling_result_name
+            file_type = coupling_result_name(filename)
             if file_type is None:
                 # A different supported JXC variant may write other files.
                 # Unrecognized names must not be treated as parser errors.

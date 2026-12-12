@@ -394,9 +394,10 @@ class InputParametersDefinition(ConfigurationFileDefinition):
     """
 
     @add_to_signature(ConfigurationFileDefinition.__init__)
-    def __init__(self, name, members=[], task_name=None, **kwargs):
-        """Optionally specify the effective task name or a callback over InputParameters."""
+    def __init__(self, name, members=[], task_name=None, initialize_from_result=None, **kwargs):
+        """Optionally specify the effective task name and a result initialization callback."""
         self.task_name = task_name
+        self._initialize_from_result = initialize_from_result
         super().__init__(name, members, **kwargs)
 
     def accepted_task_selectors(self):
@@ -470,6 +471,8 @@ class InputParametersDefinition(ConfigurationFileDefinition):
 
     def initialize_from_result(self, parameters, result):
         """Initialize instance-specific defaults derived from a previous result."""
+        if self._initialize_from_result is not None:
+            self._initialize_from_result(parameters, result)
 
     @classmethod
     @cache

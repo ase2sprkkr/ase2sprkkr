@@ -1,72 +1,25 @@
 """JXC task definition."""
 
+from ...common.configuration_expressions import Value
 from ...common.generated_configuration_definitions import GeneratedValueDefinition
 from ...common.grammar_types import flag, Integer, SetOf
 from ...common.warnings import DataValidityError, only_complete
 from ..input_parameters_definitions import (
     InputParametersDefinition, InputValueDefinition as V, InputSectionDefinition as Section,
 )
-from ..task_file import TaskFile
-from .shared.filenames import dataset_adsi
+from ..expressions import RequestedTask
 from .sections import CONTROL, TAU, ENERGY, SITES, STRCONST, MODE
-
-
-_COUPLING_FILES = {
-    "_J_ij.dat": "jxc", "_JJij.dat": "jxc", "_XCPLTEN_Jij.dat": "jxc",
-    "_XCPLTEN_Dij.dat": "dij", "_DMIVEC_Dij.dat": "dmi",
-    "_Dij_x.dat": "dmi_x", "_Dij_y.dat": "dmi_y", "_Dij_z.dat": "dmi_z",
-}
-
-
-def jxc_file_kind(filename):
-    """Recognize the same native files when reading an existing OUT."""
-    name = filename.lower()
-    return next((key for suffix, key in _COUPLING_FILES.items()
-                 if name.endswith(suffix.lower())), None)
-
-
-def _coupling_file(dataset, suffix):
-    return TaskFile(dataset + suffix, type="jxc",
-                    result_name=_COUPLING_FILES[suffix])
-
-
-def coupling_files(parameters):
-    dataset = dataset_adsi(parameters)
-    if parameters.CONTROL.CLUTYPE() == "embedded":
-        # CLUXCPLTENSOR writes both exchange and DM-vector outputs even
-        # when only DMI is requested; the names differ from periodic KKRGEN.
-        yield _coupling_file(dataset, "_JJij.dat")
-        yield TaskFile(f"{dataset}_Jij_*.agr", kind="pattern")
-        for axis in "xyz":
-            yield _coupling_file(dataset, f"_Dij_{axis}.dat")
-        yield TaskFile(f"{dataset}_Dij_[xyz]_*.agr", kind="pattern")
-        return
-
-    if parameters.TASK.JXC():
-        if parameters.MODE.MODE() == "SP-SREL":
-            yield _coupling_file(dataset, "_J_ij.dat")
-            yield TaskFile(f"{dataset}_Jij_*.agr", kind="pattern")
-        else:
-            yield _coupling_file(dataset, "_XCPLTEN_Jij.dat")
-            yield TaskFile(f"{dataset}_XCPLTEN_Jij_*.agr", kind="pattern")
-            yield _coupling_file(dataset, "_XCPLTEN_Dij.dat")
-            yield TaskFile(f"{dataset}_XCPLTEN_Dij_[xyz]_*.agr", kind="pattern")
-    if parameters.TASK.DMI():
-        yield _coupling_file(dataset, "_DMIVEC_Dij.dat")
-        yield TaskFile(f"{dataset}_DMIVEC_Dij_[xyz]_*.agr", kind="pattern")
 
 
 task_selectors = ("JXC", "DMI")
 
 
-class JxcInputParametersDefinition(InputParametersDefinition):
-
-    def initialize_from_result(self, parameters, result):
-        parameters.ENERGY.EMIN.set_default(result.last_iteration.energy.EMIN())
+def _initialize_from_result(parameters, result):
+    parameters.ENERGY.EMIN.set_default(result.last_iteration.energy.EMIN())
 
 
 def definition():
-    schema = JxcInputParametersDefinition(
+    schema = InputParametersDefinition(
         "jxc",
         [
             CONTROL("JXC"),
@@ -79,7 +32,7 @@ def definition():
                 [
                     V("JXC", flag, default_value=_jxc_default, is_required=False,
                       info="Calculate exchange couplings and exchange tensor."),
-                    V("DMI", flag, default_value=_dmi_default, is_required=False,
+                    V("DMI", flag, default_value=RequestedTask("DMI"), is_required=False,
                       info="Calculate Dzyaloshinskii-Moriya interaction vectors."),
                     GeneratedValueDefinition("TASK", _selected_task_name),
                     V("HFF", False, info="Enable the hyperfine-field calculation."),
@@ -101,7 +54,8 @@ def definition():
             ),
             SITES(),
         ],
-        task_name=_task_name,
+        task_name=Value("TASK.TASK"),
+        initialize_from_result=_initialize_from_result,
         info="JXC / DMI",
         validators=_validate_jxc,
         description="Magnetic E-INTEGRAL JXC/DMI: periodic FREL tensor and DMIVECTOR "
@@ -112,33 +66,16 @@ def definition():
     return schema
 
 
-def _requested_task_name(option):
-    return option._root.requested_task_name
-
-
 def _jxc_default(option):
     """Use the requested task for new inputs; infer native DMI-only on read."""
-    requested = _requested_task_name(option)
+    requested = option._root.requested_task_name
     if requested is not None:
         return requested == "JXC"
     return not option._parent.DMI()
 
 
-def _dmi_default(option):
-    return _requested_task_name(option) == "DMI"
-
-
-def _task_name(parameters):
-    """Identify DMI-only or JXC (including combined runs)."""
-    return _selected_task_name(parameters.TASK)
-
-
 def _selected_task_name(section):
-    if section.JXC():
-        return "JXC"
-    if section.DMI():
-        return "DMI"
-    return "JXC"
+    return "JXC" if section.JXC() or not section.DMI() else "DMI"
 
 
 def _jxc_mode_warning_condition(option, why):
