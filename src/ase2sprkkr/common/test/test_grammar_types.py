@@ -608,6 +608,7 @@ def test_single_precision_numeric_conversion(value, canonical):
     assert value_type.validate(value)
     converted = value_type.convert(value)
     assert type(converted) is canonical and converted == value
+    assert value_type.parse(value_type.string(converted)) == converted
 
 
 def test_energy_bounds_use_default_units():
@@ -646,3 +647,13 @@ def test_structural_and_validation_length():
     ):
         with pytest.raises(pyparsing.ParseException):
             fixed.grammar(defer_validation=True).parse_string(text, parse_all=True)
+
+
+@pytest.mark.parametrize("value_type", [gt.Real(gt=0, lt=2), gt.Energy(gt=0, lt=2), gt.Integer(gt=0, lt=2)])
+def test_exclusive_numeric_bounds(value_type):
+    value_type.validate(value_type.convert(1. if isinstance(value_type, gt.Real) else 1))
+    for value in (0, 2):
+        with pytest.raises(ValueError, match="strictly"):
+            value_type.validate(value_type.convert(float(value) if isinstance(value_type, gt.Real) else value))
+        with pytest.raises(pyparsing.ParseException):
+            value_type.parse(str(value))

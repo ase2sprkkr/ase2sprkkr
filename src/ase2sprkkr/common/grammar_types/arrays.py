@@ -382,7 +382,10 @@ class Complex(TypedGrammarType):
         return "{complex (as 2 reals)}"
 
     def _string(self, val):
-        return real._string(val.real) + " " + real._string(val.imag)
+        # Native fields can touch when the second component has a sign.
+        # Always separate the components when writing an unrestricted pair.
+        delimiter = self.data.delimiter_str or " "
+        return delimiter.join(self.data.type.string(v) for v in (val.real, val.imag))
 
     __str__ = GrammarType.__str__
 

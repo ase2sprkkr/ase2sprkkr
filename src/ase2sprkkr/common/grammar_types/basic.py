@@ -37,7 +37,7 @@ class Number(TypedGrammarType):
     """Base class for a number - descendants of this class can have minimal and/or maximal possible value."""
 
     @add_to_signature(GrammarType.__init__)
-    def __init__(self, min: Optional[int] = None, max: Optional[int] = None, *args, **kwargs):
+    def __init__(self, min: Optional[float] = None, max: Optional[float] = None, *args, gt=None, lt=None, **kwargs):
         """
         Parameters
         ----------
@@ -46,9 +46,14 @@ class Number(TypedGrammarType):
 
         max:
           Maximal allowed value.
+
+        gt, lt:
+          Exclusive lower and upper bounds, respectively.
         """
         self.min = min
         self.max = max
+        self.gt = gt
+        self.lt = lt
         super().__init__(*args, **kwargs)
 
     @add_to_parent_validation
@@ -57,6 +62,10 @@ class Number(TypedGrammarType):
             return f"A value greater that or equal to {self.min} is required, {value} have been given."
         if self.max is not None and self.max < value:
             return f"A value less than or equal to {self.max} is required, {value} have been given."
+        if self.gt is not None and value <= self.gt:
+            return f"A value strictly greater than {self.gt} is required, {value} given."
+        if self.lt is not None and value >= self.lt:
+            return f"A value strictly less than {self.lt} is required, {value} given."
         return True
 
 
