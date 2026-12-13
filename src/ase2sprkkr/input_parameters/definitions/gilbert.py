@@ -56,22 +56,19 @@ def _validate_lattice_temperatures(task, low, high, count, temperature_scan):
     no_vibrations = (task.NVIBRA(allow_dangerous=False) in (None, 1)
                      and task.INITSVEC(allow_dangerous=False) in (None, 0)
                      and not (task.NVIBRA.is_dangerous() or task.INITSVEC.is_dangerous()))
-    if no_vibrations and low is not None and low > 1e-6:
-        # A positive starting temperature requires lattice displacements.
+    if low is None:
+        return
+    if no_vibrations and low > 1e-6:
         yield DataValidityError("Lattice-only temperatures require NVIBRA>1 or INITSVEC=1 when TMPMIN>1e-6 K.")
-        return
-    if not temperature_scan or low is None or low == high:
-        return
-    if no_vibrations:
-        yield DataValidityWarning("SPR-KKR does not advance temperatures without lattice vibrations "
-                                  "or SETFLUCT. Set NVIBRA>1 or INITSVEC=1 for thermal displacements; "
-                                  "use SETFLUCT=MLIN with NFPHI=1 for a regular temperature mesh.")
-        return
-    # The lattice-only temperature mesh advances only below 1 K.
-    penultimate_temperature = high - (high - low) / (count - 1)
-    if max(low, penultimate_temperature) >= 1:
-        yield DataValidityWarning("SPR-KKR may repeat temperatures in a lattice-only mesh. "
-                                  "Use SETFLUCT=MLIN with NFPHI=1 instead.")
+    elif temperature_scan and low != high:
+        if no_vibrations:
+            yield DataValidityWarning("SPR-KKR does not advance temperatures without lattice vibrations "
+                                      "or SETFLUCT. Set NVIBRA>1 or INITSVEC=1 for thermal displacements; "
+                                      "use SETFLUCT=MLIN with NFPHI=1 for a regular temperature mesh.")
+        # The lattice-only temperature mesh advances only below 1 K.
+        elif max(low, high - (high - low) / (count - 1)) >= 1:
+            yield DataValidityWarning("SPR-KKR may repeat temperatures in a lattice-only mesh. "
+                                      "Use SETFLUCT=MLIN with NFPHI=1 instead.")
 
 
 def _validate_mlin(task, low, high, count, temperature_scan):
