@@ -16,13 +16,16 @@ def test_compton_momentum_grid(tmp_path):
     task.set(PNVEC=[0., 0., 1.], PPVEC1=[1., 0., 1.])
     with pytest.raises(DataValidityError, match="perpendicular"):
         p.validate("save")
+    task.PNVEC.clear()
     task.set(PPVEC1=[1., 0., 0.], PPVEC2=[0., 1., 0.])
-    with pytest.raises(DataValidityError, match="PPVEC2 is ignored"):
-        p.validate("save")
-    task.PPVEC2.clear()
+    task.PNVEC = [0., 0., 1.]
+    with pytest.warns(DataValidityWarning, match="PPVEC2 is inactive"):
+        assert "PPVEC2=" not in p.to_string(validate=True)
     task.SHIFT = "SHFT"
-    with pytest.raises(DataValidityError, match="odd"):
+    with pytest.warns(DataValidityWarning, match="49 points instead of 50"):
         p.validate("save")
+    task.PNVEC.clear()
+    assert_equal(task.PPVEC2(), [0., 1., 0.])
     task.set(NPN=51, NPP=51, MEMODE=2)
     p.CONTROL.NONMAG = True
     p.TAU.set(TAUDIR="Fe.tau.dir", TAUPATH="cache")
@@ -40,20 +43,18 @@ def test_compton_momentum_grid(tmp_path):
     assert parsed.to_string() == text
     assert_equal(parsed.to_dict(), p.to_dict())
 
-    task.PNVEC.clear()
-    task.PPVEC2 = [0., 1., 0.]
-    p.validate("save")
     task.SHIFT = "SHFT_PP"
     task.NPN = 50
     p.validate("save")
     task.SHIFT = "SHFT_PN"
-    with pytest.raises(DataValidityError, match="odd"):
+    with pytest.warns(DataValidityWarning, match="49 points instead of 50"):
         p.validate("save")
     task.SHIFT.clear()
     task.OUTPUT_MODE = "EMD2D"
     with pytest.raises(DataValidityError, match="scaling twice"):
         p.validate("save")
-    p.TASK.PNMAX.clear()
+    task.PNMAX.clear()
+    task.set(SHIFT="SHFT", NPP=50, PPMAX=0.)
     p.validate("save")
     task.OUTPUT_MODE.clear()
     with pytest.warns(DataValidityWarning, match="one point"):
