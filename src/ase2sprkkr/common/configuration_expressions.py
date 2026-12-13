@@ -1,12 +1,16 @@
 """Composable, pickleable callbacks over a runtime configuration.
 
 Value paths are relative to the configuration root. A string supplied as
-the first operand of a comparison or First denotes a value path; other
-strings are literal values. Callables receive the current runtime item.
+either operand of an ordered comparison, the first operand of Equal or In,
+the first operand of Contains, or the source of First denotes a value path. Other strings are literal
+values. Missing options and excluded dangerous values evaluate to None.
+Callables receive the current runtime item.
 """
 
 from functools import partial
-from operator import eq, gt
+from operator import eq, ge, gt
+
+from .warnings import DataValidityError
 
 
 def _evaluate(value, item):
@@ -35,7 +39,7 @@ def _value(path, item, *, allow_dangerous, default):
     return option(allow_dangerous=allow_dangerous)
 
 
-def Value(path, *, allow_dangerous=False, default=...):
+def Value(path, *, allow_dangerous=False, default=None):
     """Create an expression reading an effective option value.
 
     Parameters
@@ -45,7 +49,8 @@ def Value(path, *, allow_dangerous=False, default=...):
     allow_dangerous : bool, optional
         Whether to include dangerous values. By default, they evaluate to None.
     default : object, optional
-        Value returned if the option path does not exist. Otherwise raise KeyError.
+        Value returned if the option path does not exist (None by default).
+        Pass ... to raise KeyError instead.
 
     Returns
     -------
@@ -89,8 +94,8 @@ def IsSet(path, *, explicit=False, allow_dangerous=False):
                        explicit=explicit, allow_dangerous=allow_dangerous)
 
 
-def _source(value, *, default=...):
-    return Value(value, default=default) if isinstance(value, str) else value
+def _source(value):
+    return Value(value) if isinstance(value, str) else value
 
 
 def _compare(op, left, right, item):
@@ -98,19 +103,38 @@ def _compare(op, left, right, item):
 
 
 def Equal(left, right):
-    """Compare scalar values; a string on the left denotes an option path."""
+    """Compare scalar values; a string on the left denotes an option path.
+
+    Missing and unset values compare as None.
+    """
     left = _source(left)
     return _expression(_compare, f"{_describe(left)} == {_describe(right)}", eq, left, right)
 
 
+def _ordered_compare(op, left, right, item):
+    left = _evaluate(left, item)
+    right = _evaluate(right, item)
+    return left is not None and right is not None and bool(op(left, right))
+
+
+def _ordered_comparison(op, symbol, left, right):
+    left, right = _source(left), _source(right)
+    return _expression(_ordered_compare, f"{_describe(left)} {symbol} {_describe(right)}",
+                       op, left, right)
+
+
 def Greater(left, right):
-    """Test left > right, using the same operands as Equal."""
-    left = _source(left)
-    return _expression(_compare, f"{_describe(left)} > {_describe(right)}", gt, left, right)
+    """Test left > right; strings denote paths, unset operands do not match."""
+    return _ordered_comparison(gt, ">", left, right)
+
+
+def GreaterEqual(left, right):
+    """Test left >= right; strings denote paths, unset operands do not match."""
+    return _ordered_comparison(ge, ">=", left, right)
 
 
 def _in(value, values):
-    return value is not None and value in values
+    return value is not None and values is not None and value in values
 
 
 def In(value, values):
@@ -129,8 +153,18 @@ def In(value, values):
     callable
         Predicate accepting the current runtime configuration item.
     """
-    value = _source(value, default=None)
+    value = _source(value)
     return _expression(_compare, f"{_describe(value)} in {_describe(values)}", _in, value, values)
+
+
+def Contains(values, value):
+    """Test whether a collection contains a value; missing collections do not match.
+
+    A string collection denotes an option path; a string value is literal.
+    """
+    values = _source(values)
+    return _expression(_compare, f"{_describe(values)} contains {_describe(value)}",
+                       _in, value, values)
 
 
 def _first(source, fallback, item):
@@ -179,13 +213,58 @@ def Not(condition):
     return If(condition, False, True)
 
 
-def _logical(op, conditions, item):
-    return op(_evaluate(condition, item) for condition in conditions)
+def _not_in(value, values):
+    return value is not None and values is not None and value not in values
 
 
-def And(*conditions):
-    return _expression(_logical, " and ".join(f"({_describe(c)})" for c in conditions), all, conditions)
+def NotIn(value, values):
+    """Test nonmembership of known values; missing operands do not match.
+
+    Unlike Not(In(...)), unset, missing and excluded dangerous values are false.
+    """
+    value = _source(value)
+    return _expression(_compare, f"{_describe(value)} not in {_describe(values)}",
+                       _not_in, value, values)
 
 
-def Or(*conditions):
-    return _expression(_logical, " or ".join(f"({_describe(c)})" for c in conditions), any, conditions)
+def _logical(op, terms, item):
+    return op(_evaluate(term, item) for term in terms)
+
+
+def And(*terms):
+    return _expression(_logical, " and ".join(f"({_describe(term)})" for term in terms), all, terms)
+
+
+def Or(*terms):
+    return _expression(_logical, " or ".join(f"({_describe(term)})" for term in terms), any, terms)
+
+
+def _warn_if(condition, message, option, why):
+    if (why != "set" or option.is_being_edited()) and condition(option):
+        return message
+
+
+def WarnIf(condition, message):
+    """Create an option warning when a predicate holds.
+
+    Warn during editing of the option and during complete validation.
+    """
+    return partial(_warn_if, condition, message)
+
+
+def _error_if(condition, message, item, why, *, path, paths):
+    if why != "set" and condition(item):
+        return DataValidityError(message, path=path, paths=paths)
+
+
+def ErrorIf(condition, message, *, path=None, paths=None):
+    """Create a semantic error on complete validation when a predicate holds."""
+    return partial(_error_if, condition, message, path=path, paths=paths)
+
+
+def RequireGreater(a, b, message=None, *, allow_equal=False):
+    """Require a > b (or a >= b) for two known scalar option values."""
+    invalid = Greater(b, a) if allow_equal else GreaterEqual(b, a)
+    relation = ">=" if allow_equal else ">"
+    return ErrorIf(invalid, message or f"{a} must be {relation} {b}.",
+                   paths=(b, a))
