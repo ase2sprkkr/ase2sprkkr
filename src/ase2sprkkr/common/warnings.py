@@ -186,6 +186,14 @@ class DataValidityError(DataValidityWarning):
     """Validation error that prevents completing a configuration."""
 
 
+class _RejectOptionValue(DataValidityError):
+    """A semantic error that can be resolved by discarding an independent option edit."""
+
+    def __init__(self, message, *, option):
+        super().__init__(message)
+        self.option = option
+
+
 @contextmanager
 def conversion_diagnostics(option):
     """Report conversion failures with the affected option's path."""

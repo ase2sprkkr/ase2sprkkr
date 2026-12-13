@@ -11,6 +11,7 @@ from .warnings import (
     DataValidityError,
     DataValidityErrors,
     _DiscardInvalidValue,
+    _RejectOptionValue,
     ReportInvalidPolicy,
     RetainInvalidPolicy,
     ValidationContext,
@@ -208,12 +209,7 @@ class ConfigurationTransaction:
         hooks = {}
         try:
             if exception_type is None:
-                if not validation.rollback_required:
-                    for switch, container, previous in self._equivalence_states:
-                        switch.transfer_equivalences(container, previous, self)
-                validation.add_semantic(
-                    ValidationResult.collect(self._root._validate, validation.why)
-                )
+                self._validate_changes()
             if exception_type is not None or validation.rollback_required:
                 self._rollback_after(0)
             else:
@@ -301,6 +297,42 @@ class ConfigurationTransaction:
         """Return a structural savepoint in the current transaction."""
         self._require_active()
         return self._Savepoint(self)
+
+    def _validate_changes(self):
+        """Revalidate only after rejecting independent option edits."""
+        validation = self.validation
+        while True:
+            before = len(self._changes)
+            diagnostics = len(validation.results)
+            if not validation.rollback_required:
+                for switch, container, previous in self._equivalence_states:
+                    switch.transfer_equivalences(container, previous, self)
+            results = ValidationResult.collect(self._root._validate, validation.why)
+            if validation.rollback_required or validation.retain_typed or validation.report_invalid == "raise":
+                break
+            rejected = {issue.option: issue for issue in results
+                        if isinstance(issue, _RejectOptionValue) and self._independent_changes(issue.option)}
+            if not rejected:
+                break
+            # Recompute equivalences from the surviving explicit edits.
+            self._rollback_after(before)
+            del validation.results[diagnostics:]
+            for option, issue in rejected.items():
+                for change in reversed(self._independent_changes(option)):
+                    change.rollback()
+                    self._changes.remove(change)
+                validation.discard(issue)
+        validation.add_semantic(results)
+
+    def _independent_changes(self, option):
+        """Return explicit edits that can be undone without coordinated resizing."""
+        parent = option._parent
+        if parent is not None and any(
+            d._length.resizable for d in getattr(parent._definition, "_lengths_by_source", {}).get(option.name, ())
+        ):
+            return ()
+        changes = [c for c in self._changes if getattr(c, "option", None) is option]
+        return changes if all(getattr(c, "explicit", False) for c in changes) else ()
 
     def _rollback_after(self, position: int) -> None:
         """Undo changes after a position in the change log."""

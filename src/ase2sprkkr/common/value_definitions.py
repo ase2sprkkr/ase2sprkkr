@@ -2,7 +2,7 @@ from .configuration_definitions import RealItemDefinition, Validator
 from .options import Option, _OptionState
 from .dangerous_values import DangerousValue, DangerousOccurrences
 from .grammar_types import GrammarType, BaseMixed, type_from_type, type_from_value, QString
-from .warnings import warnings, DataValidityError, DataValidityWarning, ValidationResult, ValidationContext, _DiscardInvalidValue, conversion_diagnostics
+from .warnings import warnings, DataValidityError, DataValidityWarning, ValidationResult, ValidationContext, _DiscardInvalidValue, _RejectOptionValue, conversion_diagnostics
 from .repetition import Repeated
 from .decorators import cached_property
 from .grammar import as_delimiter
@@ -47,7 +47,9 @@ def _validate_fixed_default(option: Option, why: str):
     fixed = option.default_value
     if not d.matches_fixed_value(option._value, fixed):
         message = f"{option._get_path()} is fixed to {fixed}; explicitly set value {option._value} is ignored."
-        return (DataValidityError if edited or why == "parse" else DataValidityWarning)(message)
+        if edited:
+            return _RejectOptionValue(message, option=option)
+        return (DataValidityError if why == "parse" else DataValidityWarning)(message)
 
 
 def _validate_numbering(
