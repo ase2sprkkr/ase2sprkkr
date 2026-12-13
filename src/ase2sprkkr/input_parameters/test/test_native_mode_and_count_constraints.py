@@ -39,7 +39,7 @@ _REJECTED_VALUES = {
                 ("TASK.PNMAX", -1.), ("TASK.PPMAX", -1.), ("TASK.NPMAX", 1), ("TASK.NPMAX", 10001),
                 ("TASK.MEMODE", 3), ("TASK.NPN", 0), ("TASK.USE_PEQUIV", 3)],
     "DOS": [("ENERGY.NE", [0]), ("ENERGY.ImE", -.01), ("ENERGY.GRID", 11)],
-    "EKREL": [("ENERGY.NE", 2), ("TASK.NE", 1), ("TASK.NK", 1), ("TASK.KA", [[0., 0., 0.]] * 10)],
+    "EKREL": [("ENERGY.NE", 2), ("TASK.NE", 1), ("TASK.NE", 4001), ("TASK.NK", 1), ("TASK.KA", [[0., 0., 0.]] * 10)],
     "FMAG": [("MODE.MODE", "SREL"), ("MODE.MODE", "SP-SREL"), ("ENERGY.GRID", 3)],
     "FSCAT": [("ENERGY.ImE", .01), ("SITES.NL", 1)],
     "GILBERT": [("ENERGY.GRID", 3), ("ENERGY.NE", 2), ("CONTROL.NONMAG", True)],

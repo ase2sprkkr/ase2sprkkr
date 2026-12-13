@@ -65,6 +65,7 @@ def test_ekrel_path_and_fermi_surface(tmp_path):
         with pytest.raises(DataValidityError, match=message):
             p.validate("save")
     task.KE = [[1., 0., 0.], [1., 1., 0.]]
+    task.NE = 4000
     assert task.NKDIR() == 2
     text = p.to_string(validate=True)
     assert all(f"{name}{i}=" in text for name in ("KA", "KE") for i in (1, 2))

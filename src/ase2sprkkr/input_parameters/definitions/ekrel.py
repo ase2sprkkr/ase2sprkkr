@@ -35,7 +35,7 @@ def _validate_ekrel(TASK):
             yield DataValidityError("EKREL requires EMIN <= ESLICE <= EMAX.",
                                     paths=(("TASK", "EMIN"), ("TASK", "ESLICE"), ("TASK", "EMAX")))
         if TASK.NKDIR(allow_dangerous=False) or TASK.KPATH.is_set():
-            yield DataValidityWarning("F-SURF uses the Brillouin-zone grid, not the selected k-path.")
+            yield DataValidityWarning("F-SURF uses the Brillouin-zone grid for the search, but SPR-KKR still initializes the selected k-path.")
 
     count = TASK.NKDIR(allow_dangerous=False)
     if count is None:
@@ -73,7 +73,7 @@ def definition():
                     V("EMAX", float, 1.0, is_always_added=False,
                       validators=RequireGreater("TASK.EMAX", "TASK.EMIN", "EKREL requires TASK.EMIN < TASK.EMAX."),
                       info="Search upper energy in absolute Ry."),
-                    V("NE", Integer(min=2), 501, is_always_added=False, info="Number of energies sampled in the search interval."),
+                    V("NE", Integer(min=2, max=4000), 501, is_always_added=False, info="Number of energies sampled in the search interval."),
                     V("F-SURF", False, info="Search Fermi-surface bands on a whole-Brillouin-zone grid."),
                     V("ESLICE", float, condition=Value("TASK.F-SURF"), is_optional=True, info="F-SURF slice in absolute Ry; omitted means the actual EF."),
                     V("KPATH", Keyword(kpaths), 1, is_always_added=False,
