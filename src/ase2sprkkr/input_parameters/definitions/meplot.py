@@ -54,26 +54,17 @@ task = TaskDefinition(
 
 
 @only_complete
-def _validate_orbital(parameters):
-    task = parameters.TASK
-    nl = parameters.SITES.NL(allow_dangerous=False)
-    if nl is None or not len(nl):
+def _validate_orbital(option):
+    value = option(allow_dangerous=False)
+    nl = option._root.SITES.NL(allow_dangerous=False)
+    if value is None or nl is None or not len(nl):
         return
-
-    state = task.INITIALSTATE(allow_dangerous=False)
-    if state == "CORE":
-        shell = task.CL(allow_dangerous=False)
-        l = "SPDF".index(shell[1]) if shell else None
-    elif state == "BAND":
-        l = task.L(allow_dangerous=False)
-    else:
-        return
-
+    l = "SPDF".index(value[1]) if option.name == "CL" else value
     # SPR-KKR enforces a global NL >= 2, but may retain smaller local cutoffs.
-    if l is not None and l >= max(2, max(nl)):
+    if l >= max(2, max(nl)):
         return DataValidityError(
             "The selected initial orbital requires SITES.NL > l (global cutoff).",
-            paths=(("SITES", "NL"), ("TASK", "CL" if state == "CORE" else "L")))
+            paths=(("SITES", "NL"), ("TASK", option.name)))
 
 
 def definition():
@@ -110,10 +101,10 @@ def definition():
                 *switch("INITIALSTATE", {
                     "CORE": [
                         V("CL", CoreShell(max_n=6), "2P", is_always_added=False,
-                          info="Initial core shell."),
+                          validators=_validate_orbital, info="Initial core shell."),
                     ],
                     "BAND": [
-                        V("L", Integer(min=0), is_optional=True,
+                        V("L", Integer(min=0), is_optional=True, validators=_validate_orbital,
                           info="Select initial BAND orbital l. If omitted, all initial band orbitals are included."),
                         # SPR-KKR interprets even NEPHOT=1 as a photon-energy scan.
                         V("NEPHOT", Integer(min=1), 1, is_always_added=False,
@@ -144,7 +135,6 @@ def definition():
                        "3 Dirac-Hara real and Hedin-Lundqvist imaginary part. Disabled in photon scans."),
             ]),
         ],
-        validators=_validate_orbital,
         info="Plot dipole matrix elements for core/band initial states (serial).",
         description="ME_PLOT fixes initial m_j=1/2 and polarization q=0. "
                     "Full-potential calculations have not been verified. "

@@ -94,9 +94,11 @@ def test_core_uses_final_energy_grid_and_shell(task, tmp_path):
         p.TASK.CL = "2P"
         p.SITES.NL = 1
         p.validate("save")
-        p.TASK.CL = "4F"
-        p.SITES.NL = [2, 3]
-        with pytest.raises(DataValidityError, match="global cutoff"):
+        for state, name, value in (("CORE", "CL", "4F"), ("BAND", "L", 3)):
+            p.TASK.set(INITIALSTATE=state, **{name: value})
+            p.SITES.NL = [2, 3]
+            with pytest.raises(DataValidityError, match="global cutoff"):
+                p.validate("save")
+            p.SITES.NL = [1, 4]
             p.validate("save")
-        p.SITES.NL = [1, 4]
-        p.validate("save")
+            p.TASK[name].clear()
