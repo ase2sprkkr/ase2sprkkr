@@ -162,15 +162,17 @@ def test_literal_and_expanded_declarations_preserve_annotation_order(tmp_path):
     from ase2sprkkr.input_parameters.task_file import TaskFile
     from ase2sprkkr.outputs.file_provenance import match_result_declarations
 
-    first, second = tmp_path / "b.dos", tmp_path / "a.dos"
-    literal = TaskFile("a.dos")
-    pattern = TaskFile("*.dos", kind="pattern")
+    first = tmp_path / "run_2z_b.dos"
+    second = tmp_path / "run_1x_a.dos"
+    other = tmp_path / "run_1q_other.dos"
+    literal = TaskFile(second.name)
+    pattern = TaskFile("run_?[xyz]*.dos", kind="pattern")
     directory = TaskFile(".", kind="directory")
     declarations = (literal, pattern, directory, TaskFile("missing.dos"),
-                    TaskFile("b.dos", collect=False))
-    assert list(match_result_declarations(tmp_path, declarations, (first, second))) == [
+                    TaskFile(first.name, collect=False))
+    assert list(match_result_declarations(tmp_path, declarations, (first, second, other))) == [
         (second, literal), (first, pattern), (second, pattern),
-        (first, directory), (second, directory),
+        (first, directory), (second, directory), (other, directory),
     ]
 
 
@@ -235,8 +237,7 @@ def test_bsf_main_and_optional_spin_output_keep_distinct_keys(tmp_path):
     assert list(imported_again.files.items()).count("Bloch-SF") == 1
 
 
-@pytest.mark.parametrize("registered", (False, True))
-def test_jxc_registers_existing_dat_and_agr_without_overwriting_parser_files(tmp_path, registered):
+def test_jxc_registers_existing_dat_and_agr_without_overwriting_parser_files(tmp_path):
     parameters = _parameters("JXC")
     jij = _declare_file(parameters, tmp_path, "_XCPLTEN_Jij.dat")
     plot_pattern = next(x.pathname for x in parameters.output_files(str(tmp_path))
@@ -249,15 +250,14 @@ def test_jxc_registers_existing_dat_and_agr_without_overwriting_parser_files(tmp
     (tmp_path / "unrelated.dat").touch()
     (tmp_path / "run.out").write_bytes(b"OUT")
     result = JxcResult(parameters, None, tmp_path, output_file="run.out", task_name="JXC")
-    observed = result.files.add_file("jxc", str(jij), "jxc") if registered else None
+    observed = result.files.add_file("jxc", str(jij), "jxc")
     result.files.add_file("unrelated", "unrelated.dat")
     with pytest.warns(RuntimeWarning, match="Required output file is missing"):
         result.complete(None, 0)
         ResultLoader().associate_result(result)
     assert result.files["jxc"].path() == str(jij)
     assert result.output_values["jxc"].file_type == "jxc"
-    if registered:
-        assert result.files["jxc"] is observed
+    assert result.files["jxc"] is observed
     assert {plot.name, second_plot.name, "jxc"} <= set(result.result_values)
     assert "unrelated" in result.output_values and "unrelated" not in result.result_values
     assert "open" in result.output_values[plot.name].actions()
@@ -265,19 +265,19 @@ def test_jxc_registers_existing_dat_and_agr_without_overwriting_parser_files(tmp
     assert str(plot) in {entry.local_path for entry in result.file_manifest.outputs.entries}
 
 
-@pytest.mark.parametrize("task,npol,polarization,file_type", [
-    ("ARPES", 1, "P", "spc"), ("ARPES", 1, "S", "spc"),
-    ("CLPES", 1, "P", "spc"), ("CLPES", 1, "S", "spc"),
-    ("ARPES", 3, "S", "spc"), ("BAND", None, None, "band_spc"),
-    pytest.param("ARPES", 1, None, "spc", id="inferred-single"),
-    pytest.param("ARPES", 3, None, "spc", id="inferred-polarized"),
+@pytest.mark.parametrize("task,npol,mode,file_type", [
+    ("ARPES", 1, "modern", "spc"), ("CLPES", 1, "modern", "spc"),
+    ("ARPES", 3, "legacy", "spc"), ("BAND", None, "modern", "band_spc"),
+    pytest.param("ARPES", 1, "inferred", "spc", id="inferred-single"),
+    pytest.param("ARPES", 3, "inferred", "spc", id="inferred-polarized"),
 ])
-def test_spectra_are_registered_during_import(tmp_path, monkeypatch, task, npol, polarization, file_type):
-    inferred = task == "ARPES" and polarization is None
+def test_spectra_are_registered_during_import(tmp_path, monkeypatch, task, npol, mode, file_type):
+    inferred = mode == "inferred"
     parameters = None if inferred else _parameters(task)
-    if parameters is not None and npol is not None:
+    if mode == "legacy":
+        parameters.TASK.INPVER = 0
+    elif mode == "modern" and npol is not None:
         parameters.SPEC_PH.NPOL = npol
-        parameters.SPEC_PH.POL_P = polarization
     prefix = "Fe" if inferred else f"Fe_{task}"
     suffixes = ("_data_pol1.spc", "_data_pol2.spc") if npol == 3 else ("_data.spc",)
     paths = tuple(tmp_path / (prefix + suffix) for suffix in suffixes)

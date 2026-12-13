@@ -1,29 +1,38 @@
 """Magnetic form factor from integrated densities, SPR-KKR 9.7."""
-from ...common.warnings import DataValidityWarning, only_complete
 from ..input_parameters_definitions import InputParametersDefinition
 from ..task_definition import TaskDefinition
 from ..task_file import TaskFile
 from .sections import CONTROL, ENERGY, MODE, SITES, STRCONST, TASK, TAU
 
 
-@only_complete
-def _validate_fmag(parameters):
-    if parameters.ENERGY.GRID()[0] != "5":
-        yield DataValidityWarning("FMAG expects an occupied-state integration contour; native FMAG check requests GRID=5.")
-    if parameters.MODE.MODE() in ("NREL", "SREL"):
-        yield DataValidityWarning("Non-spin-polarized FMAG can divide by zero while normalizing spin/orbital form factors.")
-
-
-task = TaskDefinition("FMAG", supports={"3d", "2d"}, experimental=True, executable="kkrgen", mpi=True, result_files=(TaskFile("{DATASET_ADSI}_fmag_*.agr", kind="pattern"), TaskFile("{DATASET_ADSI}_dens_*.agr", kind="pattern")))
+task = TaskDefinition(
+    "FMAG",
+    supports={"3d", "2d"},
+    experimental=True,
+    executable="kkrgen",
+    mpi=True,
+    result_files=(
+        TaskFile("{DATASET_ADSI}_fmag_*.agr", kind="pattern"),
+        TaskFile("{DATASET_ADSI}_dens_*.agr", kind="pattern"),
+    ),
+)
 
 
 def definition():
+    energy = ENERGY(emax=None, ne=30, single_contour=True)
+    energy["GRID"].fixed_value = 5
     return InputParametersDefinition(
         "fmag",
-        [CONTROL("FMAG"), TAU(), MODE(), STRCONST(), ENERGY(emax=None, ne=30, single_contour=True), TASK("FMAG"), SITES()],
-        validators=_validate_fmag,
+        [
+            CONTROL("FMAG"),
+            MODE(allowed_modes=("FREL",)),
+            TAU(),
+            energy,
+            SITES(),
+            STRCONST(),
+            TASK("FMAG"),
+        ],
         info="Magnetic form factor from charge, spin and orbital densities (ASA).",
-        description="No task-specific form-factor options are read. FMAG becomes E-INTEGRAL internally. "
-                    "The momentum mesh is fixed to 100 points. FULLPOT stops in GEN. "
-                    "Normalization of a zero magnetic moment is unguarded in SPR-KKR. Numerical output is unverified."
+        description="The momentum mesh is fixed to 100 points. FULLPOT is unsupported. "
+                    "A zero magnetic moment can lead to invalid normalization."
     )

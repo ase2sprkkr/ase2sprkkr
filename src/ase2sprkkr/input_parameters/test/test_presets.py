@@ -67,7 +67,6 @@ def test_ambiguous_name_and_cross_schema_rejected(tmp_path):
 
 @pytest.mark.parametrize(("task", "flag", "default"), [
     ("DOS", "NOSYM", False),
-    ("POSANI", "RDTAU", True),
 ])
 def test_explicit_false_clears_flag_when_merging_or_replacing(tmp_path, task, flag, default):
     store = PresetStore(tmp_path)

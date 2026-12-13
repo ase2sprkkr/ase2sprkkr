@@ -1,52 +1,40 @@
-"""Input checks only; no numerical positron preparation."""
-import io
-import pickle
-import warnings
+"""Native input discovery for positron preparation and lifetime."""
 import pytest
+from ...common.warnings import DataValidityError
+
 from ..input_parameters import InputParameters
-from ...common.warnings import DataValidityWarning
+from ._pytest_helpers import native_parameters
 
 
-@pytest.fixture(params=["POSANIPREP", "POSANITAU"])
-def p(request):
-    p = InputParameters.create(request.param)
-    p.CONTROL.POTFIL.set("Fe.pot")
-    p.ENERGY.EMIN.set(-0.1)
-    return p
-
-
-def test_defaults_and_discovery(p, tmp_path):
-    with pytest.warns(DataValidityWarning, match="band") as caught:
-        text = p.to_string()
-    prep = p.task_name == "POSANIPREP"
-    terms = ("3D", "KMROT=0", "NQ=NT") if prep else ("POSVC",)
-    assert all(term in str(caught[0].message) for term in terms)
-    assert ("GRID={0}" if prep else "GRID={5}") in text
-    assert ("NE={1}" if prep else "NE={30}") in text
+@pytest.mark.parametrize("task,grid,ne,posvc", [
+    ("POSANIPREP", 0, 1, "DR"),
+    ("POSANITAU", 5, 30, "IPM"),
+])
+def test_defaults_and_discovery(task, grid, ne, posvc, tmp_path):
+    p = native_parameters(task)
+    with pytest.raises(DataValidityError, match="EMIN"):
+        p.validate("save")
+    p.ENERGY.EMIN = -.1
+    if task == "POSANITAU":
+        with pytest.raises(DataValidityError, match="EMAX"):
+            p.validate("save")
+        p.ENERGY.EMAX = .2
+    assert p.TASK.POSVC() == "BM"
+    text = p.to_string(validate=True)
+    assert f"GRID={{{grid}}}" in text and f"NE={{{ne}}}" in text
     assert "POSVC=BM" in text and "EMIN=-0.1" in text
-    assert "EMAX=" not in text and "SPLITSS" not in text
+    assert ("EMAX=0.2" in text) == (task == "POSANITAU")
+    assert "SPLITSS" not in text
+
+    p.set({"TASK.POSVC": posvc, "CONTROL.NONMAG": True})
     filename = tmp_path / "prep.in"
-    filename.write_text(text)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DataValidityWarning)
-        q = InputParameters.from_file(filename)
-        assert q.TASK.TASK() == p.task_name
-        assert pickle.loads(pickle.dumps(q)).to_string() == text
-    assert q.task_definition.mpi is False
-    assert q.TASK.POSVC() == "BM"
-
-
-    # The explicit variants reuse the already verified task and input.
-    q.CONTROL.NONMAG = True
-    if not prep:
-        q.ENERGY.EMAX = .2
-    for posvc in ("DR", "IPM"):
-        q.TASK.POSVC = posvc
-        with pytest.warns(DataValidityWarning, match="band"):
-            text = q.to_string()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DataValidityWarning)
-            q = q._definition.read_from_file(io.StringIO(text))
-        assert q.TASK.POSVC() == posvc and q.CONTROL.NONMAG()
-        if not prep:
-            assert "EMAX=0.2" in text
+    filename.write_text(p.to_string(validate=True))
+    q = InputParameters.from_file(filename)
+    assert q.task_name == task
+    assert not q.task_definition.mpi
+    assert q.TASK.POSVC() == posvc and q.CONTROL.NONMAG()
+    q.CONTROL.DATASET = "Fe"
+    assert q.CONTROL.ADSI() == task
+    files, suffix = (q.output_files(tmp_path), "_pos_dat.pan") if task == "POSANIPREP" else (
+        q.cache_files(tmp_path), "_positron.rho")
+    assert str(tmp_path / f"Fe_{task}{suffix}") in map(str, files)

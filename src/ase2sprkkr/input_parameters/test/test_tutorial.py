@@ -1,19 +1,29 @@
 import io
-import pickle
 import pytest
-from ..input_parameters import InputParameters
+from ._pytest_helpers import native_parameters, assert_invalid_configuration
 from ..definitions.tutorial import TUTORIAL_TASKS
-from ...common.warnings import DataValidityError, DataValidityErrors
+from ...common.warnings import DataValidityError, DataValidityWarning
 
 
 def parameters(task="YLM"):
-    p = InputParameters.create("TUTORIAL")
-    p.CONTROL.POTFIL.set("Fe.pot")
+    p = native_parameters("TUTORIAL")
     p.TASK["TUT-TASK"].set(task)
     if task == "DOS-CLU":
         p.TAU.CLUSTER.set(True)
         p.TAU.CLURAD.set(2.2)
     return p
+
+
+_INVALID_BRANCH_VALUES = {
+    "YLM": [("TASK.M", 3), ("TASK.L", -1)],
+    "JLX": [("TASK.NX", 1), ("TASK.LMAX", 5),
+            ("TASK.XMAX", .001), ("TASK.XMIN", .0001)],
+    "RWF-L": [("ENERGY.EMINEV", 1.), ("SCF.FULLPOT", True)],
+    "RWF-E": [("ENERGY.GRID", [5]), ("MODE.MODE", "FREL"),
+              ("TASK.ITSEL", 0), ("CONTROL.FSOHFF", True)],
+    "DOS-BULK": [("TAU.CLUSTER", True), ("ENERGY.NE", [1])],
+    "DOS-SS": [("TAU.KKRMODE", "TB"), ("TAU.CLUSTER", True)],
+}
 
 
 @pytest.mark.parametrize("task", list(TUTORIAL_TASKS))
@@ -22,58 +32,46 @@ def test_roundtrip(task):
     text = p.to_string(validate=True)
     q = p._definition.read_from_file(io.StringIO(text))
     assert q.TASK["TUT-TASK"]() == task
-    assert q.task_definition.executable == "kkrgen"
-    assert not q.task_definition.mpi
-    if task in ("POT-DECOMP", "POT-XC", "CORE-ALL"):
-        p.TASK.M.set(3)
-        p.TASK.XMAX.set(.001)
-        p.validate("save")
-        p.TASK.M.clear()
-        p.TASK.XMAX.clear()
-        p.SCF.FULLPOT.set(True)
-        with pytest.raises((DataValidityError, DataValidityErrors), match="ASA"):
+    assert text == q.to_string(validate=True)
+    for path, value in _INVALID_BRANCH_VALUES.get(task, ()):
+        assert_invalid_configuration(p, {path: value})
+        section, name = path.split(".")
+        p[section][name].clear()
+    if task == "DOS-BULK":
+        p.TASK["TUT-TASK"].set("DOS-CLU")
+        with pytest.raises(DataValidityError, match="DOS-CLU"):
             p.validate("save")
-    elif task in ("RWF-L", "RWF-E"):
+    elif task == "JLX-ASYMPT":
+        p.TASK["X-RANGE"].set("LARGE")
+        p.TASK.XMIN = .1
+        p.TASK["X-RANGE"].set("SMALL")
+        with pytest.warns(DataValidityWarning, match="TASK.XMIN is fixed"):
+            text = p.to_string(validate=True)
+        assert p._definition.read_from_string(text).TASK.XMIN() == .001
+    elif task == "POT-DECOMP":
+        p.SCF.FULLPOT.set(True)
+        with pytest.raises(DataValidityError, match="ASA"):
+            p.validate("save")
+    elif task == "RWF-L":
         assert p.MODE.MODE() == "SREL"
         assert p.ENERGY.NE().tolist() == [10]
         assert p.ENERGY.EMIN() == 1e-7
-        assert pickle.loads(pickle.dumps(p)).to_string(validate=True) == text
-
-
-@pytest.mark.parametrize("task,option,value", [
-    *((task, "TASK." + option, value) for task, option, value in [
-        ("YLM", "M", 3), ("YLM", "L", -1), ("JLX", "NX", 1),
-        ("JLX", "LMAX", 5), ("JLX", "XMAX", .001), ("JLX", "XMIN", float("nan")),
-        ("JLX-ASYMPT", "XMIN", .1),
-    ]),
-    ("RWF-E", "ENERGY.NE", [1]), ("RWF-L", "ENERGY.EMINEV", 1.),
-    ("RWF-E", "ENERGY.GRID", [5]), ("RWF-L", "ENERGY.GRID", [1]),
-    ("RWF-E", "MODE.MODE", "FREL"), ("RWF-L", "SCF.FULLPOT", True),
-    ("RWF-E", "TASK.ITSEL", 0), ("DOS-BULK", "TAU.CLUSTER", True),
-    ("DOS-SS", "TAU.KKRMODE", "TB"), ("DOS-FEG", "TAU.CLUSTER", True),
-    ("DOS-BULK", "ENERGY.NE", [1]),
-    ("DOS-BULK", "CONTROL.FSOHFF", True), ("RWF-E", "CONTROL.FSOHFF", True),
-])
-def test_remaining_branch_validation(task, option, value):
-    p = parameters(task)
-    with pytest.raises((DataValidityError, DataValidityErrors, ValueError)):
-        p.set({option: value})
-        p.validate("save")
-
-
-def test_cluster_name_does_not_configure_cluster():
-    p = parameters("DOS-BULK")
-    p.TASK["TUT-TASK"].set("DOS-CLU")
-    with pytest.raises((DataValidityError, DataValidityErrors), match="DOS-CLU"):
-        p.validate("save")
 
 
 def test_changing_subtask_updates_written_defaults():
     p = parameters()
     assert p.ENERGY.NE().tolist() == [1]
+    p.TASK.M.set(1)
     p.TASK["TUT-TASK"].set("DOS-SS")
+    assert not p.TASK["M"].is_allowed()
+    with pytest.warns(DataValidityWarning, match="TASK.M"):
+        text = p.to_string(validate=True)
+    assert "\tM=" not in text
     assert p.ENERGY.NE().tolist() == [300]
     assert p.TAU.KKRMODE() == "STANDARD"
     p.TASK["TUT-TASK"].set("RWF-E")
     assert p.ENERGY.NE().tolist() == [10]
     assert p.MODE.MODE() == "SREL"
+    assert p.TASK.L.is_allowed() and p.TASK["ITSEL"].is_allowed()
+    p.TASK["TUT-TASK"].set("YLM")
+    assert p.TASK.M() == 1

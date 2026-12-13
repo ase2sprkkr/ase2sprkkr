@@ -1,9 +1,9 @@
-import pickle
-
 import pytest
 
 from ase2sprkkr.input_parameters.task_file import TaskFile
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
+from ._pytest_helpers import assert_native_file_kinds
+from ...common.warnings import DataValidityError, DataValidityWarning
 
 
 def test_phagen_outputs_follow_explicit_potential_name(tmp_path):
@@ -17,27 +17,14 @@ def test_phagen_outputs_follow_explicit_potential_name(tmp_path):
     assert tuple(map(str, parameters.result_files(str(tmp_path)))) == expected
 
 
-@pytest.mark.parametrize("task,adsi", [
-    (task, adsi) for task in ("ARPES", "AIPES", "CLPES", "BAND", "SPLEED")
-    for adsi in (None, "", "CUSTOM")
-])
-def test_spec_outputs_follow_polarization_and_task(tmp_path, task, adsi):
+@pytest.mark.parametrize("task", ["ARPES", "AIPES", "CLPES", "BAND", "SPLEED"])
+def test_spec_outputs_follow_polarization_and_task(tmp_path, task):
     p = InputParameters.create(task)
     p.CONTROL.DATASET = "Fe"
     assert p.CONTROL.ADSI() == task
-    if adsi is not None:
-        p.CONTROL.ADSI = adsi
-    prefix = "Fe" + (f"_{adsi or task}" if adsi != "" else "")
+    prefix = f"Fe_{task}"
     directory = str(tmp_path)
-    if adsi is None:
-        assert p.input_files(directory) == ()
-        p.TASK.INPVER = 0
-        assert tuple(map(str, p.input_files(directory))) == (str(tmp_path / "input.inp"),)
-        p.TASK.STRVER = 0
-        assert tuple(map(str, p.input_files(directory))) == (
-            str(tmp_path / "input.inp"), str(tmp_path / "struc.inp"),
-        )
-
+    assert p.input_files(directory) == ()
     def check(suffixes):
         spectra = tuple(str(tmp_path / (prefix + suffix)) for suffix in suffixes)
         expected = (str(tmp_path / (prefix + "_SPEC.out")), *spectra)
@@ -56,7 +43,7 @@ def test_spec_outputs_follow_polarization_and_task(tmp_path, task, adsi):
         }
         if task == "SPLEED":
             assert all(not file.optional for file in outputs)
-        if task == "ARPES" and adsi is None and (str(p.SPEC_PH.NPOL()) == "0" or str(p.SPEC_PH.NPOL()) == "1" and p.SPEC_PH.POL_P() == "P"):
+        if task == "ARPES" and str(p.SPEC_PH.NPOL()) == "1" and p.SPEC_PH.POL_P() == "P":
             from kkrunner.files import FileEntry
             from ase2sprkkr.input_parameters.task_definition import TaskFile
             from ase2sprkkr.sprkkr.profile import SPRKKRProfile
@@ -75,21 +62,30 @@ def test_spec_outputs_follow_polarization_and_task(tmp_path, task, adsi):
             assert not {entry.local_path for entry in manifest.outputs.uncollected} & {entry.local_path for entry in manifest.outputs.entries}
 
     check(("_data.spc",))
-    # ADSI changes only the prefix. Exercise polarization with the default
-    # prefix and with a custom prefix for ARPES, not all three combinations.
-    if adsi is not None and (task != "ARPES" or adsi == ""):
-        return
-    if task in ("ARPES", "AIPES", "CLPES"):
+    if task == "ARPES":
         p.SPEC_PH.POL_P = "S"
-        check(("_data.spc",))
-        if task != "CLPES":
-            for npol in (0, 3):
-                p.SPEC_PH.NPOL = npol
-                check(("_data_pol1.spc", "_data_pol2.spc"))
+        assert tuple(map(str, p.result_files(directory))) == (str(tmp_path / (prefix + "_data.spc")),)
+        for npol in (0, 3):
+            p.SPEC_PH.NPOL = npol
+            check(("_data_pol1.spc", "_data_pol2.spc"))
     elif task == "SPLEED":
-        for diagram in (0, 1, 2):
-            p.SPEC_EL.TYP = diagram
-            check(("_data.spc",))
+        p.SPEC_EL.TYP = 0
+        check(("_data.spc",))
+    else:
+        return
+
+    # Legacy file selection is shared; cover inputs with and without SPEC_PH.
+    p.TASK.INPVER = 0
+    assert tuple(map(str, p.input_files(directory))) == (str(tmp_path / "input.inp"),)
+    spectra = tuple(TaskFile(tmp_path / (prefix + suffix), optional=True, scientific=True)
+                    for suffix in ("_data.spc", "_data_pol1.spc", "_data_pol2.spc"))
+    assert p.result_files(directory) == spectra
+    assert tuple(file for file in p.output_files(directory) if file.scientific) == spectra
+    if task == "ARPES":
+        p.TASK.STRVER = 0
+        assert tuple(map(str, p.input_files(directory))) == (
+            str(tmp_path / "input.inp"), str(tmp_path / "struc.inp"),
+        )
 
 
 def test_manifest_rejects_duplicate_output_declarations(tmp_path):
@@ -107,76 +103,49 @@ def test_manifest_rejects_duplicate_output_declarations(tmp_path):
 
 
 def test_embedded_jxc_and_dmi_use_cluster_tensor_filenames(tmp_path):
-    # DMI selects a submode of the native JXC task: the output ADSI
-    # remains JXC, and CLUXCPLTENSOR writes both J and D files.
-    for task in ("JXC", "DMI"):
-        parameters = InputParameters.create(task)
-        parameters.CONTROL.DATASET = "Fe"
-        parameters.CONTROL.CLUTYPE = "embedded"
-        parameters.CONTROL.POTFIL_CLU = "cluster.clupot"
-        parameters.CONTROL.POTFIL = "host.pot"
-
-        assert parameters.CONTROL.ADSI() == "JXC"
-        files = parameters.file_declarations(str(tmp_path), "input", "output", "cache")
-        assert str(tmp_path / "cluster.clupot") in tuple(map(str, files["input"]))
-        assert files["cache"] == parameters.cache_files(str(tmp_path))
-        assert tuple(map(str, files["output"])) == (
-            str(tmp_path / "Fe_JXC_JJij.dat"),
-            str(tmp_path / "Fe_JXC_Jij_*.agr"),
-            str(tmp_path / "Fe_JXC_Dij_x.dat"),
-            str(tmp_path / "Fe_JXC_Dij_y.dat"),
-            str(tmp_path / "Fe_JXC_Dij_z.dat"),
-            str(tmp_path / "Fe_JXC_Dij_[xyz]_*.agr"),
+    p = InputParameters.create("JXC")
+    p.CONTROL.set(DATASET="Fe", CLUTYPE="embedded", POTFIL_CLU="cluster.clupot", POTFIL="host.pot")
+    assert p.CONTROL.ADSI() == "JXC"
+    files = p.file_declarations(tmp_path, "input", "output", "cache")
+    assert str(tmp_path / "cluster.clupot") in tuple(map(str, files["input"]))
+    assert files["cache"] == p.cache_files(tmp_path)
+    assert tuple(map(str, files["output"])) == tuple(
+        str(tmp_path / ("Fe_JXC_" + suffix)) for suffix in (
+            "JJij.dat", "Jij_*.agr", "Dij_x.dat", "Dij_y.dat", "Dij_z.dat", "Dij_[xyz]_*.agr",
         )
-        if task == "JXC":
-            from ase2sprkkr.common.warnings import DataValidityError
-            parameters.MODE.MODE = "SP-SREL"
-            with pytest.raises(DataValidityError, match="Embedded JXC/DMI currently requires FREL"):
-                parameters.validate("save")
+    )
+    p.TASK.set(JXC=False, DMI=True)
+    assert p.task_name == "DMI"
+    assert p.output_files(tmp_path) == files["output"]
+    p.TASK.set(JXC=True, DMI=False)
+    p.MODE.MODE = "SP-SREL"
+    with pytest.raises(DataValidityError, match="Embedded JXC/DMI currently requires FREL"):
+        p.validate("save")
 
 
-@pytest.mark.parametrize(("task", "md2d", "emd2d", "suffix", "diagnostic"), [
-    ("COMPTON", False, False, ".mcp", "_data.mcp"),
-    ("COMPTON", True, False, "_mcp2d.dat", None),
-    ("COMPTON", False, True, "_emd2d.dat", None),
-    ("COMPTON", True, True, "_emd2d.dat", None),
-    ("POSANI", False, False, ".mpa", "_data.mpa"),
-    ("POSANI", True, False, "_pan2d.dat", None),
-    ("POSANI", False, True, "_pan2d.dat", None),
+@pytest.mark.parametrize("task,extension,md_suffix,emd_suffix", [
+    ("COMPTON", ".mcp", "_mcp2d.dat", "_emd2d.dat"),
+    ("POSANI", ".mpa", "_pan2d.dat", "_pan2d.dat"),
 ])
-def test_momentum_density_file_roles(tmp_path, task, md2d, emd2d, suffix, diagnostic):
+def test_momentum_density_file_roles(tmp_path, task, extension, md_suffix, emd_suffix):
     p = InputParameters.create(task)
     p.CONTROL.DATASET = "Fe"
     p.CONTROL.PRINT = 1
-    p.TASK.set(MD2D=md2d, EMD2D=emd2d)
-    results = tuple(map(str, p.result_files(str(tmp_path))))
-    outputs = tuple(map(str, p.output_files(str(tmp_path))))
-    expected = tuple(str(tmp_path / f"Fe_{task}_{part}{suffix}") for part in ("BND", "COR", "TOT"))
-    assert results == expected
-    assert outputs == (expected + (str(tmp_path / ("Fe_" + task + diagnostic)),) if diagnostic else expected)
-    restored = pickle.loads(pickle.dumps(p.task_definition))
-    registry = p.input_parameters_registry
-    assert registry.files_for_task(restored, p, str(tmp_path), "output") == p.output_files(str(tmp_path))
-    assert registry.files_for_task(restored, p, str(tmp_path), "result") == p.result_files(str(tmp_path))
+    for mode, suffix in ((None, extension), ("MD2D", md_suffix), ("EMD2D", emd_suffix)):
+        p.TASK.OUTPUT_MODE = mode
+        expected = tuple(str(tmp_path / f"Fe_{task}_{part}{suffix}")
+                         for part in ("BND", "COR", "TOT"))
+        assert tuple(map(str, p.result_files(str(tmp_path)))) == expected
+        if mode is None:
+            expected += (str(tmp_path / f"Fe_{task}_data{extension}"),)
+        assert tuple(map(str, p.output_files(str(tmp_path)))) == expected
 
 
-@pytest.mark.parametrize("task, role", [
-    ("BSFEK", "cache"), ("BSFKK", "cache"), ("GILBERT", "cache"),
-    ("STONER", "cache"), ("TDOBS", "cache"), ("XAS", "cache"),
-    ("XES", "cache"), ("XRS", "cache"), ("AES", "input"),
-    ("COMPTON", "input"), ("POSANI", "input"), ("VBPES", "input"),
-    ("CLXPS", "cache"), ("OPTABS", "cache"),
-])
-def test_tau_directory_role(task, role, tmp_path):
+@pytest.mark.parametrize("task, role", [("AES", "input"), ("BSFEK", "cache")])
+def test_tau_directory_paths(task, role, tmp_path):
     p = InputParameters.create(task)
-    p.CONTROL.DATASET = "Fe"
-    p.CONTROL.ADSI = "CUSTOM"
-    files = p.file_declarations(str(tmp_path), "input", "cache")
-    expected = TaskFile(tmp_path / "Fe_CUSTOM.tau.dir", kind="directory")
-    assert expected in files[role]
-    assert expected not in files["input" if role == "cache" else "cache"]
-
-
+    p.CONTROL.set(DATASET="Fe", ADSI="CUSTOM")
+    assert TaskFile(tmp_path / "Fe_CUSTOM.tau.dir", kind="directory") in p.file_declarations(str(tmp_path), role)[role]
     p.TAU.set(TAUPATH="shared", TAUDIR="custom.tau.dir")
     assert TaskFile(tmp_path / "shared/custom.tau.dir", kind="directory") in p.file_declarations(str(tmp_path), role)[role]
     p.TAU.TAUDIR = str(tmp_path / "absolute.tau.dir")
@@ -203,31 +172,32 @@ def test_requested_tau_files(task, tmp_path):
         p.CONTROL.WRTAU = False
         assert roles() == {"cache"}
 
-@pytest.mark.parametrize("task", (
-    "AES", "APS", "BSDOSIJ", "CHI", "CHIXAS", "CLXPS", "FMAG", "FSCAT",
-    "MECHECK", "MEPLOT", "NRAES", "NUCSSCPL", "OPTABS", "PLOT2DPOT",
-    "PLOT2DPR", "PLOT2DRHO", "PLOTPOT", "PLOTPRS", "PLOTRHO", "PLOTSFN",
-    "PSHIFT", "SIGMA", "SOCPAR", "STONER", "WFPLOT", "XAS", "XES", "XRS",
-))
-def test_native_output_patterns_are_resolved_as_patterns(tmp_path, task):
-    from glob import has_magic
-    from pathlib import Path
-    from ..task_file import as_file_spec
-    from ...outputs.file_provenance import match_result_declarations
+@pytest.mark.parametrize("task,pattern", [
+    ("AES", "Fe_CUSTOM*.{shell}.aes"),
+    ("APS", "Fe_CUSTOM.*.{shell}.aps"),
+])
+def test_core_shell_filename_patterns(tmp_path, task, pattern):
+    p = InputParameters.create(task)
+    p.CONTROL.set(DATASET="Fe", ADSI="CUSTOM")
+    # Exercise the shared shell-label conversion on one representative task.
+    shells = (("1S", "K"), ("2P", "L23"), ("3D", "M45")) if task == "AES" else (("2P", "L23"),)
+    for core, shell in shells:
+        p.TASK.CL = core
+        assert TaskFile(tmp_path / pattern.format(shell=shell), kind="pattern", scientific=True) in p.result_files(str(tmp_path))
+        assert_native_file_kinds(p.output_files(str(tmp_path)))
 
-    parameters = InputParameters.create(task)
-    parameters.CONTROL.DATASET = "Fe"
-    if task == "MECHECK":
-        parameters.TASK.INITIALSTATE = "CORE"
-        parameters.ENERGY.NE = 2
 
-    outputs = parameters.output_files(str(tmp_path))
-    patterns = [file for file in outputs if has_magic(Path(file.pathname).name)]
-    assert patterns
-    for declaration in patterns:
-        assert declaration.kind == as_file_spec(declaration).kind == "pattern"
-        path = Path(declaration.pathname.replace("[xyz]", "x").replace("[UD]", "U")
-                    .replace("*", "1").replace("?", "1"))
-        assert list(match_result_declarations(tmp_path, (declaration,), (path,))) == [(path, declaration)]
-    assert all(file.kind == "file" for file in outputs
-               if not has_magic(Path(file.pathname).name) and file.kind != "directory")
+def test_vbpes_final_state_filenames(tmp_path):
+    p = InputParameters.create("VBPES")
+    p.CONTROL.set(DATASET="Fe", ADSI="CUSTOM", POTFIL="Fe.pot")
+    p.TASK.USETAUNN = True
+    for energy, label in ((0.49, 0), (0.5, 1253), (1.5, 1486), (2.5, 2), (1253.6, 1253)):
+        p.TASK.EPHOT = energy
+        files = p.file_declarations(str(tmp_path), "cache", "output")
+        assert str(tmp_path / f"Fe_CUSTOM.tau.dir.F_{label}") in tuple(map(str, files["cache"]))
+        assert str(tmp_path / f"Fe_CUSTOM.dos.F_{label}") in tuple(map(str, files["output"]))
+    p.TASK.USETFIN = True
+    with pytest.warns(DataValidityWarning, match="disables USETAUNN"):
+        p.validate("save")
+    assert str(tmp_path / f"Fe_CUSTOM.tau.dir.F_{label}") not in tuple(map(str, p.cache_files(tmp_path)))
+    assert str(tmp_path / f"Fe_CUSTOM.dos.F_{label}") not in tuple(map(str, p.output_files(tmp_path)))

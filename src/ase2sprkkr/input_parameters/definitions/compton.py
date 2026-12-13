@@ -1,10 +1,9 @@
-"""Standard split-contour FREL Compton momentum densities."""
-from ...common.grammar_types import Integer, SetOf
-from ...common.warnings import DataValidityError, only_complete
+"""FREL Compton momentum densities."""
+from ...common.grammar_types import flag
 from ..input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V
 from ..task_definition import TaskDefinition
 from .shared.file_manifests import TAU_DIR, momentum_density_files
-from .shared.momentum import validate_momentum
+from .shared.momentum import momentum_options, validate_momentum
 from .sections import TASK, CONTROL, TAU, ENERGY, SITES, STRCONST, MODE, CPA
 
 
@@ -16,40 +15,27 @@ task = TaskDefinition(
 
 
 def definition():
-    energy = ENERGY(grid=[5, 5], ne=[30, 50], ime=0.01)
-    energy["SPLITSS"].default_value = True
-    energy["SPLITSS"].is_always_added = True
-    tau = TAU(directory=True, bzint="POINTS")
+    energy = ENERGY(allowed_grids=(5,), grid=[5, 5], ne=[30, 50], ime=0.01)
+    # COMPTON initializes two energy contours even without SPLITSS.
+    energy["SPLITSS"].fixed_value = True
     members = [
-        V("SPLITSS", True, is_always_added=True, info="Required here as well as in ENERGY: COMPTON rereads this flag."),
-        V("MEMODE", Integer(min=1, max=2), 1, info="1 interpolates radial matrix elements; 2 evaluates each momentum."),
-        V("NPMAX", Integer(min=2, max=10000), 250, info="Radial interpolation point count for MEMODE=1."),
-        V("PNMAX", 0.0, info="Longitudinal momentum maximum in atomic units; zero gives one point."),
-        V("PPMAX", 10.0, info="Transverse momentum maximum in atomic units."),
-        V("NPN", Integer(min=1), 50), V("NPP", Integer(min=1), 50),
-        V("USE_PEQUIV", Integer(min=0, max=2), 0, info="Momentum symmetry reuse mode."),
+        V("SPLITSS", flag, False, info="Integrate single-site contributions on a separate contour. This flag controls the integration independently of ENERGY.SPLITSS."),
+        *momentum_options(),
     ]
-    members += [V(name, SetOf(float, length=3), is_optional=True)
-                for name in ("PNVEC", "PPVEC1", "PPVEC2")]
-    members += [V(name, False) for name in ("MD2D", "EMD2D", "SHFT", "SHFT_PP", "SHFT_PN", "INSIDE_SPHERE", "SQQ_RESOLVED")]
     return InputParametersDefinition(
         "compton",
-        [CONTROL("COMPTON"), tau, MODE(), STRCONST(), CPA(),
-                           energy, TASK("COMPTON", add=members), SITES()],
-        validators=_validate_compton,
+        [
+            CONTROL("COMPTON"),
+            MODE(allowed_modes=("FREL",)),
+            TAU(directory=True, bzint="POINTS", allowed_bzint=("POINTS",)),
+            energy,
+            SITES(),
+            STRCONST(),
+            CPA(),
+            TASK("COMPTON", add=members, validators=validate_momentum),
+        ],
         info="Compton momentum density and profiles",
-        description="Periodic FREL split-contour workflow using an existing compatible TAU directory. "
-                           "ONLY_CORE and USE_ZJOVZZ workflows are not audited. NONMAG is allowed. "
-                           "Native code forces the ZJ wavefunction convention even for FULLPOT."
+        description="Periodic FREL workflow using an existing compatible TAU directory. "
+                           "ONLY_CORE and USE_ZJOVZZ have not been verified. NONMAG is allowed. "
+                           "The ZJ wavefunction convention is used even for FULLPOT."
     )
-
-
-@only_complete
-def _validate_compton(p):
-    if p.MODE.MODE() in ("NREL", "SREL", "SP-SREL"):
-        yield DataValidityError("COMPTON requires FREL.")
-    if p.ENERGY.GRID().tolist() not in (["5"], ["5", "5"]) or not p.ENERGY.SPLITSS() or not p.TASK.SPLITSS():
-        yield DataValidityError("This COMPTON workflow requires two GRID=5 contours and SPLITSS in ENERGY and TASK.")
-    if p.TAU.BZINT() != "POINTS":
-        yield DataValidityError("This periodic COMPTON workflow requires BZINT=POINTS.")
-    yield from validate_momentum(p.TASK)

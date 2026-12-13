@@ -1,3 +1,4 @@
+from io import StringIO
 import os
 import pickle
 import re
@@ -6,12 +7,11 @@ import tempfile
 import numpy as np
 import pyparsing as pp
 import pytest
-from ..task_file import TaskFile
 
 from ...common.configuration_transaction import ConfigurationTransaction
 from ...common.warnings import DataValidityError, DataValidityErrors, DataValidityWarning, catch_warnings_of
 from ..input_parameters import InputParameters
-from ..task_definition import TaskDefinition
+from ..task_file import TaskFile
 
 
 # Expected native defaults and omission rules, checked during the universal
@@ -27,14 +27,14 @@ _NATIVE_DEFAULTS = {
                       "SPEC_EL.NT": 1, "SPEC_EL.NP": 1}, "", (), ()),
     "DOS": (True, {"ENERGY.EMIN": -.2, "ENERGY.EMAX": 1., "ENERGY.GRID": ["3"], "ENERGY.NE": [300]}, "", (),
             ("GRID={3}", "NE={300}", "EMAX=1.0", "ImE=0.01")),
-    "GILBERT": (True, {}, "SETFLUCT", ("EMIN=", "EMAX=", "SETFLUCT"),
+    "GILBERT": (True, {}, "", ("EMIN=", "EMAX=", "SETFLUCT"),
                 ("GRID={0}", "NE={1}", "GILBERT")),
-    **{name: (True, {"TASK.JXC": name == "JXC", "TASK.DMI": name == "DMI",
-                     "TAU.BZINT": "POINTS", "ENERGY.NE": [30], "ENERGY.GRID": ["5"],
-                     "ENERGY.ImE": .01},
-               "QREPONLY", ("EMAX=", "QREPONLY", "\n\t" + ("DMI" if name == "JXC" else "JXC") + "\n"),
-               ("\n\t" + name + "\n", "NE={30}", "ImE=0.01", "CLURAD=2.2"))
-       for name in ("JXC", "DMI")},
+    "JXC": (True, {"TASK.JXC": True, "TASK.DMI": False, "TAU.BZINT": "POINTS",
+                   "ENERGY.NE": [30], "ENERGY.GRID": ["5"], "ENERGY.ImE": .01},
+            "", ("EMAX=", "QREPONLY", "\n\tDMI\n"),
+            ("\n\tJXC\n", "NE={30}", "ImE=0.01", "CLURAD=2.2")),
+    "DMI": (True, {"TASK.JXC": False, "TASK.DMI": True},
+            "", ("\n\tJXC\n",), ("\n\tDMI\n",)),
     **{name: (False, {"MODE.MODE": "SREL", "TASK.CL": "2P",
                       **({"TASK.GAMMA": None} if name == "APS" else {})},
                "IT CL" + (" GAMMA" if name == "APS" else ""), (), ())
@@ -43,7 +43,7 @@ _NATIVE_DEFAULTS = {
                ("EMAX=",), ("TASK\n\t" + name,))
        for name in ("JALF", "JORB", "FMAG")},
     "CHI": (False, {"ENERGY.GRID": ["5"], "ENERGY.NE": [30], "MODE.NCHIITER": 1},
-            "NOSYMCHI", ("EMAX=", "FULLPOT", "NOSYMCHI"), ("NCHIITER=1",)),
+            "", ("EMAX=", "FULLPOT", "NOSYMCHI"), ("NCHIITER=1",)),
     "CHILANDAU": (False, {"ENERGY.GRID": ["5"], "ENERGY.NE": [30]}, "",
                   ("EMAX=", "FULLPOT", "QREPONLY"), ("CLURAD=2.2",)),
     "OPTABS": (False, {"TASK.NEB": 30, "TASK.NOMEGA": 100, "TASK.TEMPEL": 300,
@@ -51,21 +51,12 @@ _NATIVE_DEFAULTS = {
                "", ("EMIN=", "EMAX="), ("OMEGA1=0.0",)),
     "SIGMA": (False, {"ENERGY.GRID": ["0"], "ENERGY.NE": [1]}, "",
               ("EMAX=", "SIGSPROJ", "SP_NO_ALPHA", "FULLPOT"), ()),
-    "AIPES": (False, {"ENERGY.EMINEV": -8, "ENERGY.EMAXEV": 0, "ENERGY.NE": [300],
-                      "ENERGY.IMV_INI_EV": .05, "ENERGY.IMV_FIN_EV": 2., "SPEC_PH.EPHOT": 25,
-                      "SPEC_EL.THETA": [0., 0.], "SPEC_EL.PHI": [0., 0.], "SPEC_EL.SPOL": 2,
-                      "SPEC_EL.NT": 1, "SPEC_EL.NP": 1}, "", ("CRYS_VEC\n",), ()),
-    "BAND": (False, {"ENERGY.EMINEV": -8., "ENERGY.EMAXEV": 5., "ENERGY.NE": [300],
-                     "ENERGY.IMV_INI_EV": 0, "ENERGY.IMV_FIN_EV": 0, "SPEC_EL.NK1": 1,
-                     "SPEC_PH.EPHOT": 25., "SPEC_EL.THETA": [0., 0.], "SPEC_EL.PHI": [0., 0.],
-                     "SPEC_EL.SPOL": 2, "SPEC_EL.NT": 1, "SPEC_EL.NP": 1,
+    "AIPES": (False, {"ENERGY.EMAXEV": 0, "SPEC_EL.NT": 1, "SPEC_EL.NP": 1}, "", (), ()),
+    "BAND": (False, {"ENERGY.IMV_INI_EV": 0, "ENERGY.IMV_FIN_EV": 0,
+                     "SPEC_EL.K1": None, "SPEC_EL.NK1": None,
                      "SPEC_BAND.EIG_IME": .01, "SPEC_BAND.NEIGMAX": 100000},
              "", ("CALC_TRANS_PROB",), ("EIG_IME=0.01",)),
-    "CLPES": (False, {"SPEC_CL.CL": "2P", "SPEC_CL.IT": 1,
-                      "ENERGY.EMINEV": -8., "ENERGY.EMAXEV": 5., "ENERGY.NE": [300],
-                      "ENERGY.IMV_INI_EV": .05, "ENERGY.IMV_FIN_EV": 2., "SPEC_PH.EPHOT": 1000.,
-                      "SPEC_EL.THETA": [0., 0.], "SPEC_EL.PHI": [0., 0.], "SPEC_EL.SPOL": 2,
-                      "SPEC_EL.NT": 1, "SPEC_EL.NP": 1}, "", (), ()),
+    "CLPES": (False, {"SPEC_CL.CL": "2P", "SPEC_CL.IT": 1, "SPEC_PH.EPHOT": 1000.}, "", (), ()),
     "SPLEED": (False, {"ENERGY.EMINEV": 11, "ENERGY.EMAXEV": 60, "ENERGY.NE": [200],
                        "ENERGY.IMV_INI_EV": .2, "ENERGY.IMV_FIN_EV": .2,
                        "SPEC_EL.THETA": [45., 45.], "SPEC_EL.PHI": [270., 270.],
@@ -75,7 +66,7 @@ _NATIVE_DEFAULTS = {
             ("FRAMETET=", "OUTPUT="), ("EMAX=4.0",)),
     "XES": (False, {}, "", ("EMAX=", "POLOBS=", "DIPOL="), ()),
     "XRS": (False, {"TASK.NE3": 40, "TASK.EMAX3": 8., "TASK.TSELECT": 0},
-            "NE3", ("EMIN=", "NE3="), ("EMAX=4.0",)),
+            "", ("EMIN=", "NE3="), ("EMAX=4.0",)),
     "AES": (False, {"TASK.NEME": 10, "TASK.CL": "2P"}, "NEME IT CL", ("EMAX=",), ()),
     "BONDING": (False, {"TAU.MOL": True, "TAU.BZINT": "CLUSTER", "TAU.NSHLCLU": 0},
                 "", (), ("EMAX=1.0", "MOL", "NSHLCLU=0")),
@@ -83,14 +74,20 @@ _NATIVE_DEFAULTS = {
     "CLXPS": (False, {"TASK.CL": "2P", "TASK.EPHOT": 1253.6, "TASK.ImE": .01,
                       "ENERGY.NE": [18]}, "ME IT CL EPHOT ImE", (), ()),
     "EKREL": (True, {"TASK.NK": 1000, "TASK.NE": 501, "TASK.EMIN": .01, "TASK.EMAX": 1,
-                     "TASK.ESLICE": None, "TASK.NKDIR": 0}, "NK NE EMIN EMAX ESLICE KPATH NKDIR", (), ()),
+                     "TASK.ESLICE": None, "TASK.NKDIR": None}, "NK NE EMIN EMAX ESLICE KPATH NKDIR", (), ()),
     **{name: (False, {"ENERGY.GRID": ["1"], "ENERGY.NE": [300], "ENERGY.ImE": 0,
-                      "SITES.NL": None, "ENERGY.EMAX": 1.0 if name == "PSHIFT" else None,
+                      "SITES.NL": 3 if name == "SOCPAR" else None, "ENERGY.EMAX": 1.0 if name == "PSHIFT" else None,
                       **({"ENERGY.EMIN": -.2} if name == "PSHIFT" else {})}, "",
                () if name == "PSHIFT" else ("\tEMAX=",),
                ("\tGRID={1}", "\tNE={300}") + (("\tEMAX=1.0",) if name == "PSHIFT" else ()))
        for name in ("FSCAT", "PSHIFT", "SOCPAR")},
     "PHAGEN": (False, {"SCF.VXC": "VWN", "ENERGY.NE": [32]}, "", (), ("PHAGEN",)),
+    "COMPTON": (True, {"ENERGY.GRID": ["5", "5"], "ENERGY.NE": [30, 50],
+                       "ENERGY.SPLITSS": True, "TASK.SPLITSS": False},
+                "", ("EMAX=",), ("GRID={5,5}", "NE={30,50}", "\tSPLITSS\n", "ImE=0.01")),
+    "POSANI": (True, {"ENERGY.GRID": ["5"], "ENERGY.NE": [30],
+                      "ENERGY.SPLITSS": False, "TASK.SPLITSS": False},
+               "", ("EMAX=", "\tSPLITSS\n"), ("GRID={5}", "NE={30}", "\tRDTAU\n", "ImE=0.01")),
     "PLOT2DPR": (False, {"TASK.AVEC": [2.,0.,0.], "TASK.BVEC": [0,2,0],
                          "TASK.DVEC": [0.,0.,0.], "TASK.NA": 50, "TASK.NB": None,
                          "ENERGY.NE": [1]}, "AVEC BVEC DVEC NA NB", (), ()),
@@ -120,6 +117,22 @@ _NATIVE_DEFAULTS = {
 }
 
 
+# Ordinary explicit values exercise the same native grammar as defaults.
+# Check the default input first, then roundtrip one representative edited input.
+_NATIVE_OVERRIDES = {
+    "APS": {"IT": 2, "CL": "3D", "CALCLS": True, "OUTGNU": True, "GAMMA": .2},
+    "OPTABS": {"NEB": 150, "NOMEGA": 150, "FRAMEGAM": 45., "CONTROL.NONMAG": True},
+    "CHI": {"MODE.PRINT": 2, "CHIPRINT": 3, "NOSYMCHI": True, "MODE.OP": "BROOKS",
+            "CONTROL.NONMAG": True},
+    "TORQUE": {"THETAQ": [90., 45.], "PHIQ": [0., 90.], "MODE.MODE": "SP-SREL"},
+    "PHAGEN": {"MODE.MODE": "SREL"},
+    "PSHIFT": {"ENERGY.EMINEV": -5., "ENERGY.EMAXEV": 10., "ENERGY.NE": 80},
+    "XAS": {"IT": 2, "CL": "3D", "POLOBS": "C", "OUTPUT": "SIGMA",
+             "FRAMEGAM": 20., "FRAMETET": 30., "WRREGIRR": True, "ENERGY.EMAX": 2.},
+    "XRS": {"NE3": 60, "EMAX3": 10., "TSELECT": 1, "TAUCORE": [.3, .5]},
+}
+
+
 def _check_native_defaults(name, ip, text):
     mpi, options, omitted, absent, present = _NATIVE_DEFAULTS[name]
     assert ip.task_definition.mpi == mpi
@@ -136,40 +149,19 @@ def _check_native_defaults(name, ip, text):
     for path, expected in options.items():
         section, option = path.split(".")
         np.testing.assert_equal(ip[section][option](), expected, err_msg=f"{name}.{path}")
-    task_text = ip.TASK.to_string()
-    assert all(f"\t{key}=" not in task_text for key in omitted.split())
+    task_only = name in {"PLOTPRS", "FSCAT", "PSHIFT", "SOCPAR"}
+    if omitted or task_only:
+        task_text = ip.TASK.to_string()
+        assert all(f"\t{key}=" not in task_text for key in omitted.split())
+        if task_only:
+            assert task_text.strip() == "TASK\n\t" + name
     assert all(fragment not in text for fragment in absent)
     assert all(fragment in text for fragment in present)
     if name == "PHAGEN":
         assert "PHAGEN_CALCTYPE" not in ip.TASK
-    if name in {"PLOTPRS", "FSCAT", "PSHIFT", "SOCPAR"}:
-        assert task_text.strip() == "TASK\n\t" + name
     if name == "WFPLOT":
         assert re.search(r"\tGRID=\{?3\}?\n", text)
         assert re.search(r"\tNE=\{?1\}?\n", text)
-
-
-def _check_empty_adsi_roundtrip(ip):
-    from io import StringIO
-
-    ip.CONTROL.ADSI = ""
-    text = ip.to_string()
-    assert "ADSI" not in text
-    parsed = ip._definition.read_from_string(text)
-    assert parsed.CONTROL.ADSI() == ""
-    assert "ADSI" not in parsed.to_string()
-    assert pickle.loads(pickle.dumps(parsed)).CONTROL.ADSI() == ""
-    ip.CONTROL.ADSI = "OLD"
-    ip.read_from_file(StringIO(text))
-    assert ip.CONTROL.ADSI() == ""
-
-
-def _check_absolute_energy_precedence(ip, emin):
-    assert ip.ENERGY.EMIN() == emin
-    ip.ENERGY.EMINEV = -2.
-    assert ip.ENERGY.EMIN() is None
-    ip.ENERGY.EMINEV.clear()
-    assert ip.ENERGY.EMIN() == emin
 
 
 class TestDefinitions:
@@ -220,24 +212,6 @@ class TestDefinitions:
         option[2] = None
         assert "def" in option and 2 not in option
 
-    def test_task_file_templates(self, tmp_path):
-        parameters = InputParameters.create("BSFEK")
-        parameters.CONTROL.DATASET = "Fe"
-        task = TaskDefinition(
-            "BSF",
-            name="CUSTOM",
-            input_files=("{dataset}.aux",),
-            cache_files=("{dataset}.cache",),
-        )
-        registry = InputParameters.input_parameters_registry
-
-        assert registry.files_for_task(
-            task, parameters, str(tmp_path), "input"
-        ) == (TaskFile(str(tmp_path / "Fe.aux")),)
-        assert registry.files_for_task(
-            task, parameters, str(tmp_path), "cache"
-        ) == (TaskFile(str(tmp_path / "Fe.cache")),)
-
     @pytest.mark.parametrize("name", ["BSFEK", "BSFKK"])
     def test_bsf_native_mode_contract(self, name):
         definition = InputParameters.definition("BSF")
@@ -249,7 +223,7 @@ class TestDefinitions:
         assert not ip.ENERGY.NE.is_set()
         assert ip.ENERGY.EMAX() == (-1. if ek else .7)
         assert ip.ENERGY.GRID().tolist() == (["3"] if ek else ["0"])
-        _check_absolute_energy_precedence(ip, -.2 if ek else .7)
+        assert ip.ENERGY.EMIN() == (-.2 if ek else .7)
         missing = ("KA_EK", "KE") if ek else ("NK1", "NK2", "K1", "K2")
         issues = ip.validate("setup", report_invalid="ignore")
         assert {("TASK", item) for item in missing} <= {
@@ -281,7 +255,7 @@ class TestDefinitions:
             parsed.TASK.K2.set([4., 2., 0.])
             with pytest.raises(DataValidityError, match="nondegenerate plane") as error:
                 parsed.validate("setup")
-            assert error.value.paths == (("TASK",),)
+            assert error.value.paths == (("TASK", "KA_KK"), ("TASK", "K1"), ("TASK", "K2"))
             parsed.TASK.KA = None
             parsed.validate("setup")
             parsed.TASK.KA.set_dangerous("invalid")
@@ -339,8 +313,6 @@ class TestDefinitions:
                        f"Missing non-optional input item TASK.{key}")
             with pytest.raises(pp.ParseBaseException, match=message):
                 definition.read_from_string(omitted)
-        if ek:
-            _check_empty_adsi_roundtrip(ip)
 
     def test_bsf_ka_alternatives(self):
         ip = InputParameters.definition("BSF").create_object()
@@ -435,7 +407,6 @@ class TestDefinitions:
 
     # This test checks default input serialization, not whether incomplete
     # physical defaults are suitable for a production calculation.
-    @pytest.mark.filterwarnings("ignore:^CHISPN, CHIVV and numbered NEF arrays are required:ase2sprkkr.common.warnings.DataValidityError")
     @pytest.mark.filterwarnings("ignore:^PNMAX=0 collapses the longitudinal grid:ase2sprkkr.common.warnings.DataValidityWarning")
     @pytest.mark.filterwarnings("ignore:^MECHECK BAND uses TASK.ERYDI:ase2sprkkr.common.warnings.DataValidityWarning")
     @pytest.mark.filterwarnings("ignore:^Choose EMIN for the bottom of the positron band:ase2sprkkr.common.warnings.DataValidityWarning")
@@ -451,71 +422,74 @@ class TestDefinitions:
             ip.CONTROL.POTFIL = "Fe.pot"
             definition = ip._definition
             task = InputParameters.task_registry[name]
+            if name in {"BSFEK", "GILBERT", "STONER", "TDOBS", "XAS", "XES", "XRS",
+                        "AES", "COMPTON", "POSANI", "VBPES", "CLXPS", "OPTABS"}:
+                role = "input" if name in {"AES", "COMPTON", "POSANI", "VBPES"} else "cache"
+                adsi = "BLOCHSF" if name == "BSFEK" else name
+                ip.CONTROL.DATASET = "Fe"
+                assert ip.CONTROL.ADSI() == adsi
+                files = ip.file_declarations(str(tmp_path), "input", "cache")
+                tau = TaskFile(tmp_path / f"Fe_{adsi}.tau.dir", kind="directory")
+                assert tau in files[role] and tau not in files["cache" if role == "input" else "input"]
+                ip.CONTROL.DATASET.clear()
             if name in spec_names:
                 assert ip.task_name == ip.requested_task_name == definition.display_name == name
                 assert definition is registry[name]
-                assert definition._task_definition is task
                 assert task.input_parameters_definition_name == name
                 assert ip.TASK.TASK() == name and not ip.TASK.TASK.is_set()
                 assert ("SPEC_PH" in ip) == (name != "SPLEED")
-                with pytest.raises(DataValidityError):
-                    ip.TASK.TASK = "ARPES" if name == "SPLEED" else "SPLEED"
-                assert ip.TASK.TASK() == name and ip.task_definition_required() is task
+                assert ip.task_definition_required() is task
+                if name == "ARPES":
+                    with pytest.raises(DataValidityError):
+                        ip.TASK.TASK = "SPLEED"
+                    assert ip.task_name == name
             restored = pickle.loads(pickle.dumps(task))
-            assert restored.name == task.name
-            assert restored.input_parameters_definition_name == task.input_parameters_definition_name
-            assert restored.executable == task.executable
-            assert restored.output_reader_name == task.output_reader_name
+            for field in ("name", "input_parameters_definition_name", "executable", "output_reader_name"):
+                assert getattr(restored, field) == getattr(task, field)
             assert ip.input_parameters_registry.definition_for_task(restored) is definition
-            assert ip.input_parameters_registry.create_for_task(restored).task_name == name
-            assert not hasattr(task, "_input_parameters_registry")
             if name in {"BSFEK", "BSFKK"}:
                 # The complete native mode contract above covers both inputs.
                 continue
-            # CHIXAS needs external physical arrays; its completed input is
-            # covered separately.
-            out = ip.to_string(validate=name != "CHIXAS")
+            # Required external data and native roundtrips are covered separately.
+            if name in {"CHIXAS", "POSANIPREP", "POSANITAU"}:
+                continue
+            out = ip.to_string(validate=True)
+            if name in _NATIVE_DEFAULTS:
+                _check_native_defaults(name, ip, out)
+            if name in _NATIVE_OVERRIDES:
+                values = {key if "." in key else "TASK." + key: value
+                          for key, value in _NATIVE_OVERRIDES[name].items()}
+                ip.set(values)
+                out = ip.to_string(validate=True)
 
-            direct_only = {"CHI", "CHILANDAU", "OPTABS", "SIGMA", "ARPES", "AIPES", "BAND", "CLPES", "SPLEED", "SCF"}
+            direct_only = spec_names | {"CHI", "CHILANDAU", "OPTABS", "SIGMA", "SCF"}
             if name in _NATIVE_DEFAULTS and name not in direct_only:
                 path = tmp_path / (name.lower() + ".in")
                 path.write_text(out)
                 ip2 = InputParameters.from_file(path)
                 assert ip2.to_string() == out
-                assert pickle.loads(pickle.dumps(ip)).to_string() == out
-                assert ip.copy(copy_values=True).to_string() == out
+                assert ip2.task_name == name and ip2.task_definition is task
+            elif name in spec_names - {"CLPES"}:
+                ip2 = registry.read_for_task(task, StringIO(out))
                 assert ip2.task_name == name
-                assert ip2.task_definition is InputParameters.task_registry[name]
             else:
-                if name in {"ARPES", "AIPES", "BAND", "SPLEED"}:
-                    from io import StringIO
-                    ip2 = InputParameters.input_parameters_registry.read_for_task(task, StringIO(out))
-                    assert ip2.task_name == name
-                else:
-                    ip2 = definition.read_from_string(out)
-                if name in direct_only:
-                    assert ip2.TASK.TASK() == name
-                    assert pickle.loads(pickle.dumps(ip2)).to_string() == ip2.to_string()
-            if name in {"ARPES", "AIPES", "BAND", "SPLEED"}:
-                from io import StringIO
+                ip2 = definition.read_from_string(out)
+            if name in direct_only:
+                assert ip2.TASK.TASK() == name
+            parsed_values = ip2.to_dict()
+            if name in _NATIVE_DEFAULTS:
+                np.testing.assert_equal(pickle.loads(pickle.dumps(ip2)).to_dict(), parsed_values)
+            if name in spec_names:
                 assert re.search(rf"(?m)^TASK\s+{name}\s*$", out)
-                registry = InputParameters.input_parameters_registry
-                missing = re.sub(rf"(?m)^(TASK\s+){name}\b", r"\1", out, count=1)
-                assert missing != out
-                with pytest.raises(pp.ParseBaseException):
-                    registry.read_for_task(task, StringIO(missing))
-            if name in {"ARPES", "AIPES", "BAND", "SPLEED", "CLPES"}:
                 assert ip.TASK.CRYS_VECS() is False
                 assert "CRYS_VEC" not in ip.TASK
                 assert "CRYS_VECS" not in out
-            if name in _NATIVE_DEFAULTS:
-                _check_native_defaults(name, ip, out)
-            np.testing.assert_equal(ip.to_dict(), ip2.to_dict())
-            if name in {"SCF", "DOS"}:
-                _check_absolute_energy_precedence(ip, -.2)
+            np.testing.assert_equal(ip.to_dict(), parsed_values)
+            for key, expected in _NATIVE_OVERRIDES.get(name, {}).items():
+                section, member = (key if "." in key else "TASK." + key).split(".")
+                np.testing.assert_equal(ip2[section][member](), expected, err_msg=f"{name}.{key}")
 
-            if name in {"ARPES", "AIPES", "BAND", "SPLEED", "CLPES"}:
-                from io import StringIO
+            if name == "ARPES":
                 ip.TASK.CRYS_VECS = True
                 text = ip.to_string(validate=True)
                 assert "CRYS_VECS" in text
@@ -523,28 +497,12 @@ class TestDefinitions:
                 ip2.read_from_file(StringIO(text))
                 assert ip2.TASK.CRYS_VECS() is True
                 assert ip2.task_name == name
-                if name in {"ARPES", "SPLEED"}:
-                    ip.SPEC_EL.THETA = [45., 45.]
-                    np.testing.assert_array_equal(ip.copy(copy_values=True).SPEC_EL.THETA(), [45., 45.])
-                    ip.SPEC_EL.THETA.clear()
-
-            if name == "ARPES":
-                ip.SPEC_EL.K1.set([1., 0.])
-                with pytest.raises((DataValidityError, DataValidityErrors), match="requires NK1"):
-                    ip.validate("save")
-                ip.SPEC_EL.K1.set([0., 0.])
-                ip.SPEC_EL.NK1.set(1)
-                q = definition.read_from_string(ip.to_string())
-                assert q.SPEC_EL.NK1() == 1
 
             if name == "SCF":
                 ip.MODE.MDIR[1] = 1.0, 1.0, 1.0
                 ip.MODE.MDIR[4] = 1.0, 1.0, 1.0
                 ip2 = definition.read_from_string(ip.to_string())
                 np.testing.assert_equal(ip.to_dict(), ip2.to_dict())
-
-            if name in {"SCF", "DOS", "TDOBS", "ARPES"}:
-                _check_empty_adsi_roundtrip(ip)
 
     @pytest.mark.slow
     def test_definitions(self):

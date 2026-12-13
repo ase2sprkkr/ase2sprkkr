@@ -3,7 +3,7 @@
 
 def main():
     from ase.build import bulk
-    from ase2sprkkr import SPRKKR
+    from ase2sprkkr import InputParameters, SPRKKR
 
     # The SCF step produces the converged potential required by all subsequent
     # spectroscopy tasks in this self-contained workflow.
@@ -35,7 +35,8 @@ def main():
 
     # One-step ARPES includes photon geometry, the surface orientation and the
     # detector scan in a single calculation.
-    arpes_options = {
+    parameters = InputParameters.create("ARPES")
+    parameters.set({
         "TAU.NKTAB": 500,
         "ENERGY.EMINEV": -4.0,
         "ENERGY.EMAXEV": 2.0,
@@ -52,15 +53,12 @@ def main():
         "SPEC_EL.THETA": [-20, 20],
         "SPEC_EL.NT": 200,
         "SPEC_EL.SPOL": 4,
-    }
-    arpes_result = calculator.calculate(
-        input_parameters="arpes", options=arpes_options
-    )
+    })
+    arpes_result = calculator.calculate(input_parameters=parameters)
     arpes_result.spectra[0].plot()
 
     # Reuse the same experimental geometry on a two-dimensional k grid at EF.
-    fermi_options = {
-        **arpes_options,
+    parameters.set({
         "ENERGY.EMINEV": 0.0,
         "ENERGY.EMAXEV": 0.0,
         "ENERGY.NE": 1,
@@ -70,10 +68,9 @@ def main():
         "SPEC_EL.NK1": 120,
         "SPEC_EL.NK2": 120,
         "SPEC_EL.PSPIN": [0, 0, 1],
-    }
-    fermi_result = calculator.calculate(
-        input_parameters="arpes", options=fermi_options
-    )
+    })
+    parameters.clear_inactive()
+    fermi_result = calculator.calculate(input_parameters=parameters)
     fermi_result.spectra[0].plot()
 
 

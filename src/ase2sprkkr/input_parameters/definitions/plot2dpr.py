@@ -1,63 +1,17 @@
 """2D plot windows for ASA and experimental FULLPOT PLY output."""
-import numpy as np
-from ...common.grammar_types import Integer, DefKeyword, SetOf
-from ...common.warnings import DataValidityError, DataValidityWarning, only_complete
-from ..input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V
 from ..task_definition import TaskDefinition
-from .shared.plot2d_selectors import _PLY_OUTPUTS
-from .sections import CONTROL, ENERGY, MODE, SITES, STRCONST, TASK, TAU
+from .shared.plot2d_selectors import _PLY_OUTPUTS, plot2d_parameters
 
 
-@only_complete
-def _validate_plot2dpr(parameters):
-    issues = []
-    if parameters.MODE.OP() in ("DMFT", "LDA+U"):
-        issues.append(DataValidityError("PLOT2DPR does not support DMFT or LDA+U (GEN)."))
-    task = parameters.TASK
-    a, b = task.AVEC(), task.BVEC()
-    na, nb = np.linalg.norm(a), np.linalg.norm(b)
-    if na == 0 or nb == 0 or np.linalg.norm(np.cross(a, b)) <= 1e-12 * na * nb:
-        issues.append(DataValidityError("PLOT2DPR requires nonzero, nonparallel AVEC and BVEC."))
-    else:
-        if abs(np.dot(a, b)) > 1e-12:
-            issues.append(DataValidityWarning(
-                "SPR-KKR orthogonalizes BVEC against AVEC while preserving the length of BVEC."))
-        if task.NB() is None and int(np.floor(task.NA() * nb / na + 0.5)) < 1:
-            issues.append(DataValidityError("The native automatic NB rounds to zero; set NB>=1."))
-    if task.TASK() == "PLOT2DRHO":
-        issues.append(DataValidityWarning(
-            "ASA PLOT2DRHO still writes potential, not density; FULLPOT uses the experimental PLY routine."))
-    if parameters.ENERGY.NE()[0] > 1:
-        issues.append(DataValidityWarning("PLOT2DPR plots stored radial data; ENERGY.NE is not the spatial resolution."))
-    return issues or None
-
-
-task = TaskDefinition("PLOT2DPR", supports={"3d", "2d"}, experimental=True, executable="kkrgen", mpi=False, result_files=_PLY_OUTPUTS)
+task = TaskDefinition(
+    "PLOT2DPR",
+    supports={"3d", "2d"},
+    experimental=True,
+    executable="kkrgen",
+    mpi=False,
+    result_files=_PLY_OUTPUTS,
+)
 
 
 def definition():
-    energy = ENERGY(initializes_contour="runeloop", allow_single_point=True, emax=None, emax_info="Unused upper energy; omitted retains the native Fermi-energy default",
-                    grid=1, ne=1)
-    task_section = TASK(DefKeyword("PLOT2DPR", "PLOT2DPOT", "PLOT2DRHO"), add=[
-        V("AVEC", SetOf(float, length=3), [2.0, 0.0, 0.0], is_always_added=False,
-          info="First plot-window edge in Cartesian coordinates, units ALAT."),
-        V("BVEC", SetOf(float, length=3), [0.0, 2.0, 0.0], is_always_added=False,
-          info="Second edge in units ALAT; orthogonalized against AVEC with its length preserved."),
-        V("DVEC", SetOf(float, length=3), [0.0, 0.0, 0.0], is_always_added=False,
-          info="Plot-window displacement from the common origin in units ALAT."),
-        V("NA", Integer(min=1), 50, is_always_added=False,
-          info="Number of intervals along AVEC; regular FULLPOT grid would have NA+1 points."),
-        V("NB", Integer(min=1), is_optional=True,
-          info="Intervals along BVEC; omitted means NINT(NA*|BVEC|/|AVEC|), not a fixed 50."),
-    ])
-    return InputParametersDefinition(
-        "plot2dpr",
-        [CONTROL("PLOT2DPR"), TAU(), MODE(), STRCONST(), energy, task_section, SITES()],
-        validators=_validate_plot2dpr,
-        info="2D windows for stored potential/density data (serial).",
-        description="Select PLOT2DPOT or PLOT2DRHO through TASK.TASK. The ASA routine writes "
-                    "only potential PLY files and ignores the density selection. FULLPOT first calls "
-                    "an experimental PLY routine which terminates the program before the older grid writer. "
-                    "Window vectors are Cartesian in units ALAT, not fractional lattice coordinates. "
-                    "DMFT and LDA+U are unsupported; numerical output is unverified."
-    )
+    return plot2d_parameters("PLOT2DPR")

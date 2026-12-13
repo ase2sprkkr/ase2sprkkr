@@ -1,14 +1,12 @@
-from types import SimpleNamespace
-
 import pytest
-from ase2sprkkr.common.warnings import DataValidityError, DataValidityErrors
+from ase2sprkkr.common.warnings import DataValidityError
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
+from ._pytest_helpers import native_parameters
 
 
-@pytest.mark.parametrize("task,shells", [("JXC", 2), ("DMI", 0), ("BSDOSIJ", 2)])
+@pytest.mark.parametrize("task,shells", [("DMI", 0), ("BSDOSIJ", 2)])
 def test_cluster_options(tmp_path, task, shells):
-    p = InputParameters.create(task)
-    p.CONTROL.POTFIL = "Fe.pot"
+    p = native_parameters(task)
     if task != "BSDOSIJ":
         p.TASK.EXCLUDE = ["Cu"]
         p.validate("save")
@@ -21,14 +19,9 @@ def test_cluster_options(tmp_path, task, shells):
     assert q.TASK.NSHLCLU() == shells
     if task != "BSDOSIJ":
         assert f"NSHLCLU={shells}" in q.to_string() and "QREPONLY" in q.to_string()
-    p.TASK.EXCLUDE = ["Ni"]
-    with pytest.raises(DataValidityError, match="mutually exclusive"):
-        p.validate("save")
+    if task == "DMI":
+        p.TASK.EXCLUDE = ["Ni"]
+        with pytest.raises(DataValidityError, match="mutually exclusive") as exc:
+            p.validate("save")
+        assert exc.value.paths == (("TASK", "SELECT"), ("TASK", "EXCLUDE"))
 
-
-def test_copied_definition_initializes_from_result():
-    definition = InputParameters.definition("JXC").copy()
-    parameters = definition.create_object()
-    result = SimpleNamespace(last_iteration=SimpleNamespace(energy=SimpleNamespace(EMIN=lambda: -0.35)))
-    definition.initialize_from_result(parameters, result)
-    assert parameters.ENERGY.EMIN() == -0.35

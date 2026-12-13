@@ -1,47 +1,48 @@
-"""Nuclear spin relaxation, with initialization safeguards for SPR-KKR 9.7."""
-from ...common.warnings import DataValidityError, DataValidityWarning, only_complete
+"""Nuclear spin relaxation."""
+from ...common.configuration_expressions import Equal, WarnIf
+from ...common.grammar_types import flag
 from ..input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V
 from ..task_definition import TaskDefinition
 from .sections import CONTROL, ENERGY, MODE, SITES, STRCONST, TASK, TAU
 
 
-@only_complete
-def _validate_t1(parameters):
-    mode = parameters.MODE.MODE()
-    if mode in ("NREL", "SREL"):
-        yield DataValidityError("T1 NREL/SREL calls NONRELT1, which stops as not available.")
-    elif mode == "SP-SREL":
-        yield DataValidityWarning("T1 SP-SREL enters RELT1; its relativistic channel assumptions are unverified.")
-    if parameters.MODE.OP() in ("DMFT", "LDA+U"):
-        yield DataValidityError("T1 does not support DMFT or LDA+U (GEN).")
-    if parameters.CONTROL.PRINT() < 1:
-        yield DataValidityError("T1 requires PRINT>=1 to initialize NN/MM in SPR-KKR 9.7 RELT1.")
-    if not parameters.CONTROL.RUNELOOP():
-        yield DataValidityError("T1 requires CONTROL.RUNELOOP to initialize TAUT before RELT1.")
-    nl = parameters.SITES.NL()
-    if nl is not None and max(nl) > 5:
-        yield DataValidityError("RELT1 has only 10 kappa labels; explicit SITES.NL must be <=5.")
-
-
-task = TaskDefinition("T1", supports=(), experimental=True, executable="kkrgen", mpi=False)
+task = TaskDefinition(
+    "T1",
+    supports=(),
+    experimental=True,
+    executable="kkrgen",
+    mpi=False,
+)
 
 
 def definition():
-    control = CONTROL("T1", add=[V("RUNELOOP", True, is_required=True,
-                                    info="Override T1's native disabled energy loop to initialize TAUT.")])
+    control = CONTROL("T1", add=[V("RUNELOOP", flag, fixed_value=True, is_required=True,
+                                    info="Calculate the scattering-path operator required for nuclear spin relaxation.")])
+    control["PRINT"].type.min = 1
     control["PRINT"].default_value = 1
-    control["PRINT"].set_info("T1 needs >=1 to initialize matrix-print dimensions in SPR-KKR 9.7; RELT1 later resets it to 0.")
-    energy = ENERGY(single_contour=True, allow_single_point=True, emin=False, grid=3, ne=1)
-    energy.copy_member("GRID", fixed_value=["3"])
-    energy.copy_member("NE", fixed_value=[1])
+    control["PRINT"].set_info("SPR-KKR 9.7 requires PRINT>=1 for correct initialization.")
+    energy = ENERGY(single_contour=True, allow_single_point=True, emin=False)
+    energy["GRID"].fixed_value = 3
+    energy["NE"].fixed_value = 1
+    sites = SITES()
+    # NL<=5 fits the ten relativistic angular-momentum channels.
+    sites["NL"].type.type.max = 5
     return InputParametersDefinition(
         "t1",
-        [control, TAU(), MODE(), STRCONST(), energy, TASK("T1"), SITES()],
-        validators=_validate_t1,
+        [
+            control,
+            MODE(allowed_modes=("FREL", "SP-SREL"), warning_condition=WarnIf(Equal("MODE.MODE", "SP-SREL"),
+                "T1 SP-SREL enters RELT1; its relativistic channel assumptions are unverified."), allowed_op=("NONE", "BROOKS", "SIGMA")),
+            TAU(),
+            energy,
+            sites,
+            STRCONST(),
+            TASK("T1"),
+        ],
         info="Nuclear spin relaxation at EF (ASA, serial; SPR-KKR numerical caveats).",
-        description="No task-specific parameters are read. The energy is fixed at EF+i*ImE. "
+        description="The energy is fixed at EF+i*ImE. "
                     "Nuclear data come from internal tables; no temperature or isotope option is read. "
                     "NREL/SREL, FULLPOT, DMFT and LDA+U are unavailable. PRINT=1 and RUNELOOP "
-                    "are explicitly written to avoid native initialization defects. RELT1 additionally "
-                    "uses signed kappa values as loop bounds, so numerical relaxation rates remain unverified."
+                    "are needed for correct initialization. SPR-KKR 9.7 additionally "
+                    "has a relativistic angular-momentum indexing defect."
     )

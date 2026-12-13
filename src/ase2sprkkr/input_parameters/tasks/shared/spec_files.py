@@ -16,13 +16,20 @@ def spec_result_files(parameters):
     """Select the native spectrum filenames once for the shared SPEC schema."""
     from ...definitions.shared.filenames import dataset_adsi
 
+    dataset = dataset_adsi(parameters)
+    if not dataset:
+        raise ValueError("Required SPEC file name has unset DATASET_ADSI")
+
+    if parameters.TASK.INPVER() == 0:
+        # Legacy input.inp supplies IBLOCH and NPOL; the Python input
+        # parameters cannot predict which native SPC files will be written.
+        return tuple(TaskFile(dataset + suffix, optional=True)
+                     for suffix in _SPECTRUM_SUFFIXES)
+
     # BAND/SPLEED do not use photon polarization. For the other tasks NPOL,
     # not POL_P, determines whether one or two spectra are produced.
     single = (parameters.TASK.TASK() in ("BAND", "SPLEED")
               or str(parameters.SPEC_PH.NPOL()) not in ("0", "3"))
-    dataset = dataset_adsi(parameters)
-    if not dataset:
-        raise ValueError("Required SPEC file name has unset DATASET_ADSI")
     return tuple(dataset + suffix
                  for suffix in (_SPECTRUM_SUFFIXES[:1] if single else _SPECTRUM_SUFFIXES[1:]))
 

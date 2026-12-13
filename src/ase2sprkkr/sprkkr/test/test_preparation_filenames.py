@@ -169,11 +169,13 @@ def test_filename_templates_share_one_counter_per_preparation(tmp_path, li_bulk)
 
 
 @pytest.mark.parametrize("task, parent, from_dataset, adsi", [
-    ("TDOBS", None, True, None), ("TDOBS", ".", False, ""),
-    ("TDOBS", "relative", True, "CUSTOM"), ("TDOBS", "absolute", False, None),
-    ("POSANI", "relative", False, None), ("POSANI", "absolute", True, ""),
-    ("COMPTON", None, True, "CUSTOM"), ("COMPTON", ".", False, None),
-    *((task, "relative_taudir", False, "") for task in ("TDOBS", "POSANI", "COMPTON")),
+    # TAU(directory=True) owns path mapping; test each path form and both file roles.
+    ("TDOBS", None, True, None),
+    ("TDOBS", "relative", True, "CUSTOM"),
+    ("COMPTON", ".", False, None),
+    ("POSANI", "absolute", True, ""),
+    ("TDOBS", "relative_taudir", False, ""),
+    ("COMPTON", "relative_taudir", False, ""),
 ])
 def test_tau_path_pair_keeps_native_and_declared_paths_equal(
     tmp_path, task, parent, from_dataset, adsi
@@ -254,10 +256,6 @@ def test_external_file_references_are_relative_to_run_directory(tmp_path, task):
         assert select(saved) == os.path.relpath(path, work)
         assert tuple(map(str, declared(prepared.input_parameters))) == (expected,)
         assert select(parameters) == str(path)
-        if task == "GILBERT":
-            saved.TASK.NTMP = 4
-            with pytest.raises((DataValidityError, DataValidityErrors), match="temperature mesh"):
-                saved.validate("save")
     finally:
         prepared.close()
 

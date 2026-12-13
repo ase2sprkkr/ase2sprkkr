@@ -1,46 +1,39 @@
 """Serial periodic ASA Landau susceptibility (SPR-KKR SUSC_LANDAU)."""
-from ...common.grammar_types import Integer, SetOf
-from ...common.warnings import DataValidityError, only_complete
-from ..input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V, InputSectionDefinition as Section
+from ...common.grammar_types import Integer, Real
+from ..input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V
 from ..task_definition import TaskDefinition
-from .sections import CONTROL, TAU, MODE, CPA, STRCONST, ENERGY, TASK, SITES
+from .sections import CONTROL, TAU, MODE, CPA, STRCONST, ENERGY, TASK, SITES, SCF_FULLPOT
+from .shared.geometry import cluster_options
 
 
-@only_complete
-def _validate_chilandau(p):
-    if p.MODE.MODE() in ("NREL", "SREL", "SP-SREL"):
-        yield DataValidityError("This CHILANDAU definition covers FREL only.")
-    if p.SCF.FULLPOT():
-        yield DataValidityError("Native CHILANDAU does not support FULLPOT.")
-    if p.TAU.BZINT() != "POINTS":
-        yield DataValidityError("CHILANDAU requires BZINT=POINTS.")
-    if p.ENERGY.GRID()[0] != "5":
-        yield DataValidityError("CHILANDAU requires one GRID=5 contour without SPLITSS; native code otherwise returns silently.")
-    if p.TASK.CLURAD() < 0:
-        yield DataValidityError("CLURAD must be nonnegative.")
-    if p.TASK.SELECT() is not None and p.TASK.EXCLUDE() is not None:
-        yield DataValidityError("SELECT and EXCLUDE are mutually exclusive.")
-
-
-task = TaskDefinition("CHILANDAU", supports={"3d"}, experimental=True, executable="kkrchi", mpi=False)
+task = TaskDefinition(
+    "CHILANDAU",
+    supports={"3d"},
+    experimental=True,
+    executable="kkrchi",
+    mpi=False,
+)
 
 
 def definition():
     return InputParametersDefinition(
         "chilandau",
-        [CONTROL("CHILANDAU"), TAU(), MODE(), CPA(), STRCONST(), ENERGY(single_contour=True, ne=30, ime=0.01),
-            Section("SCF", [V("FULLPOT", False)], is_optional=True, is_expert=True),
+        [
+            CONTROL("CHILANDAU"),
+            MODE(allowed_modes=("FREL",)),
+            TAU(allowed_bzint=("POINTS",)),
+            ENERGY(allowed_grids=(5,), single_contour=True, ne=30, ime=0.01),
+            SITES(),
+            STRCONST(),
+            CPA(),
+            SCF_FULLPOT(fixed=False),
             TASK("CHILANDAU", add=[
-                V("CLURAD", 2.2, info="Neighbour radius in ALAT units; explicit convergence choice, not a native default."),
-                V("NSHLCLU", Integer(min=0), is_optional=True, info="Shell count overrides CLURAD when supplied."),
-                V("SELECT", SetOf(str, min_length=1, max_length=100), is_optional=True, info="Select neighbouring sites by element."),
-                V("EXCLUDE", SetOf(str, min_length=1, max_length=100), is_optional=True, info="Exclude neighbouring sites by element."),
-                V("QREPONLY", False, info="Representative central sites only; check multiplicities before enabling."),
-                V("PRINT", Integer(min=0), is_optional=True, info="Native TASK print control."),
-            ]), SITES()],
-        validators=_validate_chilandau,
+                *cluster_options(radius_type=Real(min=0)),
+                V("PRINT", Integer(min=0), is_optional=True, info="Output verbosity."),
+            ]),
+        ],
         info="Landau orbital magnetic susceptibility",
         description="Serial periodic ASA FREL workflow; KMROT=0 required by native calculation. "
-                    "Native MPI has allocation and reduction defects. Converge both energy mesh and neighbour radius. "
-                    "Native output contains partial energy sums; use the last serial block."
+                    "MPI is unreliable in SPR-KKR 9.7. Converge both energy mesh and neighbour radius. "
+                    "The output contains partial energy sums; use the final sum."
     )

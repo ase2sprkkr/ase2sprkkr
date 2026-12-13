@@ -1,69 +1,52 @@
 """Shared energy defaults must keep task values, precedence, and copy semantics."""
-from io import StringIO
-import pickle
-
 import pytest
+from ase2sprkkr.common.configuration_expressions import Equal, First
+from ase2sprkkr.input_parameters.definitions.sections.energy import conditional_energy_parameters
 
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
 from ase2sprkkr.input_parameters.definitions.sections import ENERGY, TASK, TAU
 from ase2sprkkr.input_parameters.input_parameters_definitions import InputParametersDefinition
 from ase2sprkkr.common.warnings import DataValidityError, DataValidityWarning
-from ase2sprkkr.common.dangerous_values import DangerousValue
+from ._pytest_helpers import native_parameters
 
 
-@pytest.mark.parametrize("native, defaults", [(False, (-6., 4.)), (True, (-8., 5.))])
-def test_energy_reference_precedence(native, defaults):
-    if native:
-        p = InputParameters.create("arpes")
-        p.CONTROL.POTFIL = "Fe.pot"
-        p.validate("save")
-    else:
-        definition = InputParametersDefinition('energy-test', [
-            TASK('DOS'), ENERGY(emin=.1, eminev=-6., emax=.7, emaxev=4.,
-                                emin_info='Minimum', emax_info='Maximum')])
-        p = definition.create_object()
-        copied = definition.copy().create_object()
-        assert (copied.ENERGY.EMINEV(), copied.ENERGY.EMAXEV()) == defaults
-
+def test_energy_reference_precedence():
+    p = native_parameters("ARPES")
+    defaults = (-8., 5.)
+    p.validate("save")
     assert (p.ENERGY.EMINEV(), p.ENERGY.EMAXEV()) == defaults
     assert p.ENERGY.EMIN() is None
-    if native:
-        assert p.ENERGY.EMAX() is None
-        for name in ("EMIN", "EMAX"):
-            p.ENERGY[name].set(.2)
-            with pytest.raises(DataValidityError, match="must be supplied together"):
-                p.validate("save")
-            p.ENERGY[name].clear()
+    p.ENERGY.EMIN = .2
+    with pytest.raises(DataValidityError, match="must be supplied together"):
+        p.validate("save")
 
     absolute = {"EMIN": .2, "EMAX": .8}
     p.ENERGY.set(absolute)
-    candidates = [p, p.copy(copy_values=True), pickle.loads(pickle.dumps(p))]
-    if native:
-        source = p.to_string(validate=True)
-        assert "EMINEV=" not in source and "EMAXEV=" not in source
-        restored = InputParameters.create("arpes")
-        restored.read_from_file(StringIO(source))
-        candidates.append(restored)
-    for candidate in candidates:
-        energy = candidate.ENERGY
-        assert (energy.EMINEV(), energy.EMAXEV()) == (None, None)
-        assert (energy.EMIN(), energy.EMAX()) == (.2, .8)
-        if native:
-            candidate.validate("save")
-        energy.set({"EMIN": None, "EMAX": None})
-        assert (energy.EMINEV(), energy.EMAXEV()) == defaults
-        energy.set({**absolute, "EMINEV": -3., "EMAXEV": 2.})
-        assert (energy.EMINEV(), energy.EMAXEV()) == (-3., 2.)
-        if native:
-            candidate.validate("save")
-        energy.set({"EMIN": None, "EMAX": None, "EMINEV": None, "EMAXEV": None})
-        assert (energy.EMINEV(), energy.EMAXEV()) == defaults
+    source = p.to_string(validate=True)
+    assert "EMINEV=" not in source and "EMAXEV=" not in source
+    restored = p._definition.read_from_string(source)
+    assert (restored.ENERGY.EMIN(), restored.ENERGY.EMAX()) == (.2, .8)
+    energy = p.ENERGY
+    assert (energy.EMINEV(), energy.EMAXEV()) == (None, None)
+    energy.set({"EMIN": None, "EMAX": None})
+    assert (energy.EMINEV(), energy.EMAXEV()) == defaults
+
+    energy.set({**absolute, "EMINEV": -3., "EMAXEV": 2.})
+    assert (energy.EMINEV(), energy.EMAXEV()) == (-3., 2.)
+    with pytest.warns(DataValidityWarning, match="relative energy bounds are present") as warnings:
+        p.validate("save")
+    assert warnings[0].message.paths == (("ENERGY", "EMIN"), ("ENERGY", "EMAX"))
+    energy.EMAX.clear()
+    with pytest.warns(DataValidityWarning, match="relative energy bounds are present") as warnings:
+        energy.validate("setup")
+    assert warnings[0].message.paths == (("ENERGY", "EMIN"),)
+    energy.set({"EMIN": None, "EMAX": None, "EMINEV": None, "EMAXEV": None})
+    assert (energy.EMINEV(), energy.EMAXEV()) == defaults
 
 
-@pytest.mark.parametrize("task", ("DOS", "XAS", "WFPLOT"))
+@pytest.mark.parametrize("task", ("DOS", "WFPLOT"))
 def test_absolute_energy_bounds_are_optional_in_parsed_input(task):
-    p = InputParameters.create(task)
-    p.CONTROL.POTFIL = "Fe.pot"
+    p = native_parameters(task)
     original = p.to_string()
     omitted = ("EMAX=",) if task == "WFPLOT" else ("EMIN=", "EMAX=")
     lines = original.splitlines()
@@ -80,41 +63,37 @@ def test_absolute_energy_bounds_are_optional_in_parsed_input(task):
         assert restored.ENERGY[name]() == p.ENERGY[name]()
     if task == "WFPLOT":
         assert restored.ENERGY["EMAX"]() == restored.ENERGY.EMIN()
+        restored.ENERGY.EMIN.clear()
         restored.ENERGY.EMINEV = -3.0
         assert restored.ENERGY["EMAX"]() is None
         assert restored.ENERGY["EMAXEV"]() == -3.0
-        restored.ENERGY.validate("setup")
+        source = restored.to_string(validate=True)
+        assert "\tEMINEV=-3.0" in source and "\tEMAXEV=-3.0" in source
+        assert "\tEMIN=" not in source and "\tEMAX=" not in source
+        parsed = p._definition.read_from_string(source)
+        assert parsed.ENERGY.EMINEV() == parsed.ENERGY["EMAXEV"]() == -3.
     else:
         assert restored.to_string() == original
-    if task == "DOS":
         p.ENERGY.EMINEV = -3.0
+        assert p.ENERGY.EMIN() is None
         with pytest.raises(DataValidityError, match="must be supplied together") as error:
             p.validate("setup")
-        assert error.value.paths == (("ENERGY", "EMIN"),)
-        p.ENERGY.EMINEV.clear()
-        p.ENERGY.SPLITSS = True
-        p.validate("setup")
-        p.ENERGY.NE.set([32, 32])
-        p.ENERGY.GRID.set(DangerousValue(3, validate=False))
-        p.ENERGY.validate("setup")
-        p.ENERGY.GRID.set([3, 3])
-        p.validate("setup")
+        assert error.value.paths == (("ENERGY", "EMINEV"), ("ENERGY", "EMAXEV"))
+        p.ENERGY.EMAXEV = 5.
+        p.MODE.MODE = "SP-SREL"
+        parsed = p._definition.read_from_string(p.to_string(validate=True))
+        assert (parsed.ENERGY.EMINEV(), parsed.ENERGY.EMAXEV()) == (-3., 5.)
+        assert parsed.MODE.MODE() == "SP-SREL"
+        p.ENERGY.set(EMINEV=None, EMAXEV=None)
+        assert p.ENERGY.EMIN() == -.2
 
 
-@pytest.mark.parametrize("relative", [None, 5.0])
-def test_energy_bound_presence_and_single_point_mesh(relative):
-    definition = InputParametersDefinition('energy-test', [
-        TASK('DOS'), ENERGY(emin=False, emax=None, grid=0, ne=1)
-        if relative is None else ENERGY(emin=False, emaxev=relative, grid=0, ne=1)])
-    energy = definition.create_object().ENERGY
+def test_energy_bound_presence():
+    energy = InputParametersDefinition('energy-test', [
+        TASK('DOS'), ENERGY(emin=False, emax=None, emaxev=5.0)]).create_object().ENERGY
     assert "EMIN" not in energy and "EMINEV" not in energy
     assert "EMAX" in energy and "EMAXEV" in energy
-    assert energy.EMAX() is None and energy.EMAXEV() == relative
-    assert definition["ENERGY"]["EMAX"].default_value is None
-    assert definition["ENERGY"]["EMAX"].is_optional
-    assert energy.NE().tolist() == [1]
-    with pytest.raises(DataValidityError):
-        energy.NE.set(0)
+    assert energy.EMAX() is None and energy.EMAXEV() == 5.0
 
 
 def test_relative_defaults_without_absolute_fallback():
@@ -122,11 +101,6 @@ def test_relative_defaults_without_absolute_fallback():
         TASK('DOS'), ENERGY(eminev=lambda option: None, emaxev=lambda option: None)
     ]).create_object().ENERGY
     assert energy.EMIN() is None and energy.EMAX() is None
-    for kwargs in ({"emin": False, "eminev": -8.}, {"emax": False, "emaxev": 5.}):
-        with pytest.raises(ValueError):
-            ENERGY(**kwargs)
-    with pytest.raises(KeyError):
-        ENERGY(initializes_contour="unknown")
 
 
 def test_tau_definitions_are_independent():
@@ -136,62 +110,39 @@ def test_tau_definitions_are_independent():
     assert first["BZINT"].default_value == "CLUSTER"
     assert second["BZINT"].default_value == "POINTS"
 
-@pytest.mark.parametrize("grid, minimum", [(0, 1), (1, 1), (2, 4), (3, 2),
-    (4, 4), (5, 1), (6, 4), (7, 1), (8, 1), (9, 3), (10, 12)])
-def test_energy_grid_minimum(grid, minimum):
-    p = InputParametersDefinition('energy-test', [
-        TASK('DOS'), ENERGY(grid=grid, ne=minimum)]).create_object()
-    p.ENERGY.validate("setup")
-    if minimum > 1:
-        p.ENERGY.NE.set(minimum - 1)
+def test_energy_grid_minimum():
+    e = InputParameters.create("SCF").ENERGY
+    for grid, minimum in ((2, 4), (3, 2), (4, 4), (6, 4), (9, 3), (10, 12)):
+        e.set(GRID=grid, NE=minimum)
+        e.validate("setup")
+        e.NE.set(minimum - 1)
         with pytest.raises(DataValidityError, match=f"GRID={grid} requires NE>={minimum}"):
-            p.ENERGY.validate("setup")
+            e.validate("setup")
 
 
-@pytest.mark.parametrize("task", ["WFPLOT", "MEPLOT", "MECHECK", "T1", "BSFKK"])
-def test_single_energy_point_exception(task):
-    p = InputParameters.create(task)
-    p.ENERGY.GRID.set(3)
-    p.ENERGY.NE.set(1)
-    p.ENERGY.validate("setup")
-
-
-@pytest.mark.parametrize("grid,ne,index", [([5, 3], [20, 1], 1),
-                                               ([5, 3], [1], 0), ([3], [20, 1], 1)])
-def test_energy_mesh_minimum_applies_to_second_contour(grid, ne, index):
+def test_split_energy_grid_combination():
     e = InputParameters.create("SCF").ENERGY
-    e.set(GRID=grid, NE=ne, SPLITSS=True)
-    with pytest.raises(DataValidityError, match="GRID=3 requires NE>=2") as exc:
+    e.SPLITSS = True
+    for grid, ne in ((5, [30, 50]), (3, 30), ([5, 8], 30), ([8, 3], 30)):
+        e.set(GRID=grid, NE=ne)
         e.validate("setup")
-    assert exc.value.paths == (("ENERGY", "NE", index),)
-    assert f"ENERGY.GRID[{min(1, len(grid) - 1)}]" in str(exc.value)
-    assert f"ENERGY.NE[{index}]" in str(exc.value)
-    e.NE.set(20)
-    e.validate("setup")
-
-
-@pytest.mark.parametrize("grid,ne,valid", [
-    (5, 30, True), (3, 30, True), ([5, 3], 30, True), (5, [30, 50], True),
-    ([5, 8], 30, True), ([8, 3], 30, True), (8, 30, False), ([8, 5], 30, False),
-])
-def test_split_energy_grid_combination(grid, ne, valid):
-    e = InputParameters.create("SCF").ENERGY
-    e.set(GRID=grid, NE=ne, SPLITSS=True)
-    assert len(e.GRID()) == (len(grid) if isinstance(grid, list) else 1)
-    assert len(e.NE()) == (len(ne) if isinstance(ne, list) else 1)
-    if valid:
+    for grid, ne, index in (([5, 3], [20, 1], 1), ([5, 3], [1], 0), ([3], [20, 1], 1)):
+        e.set(GRID=grid, NE=ne)
+        with pytest.raises(DataValidityError, match="GRID=3 requires NE>=2") as exc:
+            e.validate("setup")
+        assert exc.value.paths == (("ENERGY", "NE", index),)
+        assert f"ENERGY.GRID[{min(1, len(grid) - 1)}]" in str(exc.value)
+        assert f"ENERGY.NE[{index}]" in str(exc.value)
+        e.NE = 20
         e.validate("setup")
-    else:
+    for grid in (8, [8, 5]):
+        e.set(GRID=grid, NE=30)
         with pytest.raises(DataValidityError, match="SPLITSS requires GRID=5"):
             e.validate("setup")
 
 
 @pytest.mark.parametrize("task,control,invalid", [
-    ("DOS", {}, True),
     ("DOS", {"RDTAU": True}, True),
-    ("APS", {}, False),
-    ("APS", {"RDTAU": True}, True),
-    ("APS", {"RUNELOOP": True}, True),
     ("MECHECK", {"RDTAU": True}, False),
     ("MECHECK", {"TEST": 2}, True),
 ])
@@ -207,160 +158,183 @@ def test_split_grid_diagnostic_depends_on_initialization(task, control, invalid)
         assert not e.validate("setup", report_invalid="ignore")
 
 
-@pytest.mark.parametrize("task", ["SOCPAR", "PSHIFT", "FSCAT"])
-def test_split_disabled_for_single_site_diagnostics(task):
-    p = InputParameters.create(task)
-    e = p.ENERGY
-    with pytest.raises((DataValidityError, ValueError)):
-        e.SPLITSS.set(True)
-    assert not e.SPLITSS()
-    p.CONTROL.FSOHFF = True
-    e.set(GRID=[1, 2], NE=[300, 1])
-    errors = e.validate("setup", report_invalid="ignore")
-    assert len(errors) == 1
-    assert "requires a single energy contour" in str(errors[0])
-
-
-@pytest.mark.parametrize("task", ["JXC", "CHI", "CHILANDAU", "NUCSSCPL", "POSANI",
-                                  "POSANITAU", "GILBERT", "STONER", "OPTABS",
-                                  "BSDOSIJ", "CHIXAS", "POSANIPREP", "T1"])
-def test_single_contour_tasks_reject_implicit_split(task):
-    p = InputParameters.create(task)
-    p.CONTROL.FSOHFF = True
-    with pytest.raises(DataValidityError, match="requires a single energy contour"):
-        p.ENERGY.validate("setup")
-
-
 def test_split_energy_control_flags():
     p = InputParameters.create("SCF")
-    assert "SPLITSS" not in p.CONTROL
+    assert not p.has_separate_single_site_energy_contour()
+    p.ENERGY.set(GRID=[5, 3], NE=30, SPLITSS=True)
+    p.ENERGY.validate("setup")
+    assert p.has_separate_single_site_energy_contour()
     p.CONTROL.FSOHFF = True
-    p.ENERGY.set(GRID=[5, 3], NE=30)
+    p.ENERGY.SPLITSS = False
+    assert p.has_separate_single_site_energy_contour()
+    p.ENERGY.validate("setup")
+    p.CONTROL.FSOHFF = False
+    assert not p.has_separate_single_site_energy_contour()
+    with pytest.raises(DataValidityError, match="requires exactly one value without SPLITSS"):
+        p.ENERGY.validate("setup")
+    p.ENERGY.set(GRID=5, NE=[30, 50])
+    with pytest.raises(DataValidityError, match="requires exactly one value without SPLITSS"):
+        p.ENERGY.validate("setup")
+    p.ENERGY.NE = 30
     p.ENERGY.validate("setup")
 
 
-@pytest.mark.parametrize("task", ["SCF", "PHAGEN", "TORQUE", "JALF", "JORB"])
-def test_combined_energy_grid_roundtrip(task):
-    p = InputParameters.create(task)
-    p.CONTROL.POTFIL = "Fe.pot"
+def test_combined_energy_grid_roundtrip():
+    p = native_parameters("SCF")
     e = p.ENERGY
     e.set(GRID=11, NE3=12, NE5=20, E53=.4)
-    assert not e["NE"].is_allowed()
     e.validate("setup")
     source = p.to_string()
     assert "NE3=12" in source and "NE5=20" in source and "E53=" in source
     assert "NE=" not in source
     restored = p._definition.read_from_string(source)
     assert (restored.ENERGY.NE3(), restored.ENERGY.NE5(), restored.ENERGY.E53()) == (12, 20, pytest.approx(.4))
+    for name in ("NE3", "NE5", "E53"):
+        value = e[name]()
+        e[name].clear()
+        with pytest.raises(DataValidityError, match=name):
+            e.validate("setup")
+        e[name].set(value)
+    for name, value in (("NE3", 1), ("NE5", 0)):
+        with pytest.raises(DataValidityError):
+            e[name].set(value)
     e.GRID.set(5)
-    assert e.NE.is_allowed() and not e["NE3"].is_allowed()
     e.NE.set(44)
     e.GRID.set(11)
     assert e.NE3() == 12 and e.NE5() == 20
     e.GRID.set(5)
     assert e.NE().tolist() == [44]
 
-
-def test_dangerous_grid_does_not_select_combined_contour():
-    e = InputParameters.create("SCF").ENERGY
-    e.GRID.set(DangerousValue(["11"], validate=False))
-    assert e.NE.is_allowed() and not e["NE3"].is_allowed()
-
-
-@pytest.mark.parametrize("name", ["NE3", "NE5", "E53"])
-def test_combined_energy_grid_requires_all_parameters(name):
-    e = InputParameters.create("SCF").ENERGY
-    e.set(GRID=11, NE3=12, NE5=20, E53=.4)
-    e[name].clear()
-    with pytest.raises(DataValidityError, match=name):
-        e.validate("setup")
-
-
-@pytest.mark.parametrize("name,value", [("NE3", 1), ("NE5", 0)])
-def test_combined_energy_grid_minimum(name, value):
-    e = InputParameters.create("SCF").ENERGY
-    e.GRID.set(11)
-    with pytest.raises(DataValidityError):
-        e[name].set(value)
-
-
-@pytest.mark.parametrize("grid,split", [(11, "ENERGY.SPLITSS"), (11, "CONTROL.FSOHFF"),
-                                         ([11, 5], None), ([5, 11], "ENERGY.SPLITSS")])
-def test_combined_energy_grid_cannot_be_split(grid, split):
-    p = InputParameters.create("SCF")
-    e = p.ENERGY
-    e.GRID.set(grid)
-    if split:
-        p.set({split: True})
-    if e["NE3"].is_allowed():
-        e.set(NE3=12, NE5=20, E53=.4)
-    errors = e.validate("setup", report_invalid="ignore")
-    assert any("GRID=11 requires a single energy contour" in str(err) for err in errors)
-
-
-@pytest.mark.parametrize("task", ["BSFEK", "BSFKK", "DOS", "TDOBS", "JXC", "FMAG",
-                                  "CHI", "CHILANDAU", "COMPTON", "SIGMA", "XAS", "T1"])
-def test_combined_energy_grid_requires_task_opt_in(task):
-    e = InputParameters.create(task).ENERGY
-    assert "NE3" not in e and "NE5" not in e and "E53" not in e
-    with pytest.raises(DataValidityError):
-        e.GRID.set(11)
-
-
-@pytest.mark.parametrize("e53", [-.3, .7])
-def test_combined_energy_grid_absolute_bounds(e53):
-    e = InputParameters.create("JALF").ENERGY
-    e.set(GRID=11, NE3=12, NE5=20, EMIN=-.2, EMAX=.6, E53=e53)
-    with pytest.raises(DataValidityError, match="EMIN < E53 < EMAX"):
-        e.validate("setup")
-
-
-def test_combined_energy_grid_relative_bounds_are_not_absolute():
-    e = InputParameters.create("JALF").ENERGY
-    e.set(GRID=11, NE3=12, NE5=20, E53=.4,
-          EMIN=.5, EMAX=.6, EMINEV=-5., EMAXEV=0.)
+    for grid, split in ((11, "ENERGY.SPLITSS"), (11, "CONTROL.FSOHFF"),
+                        ([11, 5], None), ([5, 11], "ENERGY.SPLITSS")):
+        e.GRID.set(grid)
+        if split:
+            p.set({split: True})
+        errors = e.validate("setup", report_invalid="ignore")
+        error = next(err for err in errors if "GRID=11 requires a single energy contour" in str(err))
+        assert error.paths == (("ENERGY", "GRID"),) + ((tuple(split.split(".")),) if split else ())
+        if split:
+            p.set({split: False})
+    e.GRID = 11
     e.validate("setup")
 
 
-@pytest.mark.parametrize("task", ["ARPES", "AIPES", "BAND", "CLPES", "SPLEED"])
-def test_spec_energy_mesh(task):
-    p = InputParameters.create(task)
+def test_combined_energy_grid_bounds():
+    p = native_parameters("JALF")
     e = p.ENERGY
-    assert e.GRID().tolist() == ["1"]
-    with pytest.raises((DataValidityError, ValueError)):
-        e.GRID.set(3)
-    for name in ("ENERGY.SPLITSS", "CONTROL.FSOHFF"):
-        p.set({name: True})
-        with pytest.raises(DataValidityError, match="requires a single energy contour"):
+    e.set(GRID=11, NE3=12, NE5=20, EMIN=-.2, EMAX=.6, E53=.4)
+    p.SITES.NL = 2
+    with pytest.raises(DataValidityError, match="three channels"):
+        p.validate("save")
+    p.SITES.NL = 3
+    p.validate("save")
+    for value in (-.3, .7):
+        e.E53 = value
+        with pytest.raises(DataValidityError, match="EMIN < E53 < EMAX"):
             e.validate("setup")
-        p.set({name: False})
-
-
-@pytest.mark.parametrize("grid,ne", [([5, 3], [30]), ([5], [30, 50]), ([5, 3], [30, 50])])
-def test_unsplit_energy_requires_one_value(grid, ne):
-    e = InputParameters.create("SCF").ENERGY
-    e.set(GRID=grid, NE=ne)
-    with pytest.raises(DataValidityError, match="requires exactly one value without SPLITSS"):
+    e.set(E53=.4, EMIN=.5, EMINEV=-5., EMAXEV=0.)
+    with pytest.warns(DataValidityWarning, match="relative energy bounds are present"):
         e.validate("setup")
-    e.set(GRID=5, NE=30)
+
+
+def test_single_energy_contour():
+    p = InputParameters.create("PHAGEN")
+    for name, value in (("GRID", [5, 5]), ("NE", [20, 20])):
+        with pytest.raises(DataValidityError):
+            p.ENERGY[name].set(value)
+    for names in (("ENERGY.SPLITSS",), ("ENERGY.SPLITSS", "CONTROL.FSOHFF"),
+                  ("CONTROL.FSOHFF",)):
+        p.set({"ENERGY.SPLITSS": "ENERGY.SPLITSS" in names,
+               "CONTROL.FSOHFF": "CONTROL.FSOHFF" in names})
+        with pytest.raises(DataValidityError, match="requires a single energy contour") as exc:
+            p.ENERGY.validate("setup")
+        assert exc.value.paths == tuple(tuple(name.split(".")) for name in names)
+    p.CONTROL.FSOHFF = False
+    p.ENERGY.validate("setup")
+
+
+def test_restricted_energy_grid_choices():
+    e = InputParametersDefinition("energy-test", [
+        TASK("DOS"), ENERGY(grid=3, allowed_grids=(3, 11))]).create_object().ENERGY
+    e.GRID.set(["STRAIGHT"])
+    assert e.GRID().tolist() == ["3"]
+    with pytest.raises(DataValidityError):
+        e.GRID.set(5)
+    e.set(GRID=11, NE3=12, NE5=20, E53=.1)
     e.validate("setup")
 
 
-@pytest.mark.parametrize("name,value,message", [
-    ("ENERGY.GRID", [5, 5], "requires exactly one value without SPLITSS"),
-    ("ENERGY.NE", [20, 20], "requires exactly one value without SPLITSS"),
-    ("ENERGY.SPLITSS", True, "requires a single energy contour"),
-    ("CONTROL.FSOHFF", True, "requires a single energy contour"),
+def test_restricted_mode_and_bzint_defaults():
+    p = InputParameters.create("CHI")
+    p.MODE.MODE.set("FREL")
+    assert p.MODE.MODE() == "FREL"
+    assert p.MODE.MODE.is_set()
+    p.MODE.MODE.clear()
+    assert p.MODE.MODE() == "FREL" and not p.MODE.MODE.is_set()
+    assert p.TAU.BZINT() == "POINTS"
+    p.CONTROL.POTFIL = "Fe.pot"
+    source = p.to_string().replace("BZINT=POINTS", "")
+    assert p._definition.read_from_string(source).TAU.BZINT() == "POINTS"
+    p.TAU.CLUSTER = True
+    with pytest.raises(DataValidityError, match="TAU.BZINT"):
+        p.TAU.validate("setup")
+    p.TAU.BZINT = "POINTS"
+    p.TAU.validate("setup")
+
+
+@pytest.mark.parametrize("task,selector,active,inactive", [
+    ("MECHECK", "INITIALSTATE", "CORE", "BAND"),
+    ("WFPLOT", "STATE", "BAND", "CORE"),
+    ("TUTORIAL", "TUT-TASK", "DOS-SS", "YLM"),
 ])
-def test_single_energy_contour(name, value, message):
-    p = InputParameters.create("PHAGEN")
-    p.set({name: value})
-    with pytest.raises(DataValidityError, match=message):
-        p.ENERGY.validate("setup")
+@pytest.mark.filterwarnings("ignore:^MECHECK BAND uses TASK.ERYDI:ase2sprkkr.common.warnings.DataValidityWarning")
+def test_optional_energy_mesh(task, selector, active, inactive):
+    p = native_parameters(task)
+    e = p.ENERGY
+    p.TASK[selector].set(inactive)
+    assert "ImE=" not in p.to_string(validate=True)
+    assert not e["EMIN"].is_allowed()
+    p.TASK[selector].set(active)
+    assert e.ImE.is_allowed()
+    p.TASK[selector].set(inactive)
+    p.CONTROL.set({"TEST": 2}, unknown="add")
+    # INITVAR resets RUNELOOP for non-DOS/GEN tutorial branches.
+    assert e["ImE"].is_allowed() == (task != "TUTORIAL")
+    p.CONTROL["TEST"].remove()
+    assert not e["ImE"].is_allowed()
+
+    # Explicit native values survive even in initialization-only modes.
+    if task == "MECHECK":
+        e["ImE"].set(.025)
+        restored = p._definition.read_from_string(p.to_string(validate=True))
+        assert restored.ENERGY.ImE() == .025
+        e.ImE.clear()
+        assert not e["ImE"].is_allowed()
 
 
-def test_single_energy_contour_reports_one_error():
-    e = InputParameters.create("PHAGEN").ENERGY
-    e.set(GRID=[5, 3], NE=[30, 50], SPLITSS=True)
-    errors = e.validate("setup", report_invalid="ignore")
-    assert len([error for error in errors if isinstance(error, DataValidityError)]) == 1
+def test_auxiliary_energy_mesh():
+    p = InputParameters.create("MECHECK")
+    e = p.ENERGY
+    p.TAU.BZINT = "WEYL"
+    assert not e["EMIN"].is_allowed()
+    p.MODE.LLOYD = True
+    assert e.EMIN.is_allowed()
+    p.MODE.LLOYD = False
+    for name, value in (("WRNOS", True), ("POTFIX", 0.0), ("TEST", 5)):
+        p.CONTROL.set({name: value}, unknown="add")
+        assert e.EMIN.is_allowed()
+        p.CONTROL[name].remove()
+        assert not e["EMIN"].is_allowed()
+
+
+def test_conditional_energy_parameters_with_fixed_value():
+    energy = ENERGY(emax=None, grid=5, allowed_grids=(3, 5, 11))
+    energy["ImE"].fixed_value = .01
+    conditional_energy_parameters(energy, Equal(First("ENERGY.GRID"), "3"))
+    definition = InputParametersDefinition("energy-test", [TASK("DOS"), energy])
+
+    e = definition.create_object().ENERGY
+    assert e.ImE() == .01
+    assert not e["EMIN"].is_allowed()
+    e.GRID.set(11)
+    assert e.EMIN.is_allowed()

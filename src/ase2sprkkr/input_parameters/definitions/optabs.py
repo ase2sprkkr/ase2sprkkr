@@ -1,61 +1,59 @@
 """Absorptive optical conductivity, periodic ASA FREL workflow."""
-from ...common.grammar_types import Integer
-from ...common.warnings import DataValidityError, only_complete
-from ..input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V, InputSectionDefinition as Section
+from ...common.grammar_types import Integer, Real
+from ...common.configuration_expressions import ErrorIf, Greater
+from ..input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V
 from ..task_definition import TaskDefinition
 from ..task_file import TaskFile
 from .shared.file_manifests import TAU_DIR
-from .sections import CONTROL, TAU, MODE, CPA, STRCONST, ENERGY, TASK, SITES
+from .sections import CONTROL, TAU, MODE, CPA, STRCONST, ENERGY, TASK, SITES, SCF_FULLPOT
+from .shared.geometry import frame_angles
 
 
-@only_complete
-def _validate_optabs(p):
-    if p.MODE.MODE() in ("NREL", "SREL", "SP-SREL"):
-        yield DataValidityError("This OPTABS definition covers FREL only.")
-    if p.SCF.FULLPOT():
-        yield DataValidityError("Public RSP does not allow OPTABS with FULLPOT.")
-    if p.TAU.BZINT() != "POINTS":
-        yield DataValidityError("This OPTABS definition requires BZINT=POINTS.")
-    if p.ENERGY.GRID()[0] != "0" or p.ENERGY.NE()[0] != 1:
-        yield DataValidityError("Use GRID=0, NE=1 without SPLITSS for OPTABS initialization; TASK.NEB controls the actual grid.")
-    t = p.TASK
-    if t.TEMPEL() <= 1:
-        yield DataValidityError("TEMPEL must be greater than 1 K; native KBT is uninitialized otherwise.")
-    if t.OMEGA2() <= 0:
-        yield DataValidityError("OMEGA2 must be positive in eV.")
-    if t.OMEGA1() != 0:
-        yield DataValidityError("Use OMEGA1=0 for the native commensurate frequency mesh.")
-    if t.NOMEGA() < t.NEB():
-        yield DataValidityError("NOMEGA must be at least NEB to prevent native OMEGATAB overflow.")
-    if p.ENERGY.ImE() <= 0:
-        yield DataValidityError("ImE must be positive.")
-    if p.MODE.OP() not in (None, "NONE", "BROOKS"):
-        yield DataValidityError("Many-body optical workflows are outside this OPTABS definition.")
-
-
-task = TaskDefinition("OPTABS", supports={"3d", "2d"}, experimental=True, executable="kkrchi", mpi=False, cache_files=(TAU_DIR,), result_files=(TaskFile("sig_?????_ISPR??_NV.dat", kind="pattern"), TaskFile("sig_?????_ISPR??_VC.dat", kind="pattern")))
+task = TaskDefinition(
+    "OPTABS",
+    supports={"3d", "2d"},
+    experimental=True,
+    executable="kkrchi",
+    mpi=False,
+    cache_files=(TAU_DIR,),
+    result_files=(
+        TaskFile("sig_?????_ISPR??_NV.dat", kind="pattern"),
+        TaskFile("sig_?????_ISPR??_VC.dat", kind="pattern"),
+    ),
+)
 
 
 def definition():
+    energy = ENERGY(single_contour=True, emin=False, ime=0.01)
+    energy["GRID"].fixed_value = 0
+    energy["NE"].fixed_value = 1
+    energy["ImE"].type.gt = 0
     return InputParametersDefinition(
         "optabs",
-        [CONTROL("OPTABS"), TAU(directory=True), MODE(), CPA(), STRCONST(),
-            ENERGY(single_contour=True, emin=False, grid=0, ne=1, ime=0.01),
-            Section("SCF", [V("FULLPOT", False)], is_optional=True, is_expert=True),
-            TASK("OPTABS", add=[
-                V("NEB", Integer(min=3), 30, info="Initial-state energy resolution; also actual frequency count before thermal extension."),
-                V("NOMEGA", Integer(min=3), 100, info="Allocated frequency capacity; native later resets the actual count to NEB."),
-                V("OMEGA1", 0.0, is_always_added=True, info="Use zero: native replaces it by OMEGA2/NEB; arbitrary offsets miss energy-pair matching."),
-                V("OMEGA2", 8.0, info="Maximum photon energy in eV."),
-                V("TEMPEL", 300.0, info="Electronic temperature in K; must exceed 1 K in this native version."),
+        [
+            CONTROL("OPTABS"),
+            MODE(allowed_modes=("FREL",), allowed_op=("NONE", "BROOKS")),
+            TAU(directory=True, allowed_bzint=("POINTS",)),
+            energy,
+            SITES(),
+            STRCONST(),
+            CPA(),
+            SCF_FULLPOT(fixed=False),
+            TASK("OPTABS", validators=ErrorIf(
+                Greater("TASK.NEB", "TASK.NOMEGA"),
+                "NOMEGA must be at least NEB to prevent native OMEGATAB overflow.",
+                paths=(("TASK", "NEB"), ("TASK", "NOMEGA")),
+            ), add=[
+                V("OMEGA1", float, fixed_value=0.0, is_always_added=True, info="The lowest nonzero photon energy is OMEGA2/NEB."),
+                V("OMEGA2", Real(gt=0), 8.0, info="Maximum photon energy in eV."),
+                V("NEB", Integer(min=3), 30, info="Number of initial-state energy points; also determines the photon-energy spacing."),
+                V("NOMEGA", Integer(min=3), 100, info="Upper limit on the number of frequency points; NEB determines the actual grid."),
+                V("TEMPEL", Real(gt=1), 300.0, info="Electronic temperature in K. SPR-KKR requires temperatures above 1 K for a well-defined calculation."),
                 V("NKT", Integer(min=1), 6, info="Thermal energy extension in multiples of kT."),
-                V("FRAMETET", float, is_optional=True, info="Response-frame Euler polar angle in degrees."),
-                V("FRAMEPHI", float, is_optional=True, info="Response-frame Euler azimuth in degrees."),
-                V("FRAMEGAM", float, is_optional=True, info="Response-frame third Euler angle in degrees."),
-            ]), SITES()],
-        validators=_validate_optabs,
+                *frame_angles(),
+            ]),
+        ],
         info="Absorptive optical conductivity",
-        description="Standard periodic ASA FREL OPTABS. Native task name becomes OPTICS-ABS. "
-                    "TASK.NEB controls energy and photon grids; initialization ENERGY bounds are unused by OPT_ABS. "
-                    "Native low-temperature KBT and frequency allocation require safeguards. MPI not certified here."
+        description="Absorptive optical conductivity for periodic ASA FREL calculations. "
+                    "TASK.NEB controls energy and photon grids; initialization ENERGY bounds are unused by OPT_ABS."
     )

@@ -1,7 +1,6 @@
 """SCF input-parameter definition."""
 
-from ...common.configuration_expressions import And, Value
-from ...common.warnings import DataValidityError, only_complete
+from ...common.configuration_expressions import And, Equal, ErrorIf, Value
 from ..input_parameters_definitions import InputParametersDefinition
 from ..task_definition import TaskDefinition
 from ..task_file import TaskFile
@@ -34,17 +33,20 @@ task = TaskDefinition(
 def definition():
     return InputParametersDefinition(
         "scf",
-        [CONTROL("SCF", add=[WRTAU()]), TASK("SCF"), TAU(directory=True), ENERGY(allow_grid11=True), SCF(), SITES(), STRCONST(), CPA(), MODE()],
+        [
+            CONTROL("SCF", add=[WRTAU()]),
+            MODE(),
+            TAU(directory=True),
+            ENERGY(allowed_grids=range(12)),
+            SITES(),
+            STRCONST(),
+            SCF(),
+            CPA(),
+            TASK("SCF"),
+        ],
         info="Calculate a self-consistent potential",
-        validators=_validate_scf,
+        validators=ErrorIf(
+            And(Value("SCF.FULLPOT"), Equal("SCF.ALG", "TCHEBY")),
+            "Native TCHEBY is not available with FULLPOT.",
+        ),
     )
-
-@only_complete
-def _validate_scf(p):
-    for name in ("MIX", "MIXOP", "TOL"):
-        value = p.SCF[name]()
-        if value is not None and value <= 0:
-            yield DataValidityError(f"SCF.{name} must be positive.")
-    if p.SCF.FULLPOT() and p.SCF.ALG() == "TCHEBY":
-        yield DataValidityError("Native TCHEBY is not available with FULLPOT.")
-

@@ -8,8 +8,8 @@ def STRCONST():
         "STRCONST",
         [
             V("ETA", float, is_optional=True, info="Ewald parameter"),
-            V("RMAX", float, is_optional=True, info="Convergency radius in real space"),
-            V("GMAX", float, is_optional=True, info="Convergency radius in reciprocal space"),
+            V("RMAX", float, is_optional=True, info="Convergence radius in real space"),
+            V("GMAX", float, is_optional=True, info="Convergence radius in reciprocal space"),
         ],
         is_expert=True,
         is_optional=True,
@@ -30,18 +30,17 @@ def SITES(nl=None):
         [
             V(
                 "NL",
-                SetOf(Integer.I), nl,
+                SetOf(Integer(min=1), min_length=1), nl,
                 is_optional=True,
-                info="Angula momentum cutoff (the first discarded l-space)",
+                info="Angular momentum cutoff (NL = l_max + 1)",
                 description="The KKR-method is a minimum basis set method. This means that the angular-momentum "
                 "expansion can be chosen according to the atomic properties of the atomic types. For transition "
                 "metals it is therefore normally sufficient to have a maximum l-value of 2 (NL = 3). "
                 "For systems with many atoms per unit cell it is in principle possible to set the l-expansion "
-                "according to the atom types on the lattice sites. For US having the NaCl-structure one could "
-                "choose NL = 4 for the U-site and NL = 2 for the S-site. At the moment this possibility, that "
-                "would save storage and computer time, is not supported by all subroutines. For this reason "
-                "a common l-expansion cutoff is used, that is fixed by the highest that occurs. For US "
-                "this implies that NL = 4 is used for all sites. Default is 3 for common and 4 for heavy elements.",
+                "according to the atomic types on the lattice sites. SPR-KKR uses a global cutoff of at least "
+                "2 and the maximum local cutoff. Fully relativistic calculations may retain smaller local "
+                "cutoffs, including NL = 1 (s only); other relativity modes use the global cutoff for all sites. "
+                "Not all tasks support different local cutoffs. Default is 3 for common and 4 for heavy elements.",
             )
         ],
         is_optional=True
@@ -53,7 +52,7 @@ def CPA():
         "CPA",
         [
             V("NITER", 20, info="Maximum number of CPA iterations"),
-            V("TOL", 0.0001, info="Threshold for stopping CPA-cycle"),
+            V("TOL", 0.0001, info="Convergence threshold for the CPA iterations"),
         ],
         is_expert=True,
         is_optional=True,
@@ -71,7 +70,7 @@ def SPEC():
     )
 
 
-def TASK(task, add=()):
+def TASK(task, add=(), *, validators=()):
     """Create the definition of the TASK section of the task input file.
 
     Parameters
@@ -99,4 +98,4 @@ def TASK(task, add=()):
             "This option takes precedence over CONTROL.NOHFF."
         ),
       ),
-    ] + list(add))
+    ] + list(add), validators=validators)

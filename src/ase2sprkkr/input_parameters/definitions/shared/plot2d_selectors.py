@@ -1,10 +1,12 @@
 """Native PLOT2DPR input selectors and their geometry."""
 import numpy as np
-from ....common.grammar_types import Integer, SetOf
-from ....common.warnings import DataValidityError
-from ...input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V, InputSectionDefinition as Section
+from ....common.configuration_expressions import And, Equal, Not, Value, WarnIf
+from ....common.grammar_types import DefKeyword, Integer, SetOf
+from ....common.warnings import DataValidityError, DataValidityWarning, only_complete
+from ...input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V
 from ...task_file import TaskFile
-from ..sections import CONTROL, TASK, TAU, ENERGY, SITES
+from ..sections import TASK
+from .plot_selectors import plot_sections
 
 
 _PLY_OUTPUTS = (
@@ -24,33 +26,56 @@ _PLY_OUTPUTS = (
 )
 
 
-def _validate_plot2d(p, why):
-    if why == "set":
-        return None
-    errors = []
-    a, b = p.TASK.AVEC(), p.TASK.BVEC()
-    if np.linalg.norm(a) == 0 or np.linalg.norm(b) == 0 or np.linalg.norm(np.cross(a, b)) <= 1e-12 * np.linalg.norm(a) * np.linalg.norm(b):
-        errors.append(DataValidityError("Plot window needs nonzero, nonparallel AVEC/BVEC."))
-    if p.TASK.TASK() == "PLOT2DRHO" and not p.SCF.FULLPOT():
-        errors.append(DataValidityError("PLOT2DRHO needs FULLPOT; native ASA routine plots only potential."))
-    return errors or None
+def plot_window_options():
+    """Cartesian plane window with the native default aspect ratio."""
+    return [
+        V("AVEC", SetOf(float, length=3), [2., 0., 0.], is_always_added=False,
+          info="First plot-window edge in Cartesian coordinates, units ALAT."),
+        V("BVEC", SetOf(float, length=3), [0., 2., 0.], is_always_added=False,
+          info="Second edge in units ALAT; orthogonalized against AVEC with its length preserved."),
+        V("DVEC", SetOf(float, length=3), [0., 0., 0.], is_always_added=False,
+          info="Plot-window displacement from the common origin in units ALAT."),
+        V("NA", Integer(min=1), 50, is_always_added=False,
+          info="Intervals along AVEC; the regular grid has NA+1 points."),
+        V("NB", Integer(min=1), is_optional=True,
+          info="Intervals along BVEC; if omitted, the number is chosen to give approximately equal spacing along both edges."),
+    ]
+
+
+@only_complete
+def validate_plot_window(task):
+    a, b = task.AVEC(allow_dangerous=False), task.BVEC(allow_dangerous=False)
+    if a is None or b is None:
+        return
+    na, nb = np.linalg.norm(a), np.linalg.norm(b)
+    paths = ("TASK.AVEC", "TASK.BVEC")
+    if na == 0 or nb == 0 or np.linalg.norm(np.cross(a, b)) <= 1e-12 * na * nb:
+        yield DataValidityError("Plot window needs nonzero, nonparallel AVEC/BVEC.", paths=paths)
+        return
+    if abs(np.dot(a, b)) > 1e-12:
+        yield DataValidityWarning(
+            "SPR-KKR orthogonalizes BVEC against AVEC while preserving the length of BVEC.", paths=paths)
+    count = task.NA(allow_dangerous=False)
+    if task.NB(allow_dangerous=False) is None and not task.NB.is_dangerous() and count is not None:
+        if int(np.floor(count * nb / na + 0.5)) < 1:
+            yield DataValidityError("The native automatic NB rounds to zero; set NB>=1.",
+                                    paths=(*paths, "TASK.NA", "TASK.NB"))
 
 
 def plot2d_parameters(task):
-    t = TASK(task, add=[
-        V("AVEC", SetOf(float, length=3), [2., 0., 0.], info="Cartesian plot window vector in units of ALAT."),
-        V("BVEC", SetOf(float, length=3), [0., 2., 0.], info="Cartesian window vector in units of ALAT; native orthogonalizes it against AVEC, preserving length."),
-        V("DVEC", SetOf(float, length=3), [0., 0., 0.], info="Cartesian plot window displacement in units of ALAT."),
-        V("NA", Integer(min=1), 50, info="Subdivisions along AVEC."),
-        V("NB", Integer(min=1), 50, info="Subdivisions along BVEC; explicitly written rather than native aspect-ratio fallback."),
-    ])
-    scf = Section("SCF", [V("FULLPOT", task == "PLOT2DRHO", is_always_added=task == "PLOT2DRHO")],
-        is_optional=task != "PLOT2DRHO", is_expert=task != "PLOT2DRHO")
-    return InputParametersDefinition(task.lower(), [CONTROL(task), TAU(),
-        ENERGY(initializes_contour="runeloop", emin=False, grid=0, ne=1), t, SITES(), scf],
-        validators=_validate_plot2d,
-        info=f"{task}: native plane-window graphics from an existing potential. ASA supports potential only. "
-             "FULLPOT invokes the native test PLY writer, produces both potential/density data regardless of the "
-             "selector, then terminates before the ordinary plane-grid writer. This is not a complete selective plotting implementation.",
-        description="Requires consistent stored data. FULLPOT=true does not convert an ASA potential. "
-                    "The native test writer has fixed sampling details and output filenames; no numerical run certified here.")
+    selector = DefKeyword("PLOT2DPR", "PLOT2DPOT", "PLOT2DRHO") if task == "PLOT2DPR" else task
+    task_section = TASK(selector, add=plot_window_options(), validators=validate_plot_window)
+    if task == "PLOT2DPR":
+        task_section["TASK"].warning_condition = WarnIf(
+            And(Equal("TASK.TASK", "PLOT2DRHO"), Not(Value("SCF.FULLPOT"))),
+            "ASA PLOT2DRHO still writes potential, not density.")
+    return InputParametersDefinition(
+        task.lower(),
+        plot_sections(task, task_section, fixed_fullpot=True if task == "PLOT2DRHO" else None),
+        info=f"{task}: plane-window plots of stored potential/density data (serial).",
+        description="ASA writes only potential PLY files and ignores the density selection. "
+                    "In FULLPOT, the experimental PLY output contains both potential and density regardless of "
+                    "the selected quantity; regular plane-grid output is not available. "
+                    "Requires consistent stored data; FULLPOT does not convert an ASA potential. "
+                    "Window vectors are Cartesian in units ALAT. DMFT and LDA+U are unsupported."
+    )

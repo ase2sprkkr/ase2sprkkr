@@ -2,13 +2,8 @@
 import io
 import numpy as np
 import pytest
-from ..input_parameters import InputParameters
-
-
-def parameters():
-    p = InputParameters.create("SCF")
-    p.CONTROL.POTFIL.set("Fe.pot")
-    return p
+from ._pytest_helpers import native_parameters
+from ...common.warnings import DataValidityError
 
 
 def test_cluster_centre_object_references_are_written_as_native_numbers():
@@ -19,7 +14,7 @@ def test_cluster_centre_object_references_are_written_as_native_numbers():
         pbc=True, symmetry=False,
     )
     atoms.sites[0].occupation = {"Fe": 0.5, "Co": 0.5}
-    p = parameters()
+    p = native_parameters("SCF")
     for option, value, expected in (("IQCNTR", atoms.sites[1], 2),
                                     ("ITCNTR", atoms.sites[1].occupation.atomic_type("Ni"), 3)):
         p.TAU[option].set(value)
@@ -49,7 +44,7 @@ def test_cluster_site_reference_follows_2d_potfil_order_on_each_write():
         AtomsRegion("central", slice(2, 3), Cell.new([2, 2, 2]), pbc=(True, True, False)),
         AtomsRegion("right", slice(3, 4), Cell.new([2, 2, 2])),
     ])
-    p = parameters()
+    p = native_parameters("SCF")
     p.TAU.IQCNTR = atoms.sites[0]
     p.set_from_atoms(atoms)
     assert p.TAU.IQCNTR.result == 2
@@ -66,3 +61,37 @@ def test_cluster_site_reference_follows_2d_potfil_order_on_each_write():
     potential.set_from_atoms()
     positions = potential.SITES.SCALED_ATOMIC_POSITIONS()
     np.testing.assert_allclose(positions * scale, atoms.positions)
+
+
+def test_xc_metadata_follow_selected_functional():
+    import pickle
+
+    from ..input_parameters import InputParameters
+
+    p = InputParameters.definition("SCF").copy().create_object()
+    vxc = p.SCF.VXC
+    assert (vxc.jacobs_ladder(), vxc.libxc_name()) == ("LDA", "LDA_C_VWN")
+    vxc.set("PBE")
+    q = pickle.loads(pickle.dumps(p))
+    assert (q.SCF.VXC.jacobs_ladder(), q.SCF.VXC.libxc_name()) == ("GGA", "GGA_X_PBE")
+    vxc.set("MBJ")
+    assert (vxc.jacobs_ladder(), vxc.libxc_name()) == ("metaGGA", "MGGA_X_BJ06")
+
+
+def test_scf_input_domain():
+    p = native_parameters("SCF")
+    for option, value in (("ALG", "PULAY"), ("NITER", 0), ("ISTBRY", 0),
+                          ("ITDEPT", 2), ("ITDEPT", 41), ("MIX", 0.)):
+        with pytest.raises((DataValidityError, ValueError)):
+            p.SCF[option].set(value)
+    p.validate("save")
+
+
+def test_tcheby_requires_asa():
+    p = native_parameters("SCF")
+    p.SCF.ALG = "TCHEBY"
+    p = p._definition.read_from_string(p.to_string(validate=True))
+    assert p.SCF.ALG() == "TCHEBY"
+    p.SCF.FULLPOT = True
+    with pytest.raises(DataValidityError, match="TCHEBY"):
+        p.validate("save")

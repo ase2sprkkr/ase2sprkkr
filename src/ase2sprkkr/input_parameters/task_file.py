@@ -7,7 +7,7 @@ import string
 from dataclasses import dataclass, replace
 from typing import Callable, Optional, Union
 
-from .definitions.shared.filenames import dataset_adsi
+from .definitions.shared.filenames import dataset_adsi, xray_shell_label
 
 _FileTemplate = Union[str, os.PathLike, Callable]
 
@@ -36,10 +36,12 @@ class TaskFile:
         TaskFile("{DATASET_ADSI}.dos", type="DOS")
         TaskFile("{CONTROL.SFNFIL}", condition=Value("SCF.FULLPOT"))
         TaskFile("cache", kind="directory")
+        TaskFile("{DATASET_ADSI}*.{TASK.CL:xray_shell}.aes", kind="pattern")
 
     Templates may reference parameter paths (CONTROL.SFNFIL), DATASET, or
     DATASET_ADSI (the native DATASET plus ADSI suffix). A callback receives
-    the complete InputParameters, not an individual Option.
+    the complete InputParameters, not an individual Option. The xray_shell
+    format specifier converts a core level such as 2P to the native L23 label.
     """
 
     pathname: _FileTemplate
@@ -101,6 +103,11 @@ class _TaskFileFormatter(string.Formatter):
         if value == "":
             raise ValueError(f"TaskFile template field {field_name!r} must not be empty")
         return value, field_name
+
+    def format_field(self, value, format_spec):
+        if format_spec == "xray_shell":
+            return xray_shell_label(value)
+        return super().format_field(value, format_spec)
 
 
 def resolve_file_templates(parameters, directory, templates):

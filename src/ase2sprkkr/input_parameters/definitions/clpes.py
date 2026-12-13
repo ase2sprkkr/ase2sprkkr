@@ -1,56 +1,54 @@
-"""Core-level photoemission through native KKRSPEC (serial scope)."""
+"""Serial core-level photoemission (KKRSPEC)."""
 from ...common.grammar_types import Integer, Keyword
+from ...sprkkr.sprkkr_grammar_types import CoreShell
 from ...common.warnings import DataValidityError, only_complete
 from ..input_parameters_definitions import InputParametersDefinition
 from ..input_parameters_definitions import InputValueDefinition as V, InputSectionDefinition as Section
-from .shared.spec import SPEC_ENERGY, spec_sections, spec_task
+from .shared.spec import MODERN_INPUT, SPEC_ENERGY, SPEC_PH, SPEC_EL, spec_sections, spec_task_definition
 
 
-task = spec_task(
+task = spec_task_definition(
     "CLPES", output_reader="ARPES",
     extra_output_files=("{DATASET_ADSI}_corewf",),
 )
 
 
+@only_complete
+def _validate_core_state(option):
+    if not MODERN_INPUT(option):
+        return
+    ne = option._root.ENERGY.NE(allow_dangerous=False)
+    shell = option._parent.CL(allow_dangerous=False)
+    index = option(allow_dangerous=False)
+    if ne is not None and len(ne) and ne[0] == 1 and shell is not None and index is not None:
+        if index > 4 * "SPDF".index(shell[1]) + 2:
+            return DataValidityError("IE_ICST exceeds the selected core shell state count.",
+                                     paths=(("SPEC_CL", "CL"), ("SPEC_CL", "IE_ICST")))
+
+
 def definition():
-    info = "Initialization bound; CLPES replaces the spectral window using core energies +/-3 eV."
-    sections = spec_sections("CLPES", energy=SPEC_ENERGY(
-        emin_info=info, emax_info=info, eminev_info=info, emaxev_info=info,
-    ))
-    sections["SPEC_PH"]["EPHOT"].default_value = 1000.0
+    info = "Initialization only; the spectrum covers the core energies extended by 3 eV on each side."
+    energy = SPEC_ENERGY()
+    for name in ("EMIN", "EMAX", "EMINEV", "EMAXEV"):
+        energy[name].set_info(info)
+    photon = SPEC_PH(ephot=1000.0)
+    photon.copy_member(
+        "NPOL",
+        type=Keyword({key: photon["NPOL"].type.choices[key] for key in (1, 2)}),
+    )
+    sections = spec_sections(
+        "CLPES",
+        energy=energy,
+        photon=photon,
+        electron=SPEC_EL(momentum=False),
+    )
     sections["SPEC_CL"] = Section("SPEC_CL", [
-        V("IT", Integer(min=1), 1, info="Potential type; native selector also includes sites of the same atomic number."),
-        V("CL", Keyword(*[f"{n}{l}" for n in range(1, 8) for i, l in enumerate("SPDF") if i < n]), "2P", is_always_added=True),
-        V("IE_ICST", Integer(min=1), 1, info="Core state index, used only for NE=1."),
+        V("IT", Integer(min=1), 1, info="Atomic type; sites with the same atomic number are also included."),
+        V("CL", CoreShell(max_n=7), "2P", is_always_added=True),
+        V("IE_ICST", Integer(min=1), 1, validators=_validate_core_state, info="Core state index, used only for NE=1."),
     ])
     return InputParametersDefinition(
         "clpes", sections,
-        validators=_validate_clpes,
         info="Core-level photoemission and photoelectron diffraction",
-        description="Ordered potential only: native CLPES stops for CPA. Energy window is generated from core levels +/-3 eV; NE=1 selects IE_ICST. Photon energy must exceed the emission threshold.",
+        description="Requires an ordered system (no CPA). Energy window is generated from core levels +/-3 eV; NE=1 selects IE_ICST. Photon energy must exceed the emission threshold.",
     )
-
-
-@only_complete
-def _validate_clpes(p):
-    if p.TASK.INPVER() == 0:
-        return None
-    if p.SPEC_PH.NPOL() is not None and p.SPEC_PH.NPOL() not in ("1", "2"):
-        yield DataValidityError("CLPES does not implement NPOL=0 or 3.")
-    if p.ENERGY.SPLITSS() or len(p.ENERGY.NE()) != 1:
-        yield DataValidityError("CLPES requires a single energy mesh without SPLITSS.")
-    if p.ENERGY.NE()[0] == 1 and p.SPEC_CL.IE_ICST() > 4 * "SPDF".index(p.SPEC_CL.CL()[1]) + 2:
-        yield DataValidityError("IE_ICST exceeds the selected core shell state count.")
-    if p.SPEC_EL.NT() != 1 or p.SPEC_EL.NP() != 1:
-        yield DataValidityError("This CLPES definition audits fixed electron angles only.")
-    for name in ("THETA", "PHI"):
-        v = p.SPEC_EL[name]()
-        if v[0] != v[-1]:
-            yield DataValidityError("Use fixed electron angles for CLPES.")
-    if any(p.SPEC_EL[n]() is not None for n in ("KA", "K1", "K2", "K3", "K4", "NK1", "NK2", "NK3", "NK4")):
-        yield DataValidityError("Momentum scans are outside this CLPES definition.")
-    for name in ("EWORK_EV", "IMV_INI_EV", "IMV_FIN_EV"):
-        if p.ENERGY[name]() < 0:
-            yield DataValidityError(f"{name} must be nonnegative.")
-    if p.SPEC_PH.EPHOT() <= 0:
-        yield DataValidityError("EPHOT must be positive; also choose it above the core emission threshold.")

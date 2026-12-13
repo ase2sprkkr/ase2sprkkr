@@ -3,37 +3,42 @@ from ....common.grammar_types import DefKeyword, Keyword, SetOf
 from ...input_parameters_definitions import InputValueDefinition as V, InputSectionDefinition as Section
 
 
-def MODE(default=None, *, warning_condition=None, mode_type=None,
+def MODE(default="FREL", *, warning_condition=None,
+         allowed_modes=("FREL", "NREL", "SREL", "SP-SREL"), allowed_op=None,
          add=(), is_expert=True, is_optional=True):
-    """Create MODE with an optional default, warning and extra options."""
+    """Create MODE with an optional default, warning and extra options.
+
+    allowed_modes restricts the available relativistic modes. The effective
+    mode follows the task-specific default unless explicitly set. allowed_op restricts
+    the beyond-DFT methods; its first entry is the default (normally NONE).
+    """
+    choices = {
+        "NREL": "work in the nonrelativistic mode",
+        "SREL": "work in the scalar-relativistic mode",
+        "SP-SREL": "work in the spin-polarized scalar-relativistic mode",
+        "FREL": "work in the fully relativistic mode",
+    }
+    op_choices = {
+        "NONE": "Use just DFT approach.",
+        "DMFT": "Dynamical mean-field theory",
+        "LDA+U": "Hubbard correction",
+        "BROOKS": "Brooks orbital polarization correction",
+        "SIGMA": "Self-energy–based many-body approach",
+    }
+    if allowed_op is not None:
+        op_choices = {name: op_choices[name] for name in allowed_op}
     return Section(
         "MODE",
         [
             V(
                 "MODE",
-                mode_type if mode_type is not None else Keyword(
-                    {
-                        "NREL": "work in the nonrelativistic mode",
-                        "SREL": "work in the scalar-relativistic mode",
-                        "SP-SREL": "work in the spin-polarized scalar-relativistic mode",
-                    },
-                    aliases={"FREL": None},
-                ),
+                Keyword({name: choices[name] for name in allowed_modes}),
                 default,
                 is_required=False,
+                is_always_added=False,
                 warning_condition=warning_condition,
                 name_in_grammar=False,
-                info="Using this option you can switch on the spin polarization and relativistic mode. If it"
-                "s not set (or set to "
-                "FREL"
-                "), the "
-                "full"
-                " relativity mode is used.",
-            ),
-            V(
-                "LLOYD",
-                False,
-                info="Use LLoyd formula for scattering operator. It can improve the accuracy of the Fermi energy.",
+                info="Relativistic and spin-polarization mode. If omitted, the task-specific default applies (normally fully relativistic).",
             ),
             V(
                 "MDIR",
@@ -47,21 +52,21 @@ def MODE(default=None, *, warning_condition=None, mode_type=None,
                 "MALF",
                 float,
                 is_required=False,
-                info="the (first) angle characterizing the orientation  of the magnetic moment direction n.",
-                description="If it is not set, angle of MDIR is used",
+                info="First angle specifying the magnetic-moment direction.",
+                description="If omitted, the corresponding angle is derived from MDIR.",
             ),
             V(
                 "MBET",
                 float,
                 is_required=False,
-                info="the (second) angle characterizing the orientation of the magnetic moment direction n.",
-                description="If it is not set, angle of MDIR is used",
+                info="Second angle specifying the magnetic-moment direction.",
+                description="If omitted, the corresponding angle is derived from MDIR.",
             ),
             V(
                 "MGAM",
                 float,
                 is_required=False,
-                info="the (third) angle characterizing the orientation of the magnetic moment direction n.",
+                info="Third angle specifying the magnetic-moment direction.",
             ),
             V(
                 "C",
@@ -80,14 +85,13 @@ def MODE(default=None, *, warning_condition=None, mode_type=None,
                 is_always_added=False,
             ),
             V(
+                "LLOYD",
+                False,
+                info="Use Lloyd formula for scattering operator. It can improve the accuracy of the Fermi energy.",
+            ),
+            V(
                 "OP",
-                DefKeyword({
-                  "NONE": "Use just DFT approach.",
-                  "DMFT": "Density mean field theory",
-                  "LDA+U": "Hubbard correction",
-                  "BROOKS": "Brooks orbital polarization correction",
-                  "SIGMA": "Self-energy–based many-body approach",
-                }),
+                DefKeyword(op_choices),
                 info = "Beyond-DFT methods",
                 is_required = False,
                 is_always_added = False
@@ -121,7 +125,7 @@ def MODE(default=None, *, warning_condition=None, mode_type=None,
             V(
                 "UMODE",
                 DefKeyword({
-                  "ROTI": 'Fully rotational invariant(Lichtenstein et al.)',
+                  "ROTI": 'Fully rotational invariant(Liechtenstein et al.)',
                   "DUDA": 'Spherically averaged (Dudarev et al.) (U_eff = U - J)',
                 }),
                 info="Choice of DFT+U formulation",
@@ -144,7 +148,7 @@ def MODE(default=None, *, warning_condition=None, mode_type=None,
         ],
         is_expert=is_expert,
         is_optional=is_optional,
-        info="This section contains options that describe, how to consider relativity and/or spin. If the MODE is not specified otherwise the programs of the SPRKKR-package "
-        "assume that a magnetic system should be treated in a fully relativistic way. By setting the parameter SP-SREL a slightly faster scalar relativistic calculation "
-        "can be done instead for a magnetic system.",
+        info="Relativity and spin settings. Most tasks default to full relativity; some, "
+        "such as APS and NRAES, use scalar relativity instead. SP-SREL selects a "
+        "spin-polarized scalar-relativistic calculation where supported.",
     )

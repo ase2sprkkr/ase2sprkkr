@@ -1,16 +1,11 @@
 """Helpers for task-specific auxiliary file manifests."""
 
 import os
-from dataclasses import dataclass
 from functools import partial
 
 from ...task_file import TaskFile
-from ....common.configuration_expressions import And, Greater, Not, Or, Value
+from ....common.configuration_expressions import And, Greater, IsSet, Not, Value
 from .filenames import dataset_adsi
-
-
-_XRAY_SHELLS = "KLMNO"
-_XRAY_SUBSHELL_SUFFIXES = {"S": "1", "P": "23", "D": "45", "F": "67"}
 
 
 def _optional_value(section, name):
@@ -26,16 +21,6 @@ def orbital_label(angular_momentum):
     if angular_momentum <= 2:
         return "spd"[angular_momentum]
     return chr(ord("f") + angular_momentum - 3)
-
-
-def xray_shell_label(core_level):
-    """Return the native K/L/M/N/O filename label for a core shell."""
-    principal = int(core_level[:-1])
-    orbital = core_level[-1].upper()
-    shell = _XRAY_SHELLS[principal - 1]
-    if principal == 1:
-        return shell
-    return shell + _XRAY_SUBSHELL_SUFFIXES[orbital]
 
 
 def tau_filename(parameters):
@@ -55,52 +40,33 @@ def tau_filename(parameters):
 TAU_DIR = TaskFile(tau_filename, kind="directory")
 
 
-def _writes_tau(parameters):
-    """WRTAU produces an output unless TAU is reused; SCF has no RDTAU."""
-    control = parameters.CONTROL
-    return control.WRTAU() and not ("RDTAU" in control and control.RDTAU())
-
-
 TAU_CACHE = TaskFile(tau_filename, kind="directory", condition=Value("CONTROL.RDTAU"))
-TAU_OUTPUT = TaskFile(tau_filename, kind="directory", optional=True, condition=_writes_tau)
+TAU_OUTPUT = TaskFile(tau_filename, kind="directory", optional=True,
+                      condition=And(Value("CONTROL.WRTAU"), Not(Value("CONTROL.RDTAU", default=False))))
 
 
-def xray_rate_filename(parameters):
-    dataset = dataset_adsi(parameters)
-    shell = xray_shell_label(parameters.TASK.CL())
-    return f"{dataset}_*_{shell}.rat"
-
-
-XRAY_RATE = TaskFile(xray_rate_filename, kind="pattern")
-
-
-@dataclass(frozen=True)
-class _NrSpectrum:
-    suffix: str
-
-    def __call__(self, parameters):
-        dataset = dataset_adsi(parameters)
-        shell = xray_shell_label(parameters.TASK.CL())
-        return f"{dataset}.*.{shell}.{self.suffix}"
+XRAY_RATE = TaskFile("{DATASET_ADSI}_*_{TASK.CL:xray_shell}.rat", kind="pattern")
 
 
 def nr_spectroscopy_files(extension):
     # D/E/W carry L1,L2 and two spin labels; DE carries only L1,L2.
     return (
-        TaskFile(_NrSpectrum(extension), kind="pattern"),
-        TaskFile(_NrSpectrum(extension + ".??"), kind="pattern", condition=Value("TASK.CALCLS")),
+        TaskFile("{DATASET_ADSI}.*.{TASK.CL:xray_shell}." + extension, kind="pattern"),
+        TaskFile("{DATASET_ADSI}.*.{TASK.CL:xray_shell}." + extension + ".??",
+                 kind="pattern", condition=Value("TASK.CALCLS")),
         *(TaskFile(pattern, kind="pattern", condition=Value("TASK.OUTGNU"))
           for pattern in ("D??[UD][UD]", "E??[UD][UD]", "W??[UD][UD]", "DE??")),
     )
 
 
-_MOMENTUM_2D = Or(Value("TASK.MD2D"), Value("TASK.EMD2D"))
+_MOMENTUM_2D = IsSet("TASK.OUTPUT_MODE")
 
 
 def momentum_suffix(task, extension, md2d, emd2d=None):
-    if task.EMD2D():
+    mode = task.OUTPUT_MODE()
+    if mode == "EMD2D":
         return emd2d or md2d
-    if task.MD2D():
+    if mode == "MD2D":
         return md2d
     return "." + extension
 
@@ -118,5 +84,5 @@ def momentum_density_files(extension, *, md2d_suffix, emd2d_suffix=None):
         TaskFile(partial(_momentum_spectra, extension, md2d_suffix, emd2d_suffix),
                  scientific=True),
         TaskFile("{DATASET_ADSI}_data." + extension,
-                 condition=And(Not(_MOMENTUM_2D), Value("CONTROL.PRINT"), Greater("CONTROL.PRINT", 0))),
+                 condition=And(Not(_MOMENTUM_2D), Greater("CONTROL.PRINT", 0))),
     )

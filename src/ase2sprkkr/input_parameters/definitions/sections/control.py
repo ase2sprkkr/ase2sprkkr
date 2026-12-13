@@ -1,19 +1,11 @@
 """CONTROL section definition."""
-from ....common.grammar_types import Integer
+from ....common.grammar_types import Integer, flag
 from ...input_parameters_definitions import InputValueDefinition as V, InputSectionDefinition as Section
 from ..shared.filenames import map_filename
 from ..shared.identifiers import _DatasetString, _AdsiString, _FilenameString
 
 
-def _sfnfil_default(option):
-    return option._parent.DATASET() + ".sfn"
-
-
-def _adsi_write_condition(option):
-    return bool(option())
-
-
-def CONTROL(ADSI, add=()):
+def CONTROL(ADSI, add=(), *, fixed_nonmag=None):
     """Create the definition of the CONTROL section of the task input file.
 
     Parameters
@@ -22,6 +14,8 @@ def CONTROL(ADSI, add=()):
       the default value for the ADSI parameter of the resulting section
     add: iterable
       additional CONTROL options
+    fixed_nonmag: bool or None
+      fixed NONMAG flag, or None to leave it editable
 
     Return
     ------
@@ -38,9 +32,9 @@ def CONTROL(ADSI, add=()):
                 is_required=True,
                 result_is_visible=True,
                 value_mapping=map_filename,
-                info="Native filename prefix, optionally including directories. Input delimiters, whitespace and shell "
+                info="Filename prefix, optionally including directories. Input delimiters, whitespace and shell "
                      "expansions are forbidden; the path cannot start with - or ~. "
-                     "Nonempty ADSI is appended with an underscore for native DATSET outputs.",
+                     "If ADSI is nonempty, it is appended to the prefix with an underscore.",
             ),
             V(
                 "SFNFIL",
@@ -52,7 +46,7 @@ def CONTROL(ADSI, add=()):
             ),
             V("ADSI", _AdsiString(), ADSI, is_required=False,
               write_condition=_adsi_write_condition,
-              info="Native filename suffix, appended to DATASET with an underscore; empty means no suffix. "
+              info="Filename suffix appended to DATASET with an underscore; empty means no suffix. "
                    "Directories and literal punctuation are allowed; input delimiters, whitespace and shell "
                    "expansions are forbidden."),
             V(
@@ -75,7 +69,7 @@ def CONTROL(ADSI, add=()):
                 str,
                 is_required=False,
                 is_optional=True,
-                info="Native cluster mode; 'embedded' selects the embedded-cluster calculation.",
+                info="Cluster calculation mode; 'embedded' selects an embedded cluster.",
             ),
             V(
                 "KRWS",
@@ -102,17 +96,17 @@ def CONTROL(ADSI, add=()):
                 "PRINT",
                 Integer(min=0, max=5),
                 default_value=0,
-                info="Verbosity of the output (0-5). Do not affect the results in any way, just the amount of the printed output.",
+                info="Output verbosity (0–5).",
             ),
             V(
-                "NONMAG",
-                False,
-                info="The system considered is non-magnetic. This leads to a higher symmetry and a faster calculation. ",
+                "NONMAG", flag, False, fixed_value=fixed_nonmag,
+                is_always_added=fixed_nonmag is True,
+                info="Treat the system as nonmagnetic, allowing higher symmetry and faster calculations.",
             ),
             V(
                 "NOSYM",
                 False,
-                info="Set this flag, if you want to supress all symetry consideration. This leads to a slower calculation. ",
+                info="Disable symmetry, generally increasing computational cost.",
             ),
             V(
                 "NOHFF",
@@ -127,3 +121,11 @@ def CONTROL(ADSI, add=()):
             *add,
         ],
     )
+
+
+def _sfnfil_default(option):
+    return option._parent.DATASET() + ".sfn"
+
+
+def _adsi_write_condition(option):
+    return bool(option())

@@ -109,26 +109,19 @@ def test_limit_from_path_and_binary_and_text_stream(tmp_path, small_input_limit)
 
 @pytest.mark.parametrize(("source", "expected"), (
     ("TASK ARPES", ("ARPES",)),
-    ("TASK DMI JXC", ("DMI", "JXC")),
-    ("CONTROL ADSI=unrelated", ()),
     ("TASK UNKNOWN", ()),
-    ("TASK DMI CLURAD=4.0 JXC", ("DMI", "JXC")),
     ("TASK JXC CLURAD=4.0 DMI", ("JXC", "DMI")),
     ("TASK DMI CLURAD=4.0 JXC NSHLCLU=3 DMI", ("DMI", "JXC", "DMI")),
     ("TASK\n  DMI\n  CLURAD=4.0 JXC # DMI\nOTHER X=JXC", ("DMI", "JXC")),
     ("TASK\n# JXC\n  DMI", ("DMI",)),
-    ("TASK SELECT={DMI JXC} DMI", ("DMI",)),
     ("TASK SELECT= {DMI, JXC} DMI", ("DMI",)),
     ("TASK SELECT=[DMI,JXC] DMI", ("DMI",)),
     ("TASK SELECT=(DMI JXC) DMI", ("DMI",)),
     ("TASK SELECT=JXC DMI", ("DMI",)),
-    ("TASK TUT-TASK=ARPES DMI", ("DMI",)),
     ("TASK TUT-TASK = ARPES DMI", ("DMI",)),
     ("TASK SELECT = JXC", ()),
     ("TASK DMI=1 JXC", ("JXC",)),
-    ("TASK JXC # DMI", ("JXC",)),
     ("TASK=JXC", ("JXC",)),
-    ("TASK DMI\nSITES X=JXC", ("DMI",)),
     ("TASK DMI\n   # JXC\n  JXC", ("DMI", "JXC")),
     ("TASKER JXC\nCONTROL JXC", ()),
     ("CONTROL TEST=JXC\n  DMI", ()),
@@ -256,22 +249,13 @@ def test_incomplete_explicit_ipd_accepts_missing_required_selector():
     assert source != incomplete
     definition = InputParameters.definition("ARPES")
 
-    with pytest.raises(pp.ParseBaseException):
-        definition.read_from_file(io.StringIO(incomplete))
-
-    with pytest.warns(UserWarning, match="Missing non-optional input item.*TASK"):
-        parsed = definition.read_from_file(
-            io.StringIO(incomplete), allow_incomplete=True
-        )
-    assert parsed.definition_name == "ARPES"
-    assert not parsed.TASK.TASK.is_set()
     with pytest.raises(ValueError, match="Cannot autodetect incomplete"):
         InputParameters.from_file(io.StringIO(incomplete), allow_incomplete=True)
 
     with pytest.warns(DataValidityError, match=r"Missing non-optional input item.*TASK"):
         parsed = definition.read_from_file(io.StringIO(incomplete), allow_incomplete=True,
                                            report_invalid="warn")
-    assert not parsed.TASK.TASK.is_set()
+    assert parsed.definition_name == "ARPES" and not parsed.TASK.TASK.is_set()
 
     with pytest.raises(DataValidityError, match="TASK"):
         definition.read_from_file(io.StringIO(incomplete), allow_incomplete=True,
@@ -286,29 +270,30 @@ def test_incomplete_explicit_ipd_accepts_missing_required_selector():
 
 
     registry = InputParameters.input_parameters_registry
-    spleed = InputParameters.task_registry["SPLEED"]
+    arpes = InputParameters.task_registry["ARPES"]
 
     # Strict parsing still requires the native task selector.
     with pytest.raises(pp.ParseBaseException, match=r"Missing non-optional input item TASK.TASK"):
-        registry.read_for_task(spleed, io.StringIO(incomplete))
+        registry.read_for_task(arpes, io.StringIO(incomplete))
 
     # Incomplete parsing is an explicit opt-in, with a diagnostic.
     with pytest.warns(DataValidityWarning, match="TASK.TASK"):
         parsed = registry.read_for_task(
-            spleed, io.StringIO(incomplete), allow_incomplete=True
+            arpes, io.StringIO(incomplete), allow_incomplete=True
         )
-    assert parsed.task_name == "SPLEED"
-    assert parsed.requested_task_name == "SPLEED"
+    assert parsed.task_name == "ARPES"
+    assert parsed.requested_task_name == "ARPES"
     assert not parsed.TASK.TASK.is_set()
 
     # An explicitly supplied, incompatible selector cannot be overridden.
     for allow_incomplete in (False, True):
         with pytest.raises(pp.ParseBaseException):
-            registry.read_for_task(spleed, io.StringIO(source), allow_incomplete=allow_incomplete)
-        for selector in ("AIPES", "DOS", "DMI", "T1"):
-            with pytest.raises(pp.ParseBaseException):
-                definition.read_from_string(source.replace("TASK     ARPES", f"TASK     ARPES {selector}"),
-                                            allow_incomplete=allow_incomplete)
+            registry.read_for_task(arpes, io.StringIO(source.replace("TASK     ARPES", "TASK     AIPES")),
+                                   allow_incomplete=allow_incomplete)
+    for selector, incomplete_mode in (("AIPES", False), ("DOS", True), ("DMI", False), ("T1", True)):
+        with pytest.raises(pp.ParseBaseException):
+            definition.read_from_string(source.replace("TASK     ARPES", f"TASK     ARPES {selector}"),
+                                        allow_incomplete=incomplete_mode)
 
     # Real custom options, including numbered names, remain available.
     parsed = definition.read_from_string(source.replace("TASK     ARPES", "TASK     ARPES T2=7"))

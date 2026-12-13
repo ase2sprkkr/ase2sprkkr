@@ -177,6 +177,19 @@ class InputParameters(ConfigurationFile):
             return None
         return self.CONTROL.CLUTYPE()
 
+    def has_separate_single_site_energy_contour(self):
+        """Return the effective contour mode at energy initialization, including
+        implicit activation, regardless of the number of GRID and NE values.
+        """
+        return bool(self.separate_single_site_energy_contour_paths())
+
+    def separate_single_site_energy_contour_paths(self):
+        """Return the option paths enabling the separate single-site contour."""
+        return [
+            path for path in (("ENERGY", "SPLITSS"), ("CONTROL", "FSOHFF"))
+            if self.get(".".join(path), unknown=None, default=False)
+        ]
+
     def set_from_atoms(self, atoms, io_data=None):
         """Derive native input settings from periodic atoms or an embedding host."""
         host = atoms.info.get(EMBEDDING_HOST) if atoms is not None else None
@@ -275,20 +288,6 @@ class InputParameters(ConfigurationFile):
             load_structural_info=load_structural_info,
             required_task=required_task,
         )
-
-    def splitss_requested(self):
-        switches = (
-            ("ENERGY", "SPLITSS"),
-            ("CONTROL", "FSOHFF"),
-        )
-        for section, name in switches:
-            try:
-                if self[section][name]():
-                    return True
-            except (KeyError, AttributeError):
-                pass
-        task = self.task_definition
-        return task is not None and task.name == "COMPTON"
 
     def file_declarations(self, directory, *kinds):
         """Resolve the requested file roles under one validated task identity."""

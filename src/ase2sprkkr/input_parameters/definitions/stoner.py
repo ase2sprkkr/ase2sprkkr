@@ -1,27 +1,10 @@
-"""Stoner parameter input audited against SPR-KKR 9.7."""
-import numpy as np
-from ...common.warnings import DataValidityError, only_complete
-from ..input_parameters_definitions import InputParametersDefinition
+"""Stoner parameter and magnetic susceptibility."""
+from ...common.configuration_expressions import And, Equal, IsSet, Not, Value, WarnIf
+from ..input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V
 from ..task_definition import TaskDefinition
 from ..task_file import TaskFile
 from .shared.file_manifests import TAU_DIR
 from .sections import CONTROL, ENERGY, MODE, SITES, STRCONST, TASK, TAU
-
-
-@only_complete
-def _validate_stoner(parameters):
-    energy = parameters.ENERGY
-    if energy.GRID()[0] != "0" or energy.NE()[0] != 1:
-        yield DataValidityError("STONER requires one energy at EF: GRID=0, NE=1.")
-    if energy.ImE() != 0:
-        yield DataValidityError("STONER requires a real energy at EF.")
-    for name in ("EMIN", "EMAX"):
-        if energy[name]() is not None or energy[name + "EV"]() not in (None, 0):
-            yield DataValidityError("STONER energy bounds must delegate to EF or use a zero relative offset.")
-    if parameters.MODE.MODE() is not None:
-        yield DataValidityError("STONER uses relativistic wave functions (WAVFUN_READ_REL); use FREL.")
-    if parameters.SITES.NL() is not None and np.any(np.asarray(parameters.SITES.NL()) < 3):
-        yield DataValidityError("STONER accesses the d channel unconditionally; every NL must be at least 3.")
 
 
 task = TaskDefinition(
@@ -34,22 +17,44 @@ task = TaskDefinition(
 
 
 def definition():
-    energy = ENERGY(single_contour=True, emin=None, emin_info="Omitted bound delegates to EF",
-                    emax=None, emax_info="Omitted bound delegates to EF",
-                    grid=0, ne=1)
-    schema = InputParametersDefinition(
-        "stoner",
-        [CONTROL("STONER"), TAU(directory=True), MODE(), STRCONST(), energy, TASK("STONER"), SITES()],
-        validators=_validate_stoner,
-        info="Stoner parameter from the DOS and radial wave functions at EF.",
-        description="No task-specific input options. Uses the VWN susceptibility kernel. "
-                    "Native STONER enables reading a TAU directory and falls back to the normal KKRGEN calculation when no reusable TAU cache is available. "
-                    "The final STONER branch is skipped by SPR-KKR in MPI mode. "
-                    "Embedded clusters are unsupported: native SUSC_GAMMA loops over "
-                    "host atom types, substitutes artificial host DOS and can read "
-                    "unwritten host wave-function records (SPR-KKR 9.7 audit). "
-                    "Only the fully relativistic, single-energy workflow is exposed; "
-                    "numerical results and FULLPOT have not been verified."
+    energy = ENERGY(
+        emin=None, emax=False, single_contour=True,
+        add=[
+            V("EMAX", float, fixed_value=Value("ENERGY.EMIN"), is_optional=True,
+              info="Same energy as EMIN"),
+            V("EMAXEV", float, fixed_value=Value("ENERGY.EMINEV"), is_optional=True,
+              info="Same energy as EMINEV"),
+        ],
     )
-    # Native SUSC_GAMMA is not cluster-safe (host-type loops and missing WF).
-    return schema
+    energy["GRID"].fixed_value = 0
+    energy["NE"].fixed_value = 1
+    energy["ImE"].fixed_value = 0.0
+    energy["EMIN"].set_info("Absolute evaluation energy in Ry; omit to use the Fermi energy")
+    energy["EMINEV"].set_info("Evaluation energy relative to the Fermi level in eV")
+    warning = ("The standard Stoner parameter is evaluated at the Fermi energy; "
+               "results at other energies are nonstandard.")
+    energy["EMIN"].warning_condition = WarnIf(IsSet("ENERGY.EMIN"), warning)
+    energy["EMINEV"].warning_condition = WarnIf(
+        And(IsSet("ENERGY.EMINEV"), Not(Equal("ENERGY.EMINEV", 0))), warning)
+    sites = SITES()
+    sites["NL"].type.type.min = 3
+    return InputParametersDefinition(
+        "stoner",
+        [
+            CONTROL("STONER"),
+            MODE(allowed_modes=("FREL",)),
+            TAU(directory=True),
+            energy,
+            sites,
+            STRCONST(),
+            TASK("STONER"),
+        ],
+        info="Stoner parameter from the DOS and radial wave functions (at EF by default).",
+        description="Uses the VWN susceptibility kernel. "
+                    "Reuses stored scattering-path operators when available; otherwise calculates them. "
+                    "Only serial calculations are supported. "
+                    "Embedded clusters are unsupported: the host DOS and wave functions used by the susceptibility calculation "
+                    "may be incorrect or unavailable. "
+                    "Only the fully relativistic, single-energy workflow is exposed. "
+                    "FULLPOT calculations have not been verified."
+    )

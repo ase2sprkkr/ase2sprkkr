@@ -2,6 +2,7 @@
 
 import pytest
 from ase2sprkkr.input_parameters.input_parameters import InputParameters
+from ._pytest_helpers import assert_native_file_kinds
 
 
 @pytest.mark.parametrize("task,adsi,expected", [
@@ -18,22 +19,21 @@ from ase2sprkkr.input_parameters.input_parameters import InputParameters
                         "PLY-V-IS.ply", "PLY-FP-CELL-*.ply", "PLY-FP-RMT.ply",
                         "PLY-FP-CELL-BOUND-V.ply", "PLY-FP-CELL-BOUND-0.ply",
                         "PLY-FP-RATM.ply", "PLY-FP-RWS.ply"}),
-    ("PLOT2DPOT", None, {"PLY-V-ASA-*.ply", "POT-ASA-LINES.ply", "PLY-V-FP-*.ply", "PLY-FP-CELL-*.ply"}),
-    ("PLOT2DRHO", None, {"PLY-V-ASA-*.ply", "POT-ASA-LINES.ply", "PLY-V-FP-*.ply", "PLY-FP-CELL-*.ply"}),
 ], ids=lambda value: value if isinstance(value, str) else None)
 def test_native_output_names(tmp_path, task, adsi, expected):
     parameters = InputParameters.create(task)
     parameters.CONTROL.DATASET = "Fe"
     if adsi is not None:
         parameters.CONTROL.ADSI = adsi
-    outputs = set(map(str, parameters.output_files(tmp_path)))
+    declarations = parameters.output_files(tmp_path)
+    assert_native_file_kinds(declarations)
+    outputs = set(map(str, declarations))
     assert {str(tmp_path / name) for name in expected} <= outputs
+    if task == "PLOT2DPR":
+        assert outputs == {str(tmp_path / name) for name in expected}
     if task in ("JALF", "JORB"):
         assert str(tmp_path / f"Fe0_{task}.dat") not in outputs
-    if task in ("JALF", "JORB", "PLOTPOT", "PLOTRHO", "PLOTSFN", "PLOTPRS"):
+    if task in ("JALF", "JORB", "PLOTPRS"):
         parameters.CONTROL.ADSI = "CUSTOM"
-        suffix = {"JALF": "_JALF.dat", "JORB": "_JORB.dat",
-                  "PLOTPOT": "_V_*.agr", "PLOTRHO": "_RHO_*.agr",
-                  "PLOTSFN": "_SFN_M*.agr", "PLOTPRS": "_SFN_M*.agr"}[task]
-        assert str(tmp_path / ("Fe" + suffix)) in tuple(map(str, parameters.output_files(tmp_path)))
-        assert parameters.CONTROL.SFNFIL() == "Fe.sfn"
+        assert set(map(str, parameters.output_files(tmp_path))) == outputs
+

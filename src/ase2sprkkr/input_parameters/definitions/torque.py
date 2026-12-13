@@ -6,25 +6,6 @@ from ..task_definition import TaskDefinition
 from .sections import TASK, CONTROL, TAU, ENERGY, SITES, STRCONST, MODE
 
 
-def _torque_mode_warning_condition(option, why):
-    return (
-        "Torque task does not support SREL (scalar relativity without spin) or "
-        "NREL (no relativity at all) MODE. Please change SCF.MODE, or "
-        "the computation will fail."
-        if option() in ("SREL", "NREL")
-        else None
-    )
-
-
-def _torque_nonmag_warning_condition(option, why):
-    return (
-        "Torque task does not support non-magnetic computation. Please disable "
-        "CONTROL.NONMAG, or the computation will fail."
-        if option()
-        else None
-    )
-
-
 task = TaskDefinition(
     "TORQUE",
     supports={"3d", "2d"},
@@ -34,22 +15,21 @@ task = TaskDefinition(
 
 
 def definition():
-    schema = InputParametersDefinition(
+    return InputParametersDefinition(
         "torque",
         [
-            CONTROL("TORQUE"),
+            # TORQUE requires magnetic moments and spin/orbital matrices.
+            CONTROL("TORQUE", fixed_nonmag=False),
+            MODE(allowed_modes=("FREL", "SP-SREL")),
             TAU(),
-            MODE(warning_condition=_torque_mode_warning_condition),
+            ENERGY(grid=8, ne=36, allowed_grids=range(12), single_contour=True),
+            SITES(),
             STRCONST(),
-            ENERGY(grid=8, ne=36, allow_grid11=True, single_contour=True),
             TASK("TORQUE", add=[
                 V("THETAQ", SetOf(float, min_length=1), [90.0], info="Polar angles of the torque axis per site, in degrees."),
                 V("PHIQ", SetOf(float, min_length=1), [90.0], info="Azimuthal angles of the torque axis per site, in degrees."),
             ]),
-            SITES(),
         ],
         info="TORQUE",
-        description="Requires a potential with rotated moments (KMROT=1 or 2), with torque axes perpendicular to them. Native repeats the final angle for remaining sites.",
+        description="Requires a potential with rotated moments (KMROT=1 or 2), with torque axes perpendicular to them. If fewer angles than sites are supplied, the last angle is used for the remaining sites.",
     )
-    schema["CONTROL"]["NONMAG"].warning_condition = _torque_nonmag_warning_condition
-    return schema

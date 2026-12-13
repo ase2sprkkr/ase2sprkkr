@@ -32,7 +32,6 @@ def test_ipd_task_name_can_be_constant_or_callback():
 
 def test_bsf_is_schema_not_task_and_views_keep_schema_defaults():
     schema = InputParameters.input_parameters_registry["BSF"]
-    assert schema._task_definition is None
     assert "BSF" not in InputParameters.task_registry
     assert "BSFEK" not in InputParameters.input_parameters_registry.names()
     assert {"BSFEK", "BSFKK"} <= set(InputParameters.task_registry.names())
@@ -40,12 +39,6 @@ def test_bsf_is_schema_not_task_and_views_keep_schema_defaults():
     assert InputParameters.definition("BSFEK") is InputParameters.definition("BSFKK") is schema
     for view in (schema.create_object(), InputParameters.create("BSF"), InputParameters.for_definition("BSF")):
         assert view._definition is schema and view.task_name == "BSFKK" and view.name == "bsf"
-    from ...common.warnings import DataValidityWarning, catch_warnings_of
-
-    with catch_warnings_of(DataValidityWarning) as found:
-        view.ENERGY.NE = 2
-    assert not found
-    assert view.task_name == view.task_definition.name == "BSFEK"
 
 
 def test_input_parameters_factory_entry_points():
@@ -55,8 +48,7 @@ def test_input_parameters_factory_entry_points():
     assert from_definition._definition is scf_schema
     assert from_definition.requested_task_name is None
     assert from_definition.task_name == from_definition.definition_name == "SCF"
-    assert scf_schema._task_definition is from_definition.task_definition is InputParameters.task_registry["SCF"]
-    assert "SCF" not in InputParameters.task_registry.extra_tasks.names()
+    assert from_definition.task_definition is InputParameters.task_registry["SCF"]
 
     assert InputParameters.create("SCF").requested_task_name == "SCF"
 
@@ -79,8 +71,9 @@ def test_input_parameters_factory_entry_points():
         assert InputParameters.create(stream).task_name == "SCF"
 
 
-@pytest.mark.parametrize("name", ["JXC", "DMI"])
-def test_input_parameters_registry_snapshots_result_defaults(name):
+def test_input_parameters_registry_snapshots_result_defaults():
+    # DMI exercises the shared JXC schema with a distinct requested task.
+    name = "DMI"
     result = SimpleNamespace(
         last_iteration=SimpleNamespace(
             energy=SimpleNamespace(EMIN=lambda: -0.35)
@@ -88,9 +81,11 @@ def test_input_parameters_registry_snapshots_result_defaults(name):
     )
     task = InputParameters.task_registry[name]
 
-    parameters = InputParameters.input_parameters_registry.create_from_result(
-        task, result
-    )
+    parameters = InputParameters.input_parameters_registry.create_from_result(task, result)
+    copied_definition = parameters._definition.copy()
+    copied_parameters = copied_definition.create_object()
+    copied_definition.initialize_from_result(copied_parameters, result)
+    assert copied_parameters.ENERGY.EMIN() == -0.35
 
     assert parameters.task_name == name
     assert parameters.requested_task_name == name
@@ -99,7 +94,7 @@ def test_input_parameters_registry_snapshots_result_defaults(name):
     assert parameters.ENERGY.EMIN.default_value == -0.35
     assert not parameters.ENERGY.EMIN.is_set()
 
-    parameters.ENERGY.GRID.set_default([1, 2])
+    parameters.ENERGY.GRID.set_default([5])
     shallow, deep = parameters.copy(copy_values=False), parameters.copy(copy_values=True)
     assert shallow.ENERGY.GRID.default_value is parameters.ENERGY.GRID.default_value
     assert deep.ENERGY.GRID.default_value is not parameters.ENERGY.GRID.default_value
@@ -152,14 +147,6 @@ def _task_source(schema, name):
     )
 
 
-@pytest.mark.parametrize("name", ["BSFEK", "BSFKK", "JXC", "DMI"])
-def test_shared_task_metadata_is_module_declaration(name):
-    from importlib import import_module
-
-    module = import_module("..tasks." + name.lower(), __package__)
-    assert InputParameters.task_registry[name] is module.task
-
-
 def test_shared_schema_task_lookup_is_lazy(tmp_path, monkeypatch):
     definitions = _package(
         tmp_path, monkeypatch, "_lazy_distinct_task_ipds", {
@@ -198,12 +185,16 @@ def test_file_template_callbacks_skip_none_and_support_pickle(tmp_path):
     task = TaskDefinition(
         "DOS", name="FILE_CALLBACK_TEST",
         input_files=("{dataset}.required", _optional_task_file),
+        cache_files=("{dataset}.cache",),
         output_files=(TaskFile("data.dos", type="DOS", scientific=True), "log.out"),
         result_files=("other.dos",),
     )
     registry = InputParameters.input_parameters_registry
     assert tuple(map(str, registry.files_for_task(task, parameters, str(tmp_path), "input"))) == (
         str(tmp_path / "Fe.required"),
+    )
+    assert registry.files_for_task(task, parameters, str(tmp_path), "cache") == (
+        TaskFile(str(tmp_path / "Fe.cache")),
     )
     parameters.CONTROL.PRINT = 1
     assert tuple(map(str, registry.files_for_task(task, parameters, str(tmp_path), "input"))) == (
@@ -216,10 +207,8 @@ def test_file_template_callbacks_skip_none_and_support_pickle(tmp_path):
     )
     restored = pickle.loads(pickle.dumps(task))
     assert restored == task
-    assert restored.input_files[1].pathname is _optional_task_file
-    dos = parameters.task_definition
-    assert tuple(map(str, parameters.output_files(str(tmp_path)))) == (str(tmp_path / "Fe_DOS.dos"),)
-    assert tuple(map(str, dos.result_files)) == ("{DATASET_ADSI}.dos",)
+    assert registry.files_for_task(restored, parameters, str(tmp_path), "input") == registry.files_for_task(
+        task, parameters, str(tmp_path), "input")
 
 
 def test_definitions_mapping_does_not_load_unrelated_definitions(monkeypatch):

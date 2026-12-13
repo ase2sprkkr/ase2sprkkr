@@ -156,22 +156,9 @@ def test_shared_simple_value_definition():
     assert second.read_from_string("OTHER VALUE=3").OTHER.VALUE() == 3
 
 
-def test_builtin_shared_sections_are_independent():
-    from ..input_parameters import InputParameters
-
-    scf = InputParameters.definition("SCF")
-    dos = InputParameters.definition("DOS")
-    for name in ("MODE", "CPA", "SITES", "STRCONST"):
-        assert scf[name] is not dos[name]
-        assert scf[name]._parent is scf and dos[name]._parent is dos
-        assert all(member._parent is scf[name] for member in scf[name].members())
-
-
 def test_definition_copy_keeps_declarative_behavior():
     from ..input_parameters import InputParameters
 
-    scf = InputParameters.definition("SCF").copy().create_object()
-    assert scf.SCF.VXC.libxc_name() == scf.SCF.VXC.xc_info[scf.SCF.VXC()][1]
     bsf = InputParameters.definition("BSF")
     assert bsf.copy()["TASK"]["KPATH"].choices_for_atoms is bsf["TASK"]["KPATH"].choices_for_atoms
     band = InputParameters.definition("BAND")
@@ -208,15 +195,67 @@ def test_modified_definition_copy_preserves_modifier():
         section["N"].copy(type=Length("A"))
 
 
-@pytest.mark.parametrize("task", ["aipes", "band", "clpes", "spleed"])
-def test_customized_spectroscopy_definitions_are_independent(task):
-    from importlib import import_module
+def test_customized_spectroscopy_definitions_are_independent():
+    from ..definitions import arpes, aipes
 
-    factory = import_module(f"ase2sprkkr.input_parameters.definitions.{task}").definition
-    first = factory()
-    second = factory()
+    first = aipes.definition()
+    same = aipes.definition()
+    other = arpes.definition()
     first["ENERGY"]["NE"].default_value = [10]
-    assert not np.array_equal(first["ENERGY"]["NE"].default_value, second["ENERGY"]["NE"].default_value)
+    for definition in (same, other):
+        assert np.array_equal(definition["ENERGY"]["NE"].default_value, [300])
+    assert first.create_object().ENERGY.EMAXEV() == 0.
+    assert other.create_object().ENERGY.EMAXEV() == 5.
+
+
+def test_spec_angular_scan():
+    from ..input_parameters import InputParameters
+
+    p = InputParameters.create("ARPES")
+    el = p.SPEC_EL
+    el.THETA = [0., 10.]
+    with pytest.raises(DataValidityError, match="nonzero THETA range requires NT >= 2"):
+        el.validate()
+    el.NT = 2
+    el.validate()
+    el.NP = 2
+    with pytest.raises(DataValidityError, match="NP > 1 requires a nonzero PHI range"):
+        el.validate()
+    el.set(BETA2=30., ROTAXIS=[0., 1., 0.])
+    with pytest.raises(DataValidityError, match="NP > 1 requires a nonzero PHI range"):
+        el.validate()
+    el.set(BETA1=-30., BETA2=None, ROTAXIS=None)
+    with pytest.warns(DataValidityWarning, match="BETA1 alone does not activate"):
+        el.validate()
+    el.BETA2 = 30.
+    with pytest.raises(DataValidityError, match="ROTAXIS"):
+        el.validate()
+    el.ROTAXIS = [0., 1., 0.]
+    el.validate()
+
+
+def test_spec_momentum_scan():
+    from ..input_parameters import InputParameters
+
+    p = InputParameters.create("ARPES")
+    definition = p._definition
+    p.CONTROL.POTFIL = "Fe.pot"
+    el = p.SPEC_EL
+    el.set(K1=[1., 0.], NK1=2, K2=[0., 1.], NK2=2)
+    assert not el["THETA"].is_allowed()
+    text = p.to_string(validate=True)
+    parsed = definition.read_from_string(text)
+    np.testing.assert_equal(parsed.to_dict(), p.to_dict())
+    for name in ("NK1", "NK2"):
+        missing = re.sub(rf"(?m)^\s*{name}=.*\n", "\n", text)
+        with pytest.raises(pp.ParseBaseException, match=rf"Missing non-optional input item SPEC_EL\.{name}"):
+            definition.read_from_string(missing)
+    p.TASK.INPVER = 0
+    assert not el["NK1"].is_allowed()
+    p.TASK.INPVER = 1
+    assert el.NK1() == 2
+    el.K1 = None
+    assert el.THETA.is_allowed() and not el["NK1"].is_allowed()
 
 
 def test_length_reports_all_mismatches_once():

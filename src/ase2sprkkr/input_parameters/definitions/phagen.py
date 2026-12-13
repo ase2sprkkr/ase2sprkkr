@@ -2,7 +2,6 @@
 
 
 from ...common.configuration_expressions import Value
-from ...common.warnings import DataValidityError, only_complete
 from ..input_parameters_definitions import InputParametersDefinition
 from ..task_definition import TaskDefinition
 from ..task_file import TaskFile
@@ -23,23 +22,17 @@ task = TaskDefinition(
 def definition():
     return InputParametersDefinition(
         "phagen",
-        [CONTROL("PHAGEN"), TASK("PHAGEN"), TAU(), ENERGY(allow_grid11=True, single_contour=True), SCF(phagen=True), MODE()],
+        [
+            CONTROL("PHAGEN"),
+            MODE(allowed_op=("NONE", "BROOKS", "SIGMA")),
+            TAU(),
+            ENERGY(allowed_grids=range(12), single_contour=True),
+            SCF(phagen=True),
+            TASK("PHAGEN"),
+        ],
         info="Export radial potential, charge density and Coulomb potential for PHAGEN/MsSpec.",
         description="Requires an existing non-spin-polarized ASA VWN potential with NT=1, no CPA/NLCPA "
-                    "and no thermal fluctuations. Native export runs one Hartree SCF step with NITER=1 "
+                    "and no thermal fluctuations. The export performs one Hartree SCF step with NITER=1 "
                     "and MIX=1 regardless of the input values, writing POTFIL_ex_sprkkr and "
-                    "POTFIL.only_coulomb_new. "
-                    "PHAGEN_CALCTYPE is hardcoded EXP; no phase-shift solver is invoked.",
-        validators=_validate_phagen,
+                    "POTFIL.only_coulomb_new. No phase shifts are calculated.",
     )
-
-
-@only_complete
-def _validate_phagen(parameters):
-    if parameters.SCF.FULLPOT():
-        return DataValidityError("PHAGEN supports ASA only.")
-    if parameters.SCF.VXC() != "VWN":
-        return DataValidityError("PHAGEN requires a VWN starting potential.")
-    if parameters.MODE.OP() in ("DMFT", "LDA+U"):
-        return DataValidityError("PHAGEN does not support DMFT or LDA+U.")
-    return None
