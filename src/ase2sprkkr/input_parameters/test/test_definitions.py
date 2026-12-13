@@ -204,14 +204,6 @@ class TestDefinitions:
         ip.CONTROL.SFNFIL = "custom.sfn"
         assert "SFNFIL=custom.sfn" in ip.CONTROL.to_string()
 
-        option = ip.MODE.SOC
-        assert option() == option.default_value
-        assert "def" not in option and 2 not in option
-        option.set({"def": option.default_value, 2: 0.4})
-        assert "def" in option and 2 in option and 3 not in option
-        option[2] = None
-        assert "def" in option and 2 not in option
-
     @pytest.mark.parametrize("name", ["BSFEK", "BSFKK"])
     def test_bsf_native_mode_contract(self, name):
         definition = InputParameters.definition("BSF")

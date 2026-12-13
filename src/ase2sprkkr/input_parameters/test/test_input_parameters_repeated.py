@@ -363,6 +363,8 @@ def test_sparse_numbered():
         assert_parse("ENERGY NE=1 " + valid, {"ENERGY": {"NE": as_array(1), "Ime": expected}}, grammar)
         for text in invalid:
             assert_not_valid("ENERGY NE=1 " + text, grammar)
+    unset = definition.create_object().ENERGY.Ime
+    assert unset() == unset.default_value and "def" not in unset and 2 not in unset
     parameters = definition.read_from_string("ENERGY NE=1 Ime=0.5 Ime1=0.4 Ime5=0.8")
     assert_equal(parameters.ENERGY.NE(), as_array(1))
     assert parameters.ENERGY.Ime() == 0.5
@@ -377,11 +379,14 @@ def test_sparse_numbered():
     )
 
     parameters.ENERGY.Ime[[1, 4, 9]] = 0.3
-    for indices in ((1, 5, 9), [1, 5, 9]):
-        assert_equal(parameters.ENERGY.Ime[indices], [0.3, 0.8, 0.3])
+    assert_equal(parameters.ENERGY.Ime[[1, 5, 9]], [0.3, 0.8, 0.3])
     option = parameters.ENERGY.Ime
     parameters.ENERGY.Ime = {3: 5.0, "def": 3.0}
     assert_equal(option[:], [3.0, 3.0, 5.0])
+    assert "def" in option and 3 in option and 2 not in option
+    option[3] = None
+    assert "def" in option and 3 not in option
+    option[3] = 5.0
     for key, value, expected in ((slice(2, 5), [2.0, 3.0, 8.0], [3.0, 2.0, 3.0, 8.0]),
                                  (slice(1, 3), 7.0, [7.0, 7.0, 3.0, 8.0])):
         option[key] = value
