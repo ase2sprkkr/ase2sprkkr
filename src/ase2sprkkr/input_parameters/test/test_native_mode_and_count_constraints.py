@@ -68,7 +68,7 @@ _REJECTED_VALUES = {
     "TORQUE": [("MODE.MODE", "SREL"), ("CONTROL.NONMAG", True),
                ("TASK.THETAQ", []), ("TASK.PHIQ", [])],
     "VBPES": [("TASK.ME", "GRV"), ("TASK.QVECPH", [0., 0., 0.])],
-    "WFPLOT": [("TASK.L", -1)],
+    "WFPLOT": [("TASK.L", -1), ("SCF.FULLPOT", True)],
     "XAS": [("TASK.IT", 0), ("TASK.DIPOL", 2)],
     "XES": [("TASK.TAUCORE", [-.1])],
     "XRS": [("TASK.NE3", 0), ("TASK.TSELECT", 3)],

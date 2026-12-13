@@ -15,7 +15,7 @@ from ..task_definition import TaskDefinition
 from ..task_file import TaskFile
 from .shared.file_manifests import orbital_label
 from .shared.filenames import dataset_adsi
-from .sections import CONTROL, ENERGY, MODE, SITES, STRCONST, TASK, TAU
+from .sections import CONTROL, ENERGY, MODE, SCF_FULLPOT, SITES, STRCONST, TASK, TAU
 from .sections.energy import AUXILIARY_MESH, ENERGY_NE_GT_ONE, conditional_energy_parameters
 
 
@@ -92,6 +92,7 @@ def definition():
             energy,
             SITES(),
             STRCONST(),
+            SCF_FULLPOT(fixed=False),
             TASK("WFPLOT", add=[
                 V("ITSEL", Integer(min=1), 1, is_required=True,
                   info="One-based atomic-type index, not a lattice-site index. Required by WFPLOT."),
