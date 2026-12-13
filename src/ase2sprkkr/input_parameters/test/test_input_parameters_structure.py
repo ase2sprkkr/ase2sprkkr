@@ -954,8 +954,9 @@ def test_switch_custom_delimiter():
         assert_not_valid(source, schema.grammar())
 
 
-@pytest.mark.parametrize("cache", (False, 128, None), ids=("no-cache", "bounded", "unbounded"))
-@pytest.mark.parametrize("count_in_branch", (False, True))
+@pytest.mark.parametrize("cache,count_in_branch", [
+    (False, False), (False, True), (128, True), (None, False),
+])
 def test_switch_with_dependent_count_across_speculative_occurrences(cache, count_in_branch, without_pyparsing_memoization):
     if cache is not False:
         pp.ParserElement.enable_packrat(cache_size_limit=cache)

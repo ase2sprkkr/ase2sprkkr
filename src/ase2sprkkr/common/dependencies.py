@@ -154,12 +154,10 @@ class DependentValue:
             self.hooks.append((source, grammar_hook))
         return True
 
-    def runtime_value(self, item):
+    def runtime_value(self, item, *, skip_missing=False):
         """Evaluate the dependency for a runtime option or container."""
-
-        return self(
-            *(
-                item._parent.get_member(path, unknown="fail")()
-                for path in self.paths
-            )
-        )
+        values = tuple(item._parent.get_member(path, unknown="fail")()
+                       for path in self.paths)
+        if skip_missing and any(value is None for value in values):
+            return None
+        return self(*values)

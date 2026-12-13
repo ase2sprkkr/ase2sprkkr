@@ -585,18 +585,19 @@ class Option(BaseOption):
         """Validate this active option for phase ``why``."""
         d = self._definition
 
-        if (why in ("setup", "save") and not d.is_generated and d.type.has_value
-                and (d.is_validated is None or d.is_validated)):
+        complete = why in ("setup", "save")
+        if (not d.is_generated and d.type.has_value
+                and (d.is_validated is None or d.is_validated)
+                and (complete or d.is_repeated and not d.repetition_is_block)):
             value = self(unpack=False, all_values=True)
             repeated = d.is_repeated and value is not None
             if repeated:
                 value = DangerousValue.unwrap(value)
-                items = value.values() if d.is_repeated.is_dict else value
-            else:
-                items = (value,)
-            for item in items:
-                if not isinstance(item, DangerousValue):
-                    d.validate(self, item, why)
+            if complete:
+                items = (value.values() if d.is_repeated.is_dict else value) if repeated else (value,)
+                for item in items:
+                    if not isinstance(item, DangerousValue):
+                        d.validate(self, item, why)
             if repeated:
                 ValidationResult.emit(d.repeated_count.validate(self, len(value), why))
 

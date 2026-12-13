@@ -563,13 +563,17 @@ class RealItemDefinition(BaseDefinition):
             return self._parent.delimiter
         return pp.Empty().set_name("")
 
-    def added_to_parent(self, parent):
-        """Hook called when this item is assigned to a parent container.
+    @property
+    def repetition_is_block(self):
+        """Whether the grammar must consume the occurrences as one block."""
+        return (not self.repeated_with_name or self._repeated_delimiter is not None
+                or self._parent is None or self._parent.force_order
+                or not self.is_independent_on_the_predecessor)
 
-        Used to attach grammar hooks for dynamic repeated-count behavior.
-        """
+    def added_to_parent(self, parent):
         super().added_to_parent(parent)
-        self.repeated_count.apply_hooks(parent)
+        if self.is_repeated and self.repetition_is_block:
+            self.repeated_count.apply_hooks(parent)
 
     @property
     def all_names(self):
@@ -730,6 +734,10 @@ class RealItemDefinition(BaseDefinition):
         if self.is_repeated:
             if numbering:
                 idx = pp.Word(pp.nums)
+                upper = self.repeated_count.fixed_limits[1] if self.is_repeated.is_array else None
+                idx.add_condition(lambda _s, _loc, t: 1 <= int(t[0]) and
+                                  (upper is None or int(t[0]) <= upper),
+                                  message="Numbered index out of bounds")
                 if numbering.has_default:
                     name += pp.Optional(idx, default="def")
                 else:

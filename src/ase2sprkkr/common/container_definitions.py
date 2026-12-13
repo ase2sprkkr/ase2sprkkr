@@ -3,7 +3,7 @@ from .grammar import as_delimiter, delimitedList, OrderedGrammar, OrderedMember
 from .misc import dict_first_item
 from .repeated_configuration_containers import RepeatedConfigurationContainer
 from .configuration_containers import Section
-from .repetition import Repeated
+from .repetition import Repeated, ConstRepeatedItemGrammar
 from .decorators import add_to_signature, cache
 from .parsing_results import dict_from_parsed
 
@@ -366,20 +366,27 @@ class ContainerDefinition(RealItemDefinition):
         else:
             custom_value = None
         delimiter = delimiter or deepcopy(self.delimiter)
-        repeated_limits = {}
 
         def member_grammar(i):
-            g = i._grammar and i._grammar(
+            return i._grammar and i._grammar(
                 allow_dangerous, allow_incomplete=allow_incomplete
             )
-            if not g:
-                return None
+
+        def repetition_grammar(i, g, followed_by_dependent=False):
             if i.is_repeated and i.repeated_with_name:
-                g = i.repeated_count.grammar(g, deepcopy(i.repeated_delimiter) if i.repeated_delimiter is not None else delimiter)
+                if i.repetition_is_block:
+                    count = i.repeated_count
+                elif followed_by_dependent:
+                    # The next positional member terminates this block; its
+                    # repetition count is still checked after staging.
+                    count = ConstRepeatedItemGrammar.UNBOUNDED
+                else:
+                    return g
+                g = count.grammar(g, deepcopy(i.repeated_delimiter))
                 if not self.force_order:
-                    upper_bound = i.repeated_count.parsed_upper_bound()
-                    if upper_bound is not None:
-                        repeated_limits[i.name] = upper_bound
+                    # Aggregate the block so a second block is a duplicate member.
+                    g.add_parse_action(lambda _s, _loc, tokens: list(dict_from_parsed(
+                        tokens.as_list(), allow_incomplete=allow_incomplete).items()))
             return g
 
         def grammars():
@@ -388,10 +395,12 @@ class ContainerDefinition(RealItemDefinition):
             Switch members in unordered grammars must be independent.
             """
             chain = None
-            for item in self._native_members():
-                grammar = member_grammar(item)
-                if grammar is None:
-                    continue
+            members = [(item, grammar) for item in self._native_members()
+                       if (grammar := member_grammar(item)) is not None]
+            for index, (item, grammar) in enumerate(members):
+                followed_by_dependent = (index + 1 < len(members) and
+                                         not members[index + 1][0].is_independent_on_the_predecessor)
+                grammar = repetition_grammar(item, grammar, followed_by_dependent)
                 if chain is None or item.is_independent_on_the_predecessor:
                     if chain is not None:
                         yield chain
@@ -418,6 +427,7 @@ class ContainerDefinition(RealItemDefinition):
                 grammar = member_grammar(head)
                 if grammar is None:
                     return None
+                grammar = repetition_grammar(head, grammar)
                 following = after if head.is_independent_on_the_predecessor else delimiter
                 initial = first + grammar
                 following = following + grammar
@@ -451,13 +461,6 @@ class ContainerDefinition(RealItemDefinition):
 
         def parse_values(_s, _loc, tokens):
             parsed = dict_from_parsed(tokens.asList(), allow_incomplete=allow_incomplete)
-            # The unordered grammar can match multiple individually valid groups.
-            # Enforce the upper bound on their combined result as well.
-            for name, upper_bound in repeated_limits.items():
-                if name in parsed:
-                    upper = upper_bound()
-                    if upper is not None and len(parsed[name]) > upper:
-                        raise pp.ParseException(f"Item {self[name].get_path()} can occur at most {upper} times")
             # Ordered grammars enforce presence themselves in strict mode.
             # In incomplete mode they, too, must report omitted members.
             if not self.force_order or allow_incomplete:

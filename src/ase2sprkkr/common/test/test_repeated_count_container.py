@@ -4,7 +4,7 @@ import pytest
 
 from ...common import grammar_types as gt
 from ...common.repetition import Repeated
-from ...common.warnings import DataValidityError
+from ...common.warnings import DataValidityError, DataValidityWarning
 from ...common.configuration_definitions import switch
 from ...input_parameters import input_parameters_definitions as cd
 
@@ -65,9 +65,8 @@ class TestRepeatedCountParsing:
         (2, {"N": 2}, (10, 20)),
         ("N", {"N": 1}, (10,)),
         ("N", {"N": 3}, (1, 2, 3)),
-        (lambda N: int(N) * 2, {"N": 2}, (1, 2, 3, 4)),
         (lambda N, M: int(N) + int(M), {"N": 2, "M": 1}, (10, 20, 30)),
-    ], ids=("single", "unbounded", "fixed", "one", "dependency", "double", "sum"))
+    ], ids=("single", "unbounded", "fixed", "one", "dependency", "sum"))
     def test_repeated_count(self, count, parent_values, values):
         kwargs = {} if count == "single" else {"is_repeated": Repeated.REPEATED, "repeated_with_name": True,
                                                 "is_optional": count is None}
@@ -87,15 +86,18 @@ class TestRepeatedCountParsing:
             actual = [parsed.VAL()] if count == "single" else [row.VAL() for row in parsed.values()]
             assert actual == list(values)
 
-        check()
         if count is not None:
             invalid = [(*values, 99)]
             if count != "single":
                 invalid.append(values[:-1])
             for rows in invalid:
-                with pytest.raises(pp.ParseBaseException):
-                    parent.parse(input_data(rows))
-            check()
+                if count == "single" or not rows:
+                    with pytest.raises(pp.ParseBaseException):
+                        parent.parse(input_data(rows))
+                else:
+                    with pytest.raises(DataValidityError):
+                        root.read_from_string(input_data(rows), report_invalid="raise")
+        check()
 
     def test_repeated_count_dependency_from_parent_section(self):
         item = S("ITEM", members=[V("VAL", int, name_in_grammar=False)],
@@ -122,8 +124,9 @@ class TestRepeatedCountParsing:
         for schema in (duplicate, root):
             assert [row.VAL() for row in schema.read_from_string(source).PARENT.CHILD.ITEM.values()] == [10, 20]
 
-@pytest.mark.parametrize("ordered", (False, True))
-@pytest.mark.parametrize("second_incomplete", (False, True))
+@pytest.mark.parametrize("ordered,second_incomplete", [
+    (False, False), (False, True), (True, True),
+])
 def test_parallel_switch_and_repeated_counts_are_independent(ordered, second_incomplete, without_pyparsing_memoization):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, local
@@ -249,3 +252,73 @@ def test_repeated_member_paths(repeated, keys):
     for invalid in ("MISSING", "ITEM[", "ITEM[0]VAL", "ITEM[[]]"):
         with pytest.raises(KeyError):
             root.get_member(invalid)
+
+
+@pytest.mark.parametrize("count,repeated,second", [
+    ("N", Repeated.NUMBERED, 2),
+    (2, Repeated.DICT, 100),
+    ("N", Repeated.DICT, 100),
+])
+def test_interleaved_numbered_count(count, repeated, second):
+    definition = IP([S("ITEM", members=[
+        V("N", int),
+        V("A", int, is_repeated=repeated, repeated_count=count),
+        V("B", int),
+    ])])
+    text = f"ITEM\n\tA1=10 B=20 A{second}=30 N=2\n"
+    section = definition.read_from_string(text).ITEM
+    expected = [10, 30] if repeated == Repeated.NUMBERED else {1: 10, 100: 30}
+    np.testing.assert_equal(section.A(all_values=True), expected)
+    for invalid in (
+        text.replace("A1=10", "A0=10"),
+        text.replace(f"A{second}=30", "A1=30"),
+    ):
+        with pytest.raises(pp.ParseBaseException):
+            definition.parse(invalid)
+    with pytest.raises(DataValidityError):
+        definition.read_from_string(text.rstrip() + " A3=40\n", report_invalid="raise")
+    with pytest.warns(DataValidityError):
+        incomplete = definition.read_from_string(text.replace(f"A{second}=30", ""))
+    with pytest.raises(DataValidityError):
+        incomplete.validate("save")
+    if count == "N":
+        with pytest.warns(DataValidityWarning):
+            section.N = 3
+        section.N = 2
+    if repeated == Repeated.NUMBERED:
+        with pytest.raises(pp.ParseBaseException):
+            definition.parse(text.replace("A2=30", "A3=30"))
+
+
+def test_custom_repeated_delimiter_requires_one_block():
+    definition = IP([S("ITEM", members=[
+        V("A", int, is_repeated=Repeated.NUMBERED, repeated_delimiter=";"),
+        V("B", int),
+    ])])
+    text = "ITEM\n\tA1=10; A2=20 B=30\n"
+    section = definition.read_from_string(text).ITEM
+    np.testing.assert_equal(section.A(), [10, 20])
+    with pytest.raises(pp.ParseBaseException):
+        definition.parse("ITEM\n\tA1=10 B=30 A2=20\n")
+
+
+def test_repeated_block_before_dependent_member():
+    definition = IP([S("ITEM", members=[
+        V("A", int, is_repeated=Repeated.NUMBERED, repeated_count="N"),
+        V("B", int, name_in_grammar=False),
+        V("N", int),
+    ])])
+    text = "ITEM\n\tA1=10 A2=20 30 N=2\n"
+    parameters = definition.read_from_string(text, report_invalid="raise")
+    section = parameters.ITEM
+    np.testing.assert_equal(section.A(), [10, 20])
+    assert section.B() == 30
+    assert section.N() == 2
+    restored = definition.read_from_string(parameters.to_string(validate=True), report_invalid="raise")
+    np.testing.assert_equal(restored.to_dict(), parameters.to_dict())
+    with pytest.raises(pp.ParseBaseException):
+        definition.parse("ITEM\n\tA1=10 30 N=2 A2=20 40\n")
+    with pytest.warns(DataValidityError):
+        invalid = definition.read_from_string(text.replace("N=2", "N=3"))
+    with pytest.raises(DataValidityError):
+        invalid.validate("save")

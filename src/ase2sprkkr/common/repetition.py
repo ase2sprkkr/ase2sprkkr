@@ -11,7 +11,7 @@ from .misc import as_integer
 from .dependencies import DependentValue
 from .parsing_results import ArrayKey, DefArrayKey, DefDictKey, DictKey, IgnoredKey, Key, RepeatedKey
 from .grammar import dependent_forward, generate_grammar, TokenConverter
-from .warnings import DataValidityError
+from .warnings import DataValidityError, DataValidityWarning
 
 if TYPE_CHECKING:
     from .options import Option
@@ -225,7 +225,7 @@ class RepeatedItemGrammar:
         if not repeated:
             return NotRepeatedItemGrammar.I
         if count is None:
-            return AnyRepeatedItemGrammar.I
+            return ConstRepeatedItemGrammar.UNBOUNDED
         if isinstance(count, (int, tuple)):
             return ConstRepeatedItemGrammar(count)
         if isinstance(count, RepeatedItemGrammar):
@@ -240,16 +240,39 @@ class RepeatedItemGrammar:
         """ Returns a grammar for repeated item """
         raise NotImplementedError()
 
-    def parsed_upper_bound(self):
-        """Return a parser-local accessor for a bounded repetition, if any."""
-        return None
+    @property
+    def fixed_limits(self):
+        """Bounds known independently of runtime or parsed values."""
+        return None, None
 
     def copy(self):
         return self
 
+    def limits(self, item):
+        return self.fixed_limits
+
     def validate(self, item, count, why):
-        """ Validate the number of items in the container """
-        pass
+        # During growth, dependent values may not have settled yet.
+        limits = self.fixed_limits if why == "grow" else self.limits(item)
+        issue = (DataValidityWarning if why in ("set", "setup")
+                 and not item._definition.repetition_is_block else DataValidityError)
+        if limits is None:
+            return issue(f"Cannot determine the repetition count of {item._get_path()}",
+                         path=item._get_path())
+        lower, upper = limits
+        if (why != "grow" and lower is not None and count < lower
+                or upper is not None and count > upper):
+            if lower is None:
+                requirement = f"at most {upper}"
+            elif upper is None:
+                requirement = f"at least {lower}"
+            elif lower == upper:
+                requirement = f"exactly {lower}"
+            else:
+                requirement = f"between {lower} and {upper}"
+            path = item._get_path()
+            return issue(f"Item {path} has to occur {requirement} times",
+                                     path=path)
 
     @staticmethod
     def _delimited_list(grammar, delimiter, min=None, max=None):
@@ -268,62 +291,28 @@ class NotRepeatedItemGrammar(RepeatedItemGrammar):
     def grammar(self, grammar, delimiter):
         return grammar
 
-    def apply_hooks(self, container):
-        pass
-
 NotRepeatedItemGrammar.I = NotRepeatedItemGrammar()
 
 
-class AnyRepeatedItemGrammar(RepeatedItemGrammar):
-    """ Grammar constructor for item with any number of repetition """
-
-    def grammar(self, grammar, delimiter):
-        return self._delimited_list(grammar, delimiter or '')
-
-AnyRepeatedItemGrammar.I = AnyRepeatedItemGrammar()
-
-class ValidatedRepeatedItemGrammar(RepeatedItemGrammar):
-
-    def limits(self, item):
-        raise NotImplementedError()
-
-    def validate(self, item, count, why):
-        if why == "grow" and not isinstance(self, ConstRepeatedItemGrammar):
-            return  # Dynamic bounds are checked only after dependent values settle.
-        lower, upper = self.limits(item)
-
-        if (why != "grow" and lower is not None and count < lower
-                or upper is not None and count > upper):
-            if lower is None:
-                requirement = f"at most {upper}"
-            elif upper is None:
-                requirement = f"at least {lower}"
-            elif lower == upper:
-                requirement = f"exactly {lower}"
-            else:
-                requirement = f"between {lower} and {upper}"
-            path = item._get_path()
-            return DataValidityError(f"Item {path} has to occur {requirement} times",
-                                     path=path)
-
-
-class ConstRepeatedItemGrammar(ValidatedRepeatedItemGrammar):
+class ConstRepeatedItemGrammar(RepeatedItemGrammar):
     """ Grammar constructor for item with const number of items """
 
     def __init__(self, count):
         self.count = (count, count) if isinstance(count, int) else count
 
-    def limits(self, item):
+    @property
+    def fixed_limits(self):
         return self.count
 
     def grammar(self, grammar, delimiter):
-        return self._delimited_list(grammar, delimiter or '', self.count[0], self.count[1])
-
-    def parsed_upper_bound(self):
-        return lambda: self.count[1]
+        lower, upper = self.fixed_limits
+        return self._delimited_list(grammar, delimiter or '', lower, upper)
 
 
-class VariableRepeatedItemGrammar(ValidatedRepeatedItemGrammar):
+ConstRepeatedItemGrammar.UNBOUNDED = ConstRepeatedItemGrammar((None, None))
+
+
+class VariableRepeatedItemGrammar(RepeatedItemGrammar):
     """ Grammar constructor for an item with variable number of items """
 
     def __init__(self, count):
@@ -338,14 +327,13 @@ class VariableRepeatedItemGrammar(ValidatedRepeatedItemGrammar):
         return value
 
     def limits(self, item):
-        return self._limits(self.dependency.runtime_value(item))
+        return self._limits(self.dependency.runtime_value(item, skip_missing=True))
 
     def apply_hooks(self, container):
         self.dependency.bind(container, self._set_count)
 
     def _set_count(self, value, state):
         lower, upper = self._limits(value)
-        state["upper"] = upper
         with generate_grammar():
             state["forward"] << self._delimited_list(
                 state["item_grammar"], state["delimiter"], lower, upper
@@ -362,10 +350,6 @@ class VariableRepeatedItemGrammar(ValidatedRepeatedItemGrammar):
         state["item_grammar"] = grammar
         state["delimiter"] = delimiter or ''
         return state["forward"]
-
-    def parsed_upper_bound(self):
-        state = self.dependency.grammar_state()
-        return lambda: state["upper"]
 
     def copy(self):
         return VariableRepeatedItemGrammar(self.dependency)
