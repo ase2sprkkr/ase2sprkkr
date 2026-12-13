@@ -137,25 +137,20 @@ def test_repeated_collection_contract(mode, storage):
 def test_array_storage_boundaries():
     vector = gt.Array(int, length=2, after_convert=lambda _, value:
                       np.array([int(v) if v >= 0 else 2**100 for v in value], dtype=object))
+    repeated = V("REPEATED", vector, default_value=[-1, 2], is_repeated=True).create_object()
+    with pytest.raises(ValueError, match="cannot be stored"):
+        repeated()
     section = cd.InputParametersDefinition.definition_from_dict({"ENERGY": [
-        V("REPEATED", vector, default_value=[-1, 2], is_repeated=True),
         V("ARRAY", gt.Array(vector), default_value=[[1, 2]]),
         V("NARROW", gt.Array(int, after_convert=lambda _, value: value.astype(np.int32))),
-        V("FIXED", gt.Array(int), fixed_value=[1, 2]),
         V("VALUES", gt.Array(int, as_list=True, length=3)),
     ]}).create_object().ENERGY
-    with pytest.raises(ValueError, match="cannot be stored"):
-        section.REPEATED()
     narrow = section.NARROW
     narrow.set([1, 2])
     with pytest.raises(DataValidityError, match="cannot be stored"):
         narrow[0] = 2**40
     assert_equal(narrow(), [1, 2])
 
-    fixed = section.FIXED
-    with pytest.raises(DataValidityError, match="required"):
-        fixed[0] = 2
-    assert_equal(fixed(), [1, 2])
     listed = section.VALUES
     listed.set([1, 2, 3])
     listed[1:] = 4

@@ -102,6 +102,8 @@ class BaseDefinition:
     is_generated = False
     """Whether the runtime option computes its value from other values."""
 
+    is_fixed = False
+
     is_stored = False
     """Whether this definition has an explicit representation in input files.
     Virtual definitions and non-stored generated values are not stored.

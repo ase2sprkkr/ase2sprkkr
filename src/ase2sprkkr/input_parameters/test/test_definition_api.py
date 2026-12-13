@@ -171,3 +171,63 @@ def test_default_is_converted_only_once():
     assert option.default_value == 11
     definition.default_value = lambda option: 30
     assert option.default_value == 31
+
+
+def test_fixed_value_assignment_during_definition_construction():
+    definition = V("N", SetOf(int), [2], is_required=True)
+    definition.fixed_value = 1
+    option = definition.create_object()
+    with pytest.raises(DataValidityError, match="is fixed"):
+        option.set([2])
+    with pytest.raises(DataValidityError, match="is fixed"):
+        option[0] = 2
+    assert option().tolist() == [1]
+    editable = definition.copy(is_fixed=False).create_object()
+    editable.set([2])
+    assert editable().tolist() == [2]
+
+    fixed = Equal("TASK.M", 7)
+    p = InputParametersDefinition("example", [
+        Section("TASK", [V("M", int, 5),
+                         V("B", SetOf(int), [1, 2], is_fixed=fixed).copy(),
+                         V("C", int, 1, is_repeated="NUMBERED", is_fixed=fixed)]),
+    ]).create_object()
+    p.TASK.set(B=[3, 4], C=[3, 4])
+    p.TASK.M.set(7)
+    q = p.copy(copy_values=True)
+    for name in ("B", "C"):
+        option = q.TASK[name]
+        assert option.is_fixed()
+        with pytest.raises(DataValidityError, match=f"TASK.{name} is fixed"):
+            option[0] = 8
+    assert q.TASK.B().tolist() == p.TASK.B().tolist() == [1, 2]
+    np.testing.assert_equal(q.TASK.C(), [1, 1])
+    np.testing.assert_equal(q.as_dict(True)["TASK"]["C"], [1, 1])
+    np.testing.assert_equal(q.as_dict("explicit")["TASK"]["C"], [3, 4])
+    q.TASK.M.set(5)
+    assert not q.TASK.B.is_fixed()
+    assert q.TASK.B().tolist() == [3, 4]
+    assert q.TASK.C[0] == 3 and q.TASK.C[1] == 4
+    q.validate("save")
+
+
+@pytest.mark.parametrize("repeated", ("DICT", "DEFAULTDICT"))
+def test_fixed_repeated_dictionary_of_arrays(repeated):
+    schema = InputParametersDefinition("example", [
+        Section("TASK", [V("A", SetOf(int), fixed_value=[1, 2],
+                           is_repeated=repeated, is_always_added=False)]),
+    ])
+    p = schema.create_object()
+    option = p.TASK.A
+    assert not option.is_changed()
+    values = {"def" if repeated == "DEFAULTDICT" else 1: [1, 2], 2: [1, 2]}
+    option.set(values)
+    with pytest.raises(DataValidityError, match="is fixed"):
+        option.set({**values, 2: [1, 3]})
+    assert option.is_changed()
+    np.testing.assert_equal(option(all_values=True), values)
+    parsed = schema.read_from_string(p.to_string(validate=True))
+    np.testing.assert_equal(parsed.TASK.A(all_values=True), values)
+    option[2] = DangerousValue(7, validate=False)
+    np.testing.assert_equal(p.as_dict(True, copy=True)["TASK"]["A"], {**values, 2: 7})
+

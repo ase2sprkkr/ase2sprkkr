@@ -201,10 +201,12 @@ class Configuration:
             d = self._definition
             if d.is_generated and not generated:
                 return None
-            if explicit or pick_only_changed(d):
-                if not explicit and not self.is_changed():
-                    return None
+            if explicit:
                 v = self._value
+            elif pick_only_changed(d):
+                v, changed = self.value_and_changed(unpack=False)
+                if not changed:
+                    return None
             else:
                 v = self(all_values=True, unpack=False)
             if copy and v is not None:

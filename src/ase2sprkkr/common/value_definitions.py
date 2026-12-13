@@ -2,10 +2,11 @@ from .configuration_definitions import RealItemDefinition, Validator
 from .options import Option, _OptionState
 from .dangerous_values import DangerousValue, DangerousOccurrences
 from .grammar_types import GrammarType, BaseMixed, type_from_type, type_from_value, QString
-from .warnings import warnings, DataValidityError, ValidationResult, ValidationContext, _DiscardInvalidValue, conversion_diagnostics
+from .warnings import warnings, DataValidityError, DataValidityWarning, ValidationResult, ValidationContext, _DiscardInvalidValue, conversion_diagnostics
 from .repetition import Repeated
 from .decorators import cached_property
 from .grammar import as_delimiter
+from .misc import values_equal
 
 from collections.abc import Mapping
 import builtins
@@ -33,6 +34,20 @@ def _validate_required(
     else:
         message = required
     return DataValidityError(message)
+
+
+def _validate_fixed_default(option: Option, why: str):
+    """Check explicit input against an effective fixed default after staging."""
+    d = option._definition
+    if not option.is_set() or option.is_dangerous() or not option.is_fixed():
+        return
+    edited = why == "set" and option.is_being_edited()
+    if why == "set" and not edited:
+        return
+    fixed = option.default_value
+    if not d.matches_fixed_value(option._value, fixed):
+        message = f"{option._get_path()} is fixed to {fixed}; explicitly set value {option._value} is ignored."
+        return (DataValidityError if edited or why == "parse" else DataValidityWarning)(message)
 
 
 def _validate_numbering(
@@ -145,6 +160,7 @@ class ValueDefinition(RealItemDefinition):
     intrinsic_validators = RealItemDefinition.intrinsic_validators + (
         _validate_required,
         _validate_numbering,
+        _validate_fixed_default,
     )
 
     name_in_grammar = None
@@ -193,6 +209,7 @@ class ValueDefinition(RealItemDefinition):
         indent=None,
         value_mapping=None,
         item_default=None,
+        is_fixed=False,
     ):
         """
         Definition of a configuration value.
@@ -219,7 +236,14 @@ class ValueDefinition(RealItemDefinition):
         fixed_value: mixed
           If it is given, this option have a fixed_value value (provided by this parameter),
           that can not be changed by an user.
-          #TODO - currently, callback (as in default_value) is not supported
+          A callable (receiving the Option) defines a computed, read-only value.
+          Explicit native input is checked after the other options are parsed.
+          Providing fixed_value also sets is_fixed to True.
+
+        is_fixed: bool or callable
+          Whether the default value is fixed. A callback receives the runtime Option.
+          A conflicting assignment is invalid. If a change elsewhere makes an
+          existing explicit value conflict, it is retained but ignored, with a warning.
 
         result_is_visible: bool
           If True, the result (see the result property of :class:`Option`) assigned to the
@@ -345,11 +369,10 @@ class ValueDefinition(RealItemDefinition):
 
         self.is_stored = self.__class__.is_stored if is_stored is None else is_stored
 
-        if fixed_value is None:
-            self.is_fixed = False
-        else:
-            default_value = fixed_value
+        self.is_fixed = is_fixed if callable(is_fixed) else bool(is_fixed)
+        if fixed_value is not None:
             self.is_fixed = True
+            default_value = fixed_value
 
         modifier = type if isinstance(type, ValueModifier) else None
         if modifier:
@@ -452,11 +475,41 @@ class ValueDefinition(RealItemDefinition):
         """Convert a new default without changing the definition's presence contract."""
         self._default_value = self.type.convert(val) if val is not None and not callable(val) else val
 
-    def normalize_default(self, value):
-        """The declared default is a single occurrence, not a collection."""
+    @property
+    def fixed_value(self):
+        """The unconditionally fixed default, or None."""
+        return self._default_value if self.is_fixed is True else None
+
+    @fixed_value.setter
+    def fixed_value(self, value):
+        """Fix the value; None keeps the default but unfixes it.
+
+        Change definitions before building their grammar or using their runtime
+        objects. Existing grammars and objects are not rebuilt automatically.
+        """
+        if self.is_generated:
+            raise ValueError("Cannot fix an independently generated value")
+
+        if value is not None:
+            self.default_value = value
+        self.is_fixed = value is not None
+
+    def matches_fixed_value(self, value, fixed):
+        """Compare a stored value with the fixed value of each occurrence."""
+        if not self.is_repeated or value is None or fixed is None:
+            return values_equal(value, fixed)
+        items = value.values() if self.is_repeated.is_dict else value
+        return all(values_equal(item, fixed) for item in items)
+
+    def normalize_default(self, value, *, like=None):
+        """Normalize a single default occurrence, preserving existing keys/count when fixed."""
         if value is None or not self.is_repeated:
             return value
         self.check_occurrence(value)
+        if like is not None:
+            if self.matches_fixed_value(like, value):
+                return like
+            return self.assemble(self.is_repeated.type.map(like, lambda _: self.copy_value(value)))
         if self.is_repeated.is_dict:
             return self.assemble({"def": value}) if self.is_repeated.is_numbered.has_default else None
         return self.assemble([value])
@@ -548,7 +601,9 @@ class ValueDefinition(RealItemDefinition):
             flags.append("always add" if self.is_expert else "add non-default")
         if self.is_repeated:
             flags.append("array")
-        if self.is_fixed:
+        if callable(self.is_fixed):
+            flags.append("conditionally read_only")
+        elif self.is_fixed:
             flags.append("read_only")
         if flags:
             flags = ", ".join(flags)
@@ -589,17 +644,17 @@ class ValueDefinition(RealItemDefinition):
         super().added_to_parent(parent)
         self.type.added_to_parent(parent)
 
+    @property
+    def _static_fixed(self):
+        return self.is_fixed is True and not callable(self._default_value)
+
     def validate(self, opt, value, why="set", updates=None):
         try:
             if value is None:
                 return True
             if self.value_mapping:
                 value = self.value_mapping(opt, value)
-            if self.is_fixed and not np.array_equal(self.default_value, value):
-                raise ValueError(
-                    f"The value of {opt._get_path()} is required to be {self.default_value}, cannot set it to {value}"
-                )
-            if updates is not None and not (self.value_mapping or self.is_fixed):
+            if updates is not None and not self.value_mapping:
                 self.type.validate_indexed(value, updates, why=why, option=opt)
             else:
                 self.type.validate(value, why=why, option=opt)
@@ -666,7 +721,7 @@ class ValueDefinition(RealItemDefinition):
 
     def prepare_dictionary(self, option, entries, validation, *, update=False, parsed=False):
         """Prepare a complete dictionary or update its supplied indices atomically."""
-        converted = dict(DangerousValue.unwrap(option(unpack=False, all_values=True)) or {}) if update else {}
+        converted = dict(DangerousValue.unwrap(option._value_or_default(for_update=True)) or {}) if update else {}
         rejected = False
         for key, value in entries.items():
             key = self.is_repeated.dictionary_key(key)
@@ -748,16 +803,12 @@ class ValueDefinition(RealItemDefinition):
         # Grammar hooks can use the value to construct the following syntax.
         body = type.grammar(self.name, defer_validation=named and not self.grammar_hooks)
 
-        if self.is_fixed:
+        if self._static_fixed:
 
             def check_fixed(s, loc, x, body=body):
-                if self.default_value.__class__ is np.ndarray:
-                    eq = np.array_equal(x[0], self.default_value)
-                else:
-                    eq = x[0] == self.default_value
-                if eq:
+                if values_equal(x[0], self._default_value):
                     return x
-                message = "The value of {} is {} and it should be {}".format(self.name, x[0], self.default_value)
+                message = "The value of {} is {} and it should be {}".format(self.name, x[0], self._default_value)
                 raise pp.ParseException(s, loc, message, body)
 
             body = body.copy().add_parse_action(check_fixed)
@@ -954,8 +1005,8 @@ class ValueDefinition(RealItemDefinition):
             value = out["default_value"]
             if not callable(value):
                 out["default_value"] = _CanonicalDefault(self.type.copy_value(value) if value is not None else None)
-        if self.is_fixed and "fixed_value" not in kwargs:
-            out["fixed_value"] = out["default_value"]
+        if "fixed_value" in kwargs and kwargs["fixed_value"] is None and "is_fixed" not in kwargs:
+            out["is_fixed"] = False
         if "delimiter" not in kwargs and "delimiter" in self.__dict__:
             out["delimiter"] = self.delimiter
         if "item_default" in out and "item_default" not in kwargs and not callable(out["item_default"]):

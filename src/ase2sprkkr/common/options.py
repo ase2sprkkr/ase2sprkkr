@@ -160,15 +160,15 @@ class Option(BaseOption):
         self._definition.enrich(self)
         self._value = value
 
-    def _value_or_default(self):
+    def _value_or_default(self, *, for_update=False):
         d = self._definition
         if d.is_generated:
             return d.get_generated(self)
         if self._result is not _OptionState.MISSING:
             return self._result
-        if self._value is not None:
+        if self._value is not None and (for_update or self.is_dangerous() or not self.is_fixed()):
             return self._value
-        return d.normalize_default(self.default_value)
+        return d.normalize_default(self.default_value, like=self._value)
 
     def __call__(self, all_values: bool = False, unpack=True, *, allow_dangerous=True):
         """
@@ -356,7 +356,7 @@ class Option(BaseOption):
         """Stage converted ``value`` at ``key`` in ``transaction``."""
         definition = self._definition
         validation = transaction.validation
-        current = self._value_or_default()
+        current = self._value_or_default(for_update=True)
         grammar = definition.type
         repeated = definition.is_repeated
         try:
@@ -387,7 +387,8 @@ class Option(BaseOption):
 
                 target = definition.indexed_repeated_target(current, converted) if repeated else current
                 rebuild = target is not current
-                in_place = (not rebuild and self._value is not None and self._result is _OptionState.MISSING
+                in_place = (not rebuild and current is self._value and current is not None
+                            and self._result is _OptionState.MISSING
                             and (not isinstance(current, np.ndarray) or current.flags.writeable))
                 if not rebuild and not in_place:
                     target = copy.deepcopy(current)
@@ -418,7 +419,7 @@ class Option(BaseOption):
         """Resize a dense value using prepared appended occurrences, if supplied."""
         d = self._definition
         validation = transaction.validation
-        current = self._value_or_default() if current is self._NO_KEY else current
+        current = self._value_or_default(for_update=True) if current is self._NO_KEY else current
         with conversion_diagnostics(self):
             if d.is_repeated.is_dict or not d.is_repeated and isinstance(current, DangerousValue):
                 raise DataValidityError("Set the whole option to replace a non-array or dangerous whole value")
@@ -573,6 +574,11 @@ class Option(BaseOption):
             return value, False
         return value, True
 
+    def is_fixed(self) -> bool:
+        """Return effective fixedness for this option."""
+        fixed = self._definition.is_fixed
+        return bool(fixed(self)) if callable(fixed) else bool(fixed)
+
     def is_required(self) -> Union[bool, str]:
         """Return effective requiredness for this option."""
         r = self._definition.is_required
@@ -611,8 +617,10 @@ class Option(BaseOption):
             return None
         return get(self)
 
-    def value_and_changed(self):
-        """Return value and whether the value was changed
+    def value_and_changed(self, *, unpack=True):
+        """Return value and whether the value was changed.
+
+        With unpack=False, preserve dangerous value wrappers.
 
         Returns
         -------
@@ -624,11 +632,18 @@ class Option(BaseOption):
         """
         d = self._definition
         if d.is_generated:
-            return self(), False
+            return self(all_values=True, unpack=unpack), False
+        if self.is_fixed() and not self.is_dangerous():
+            value = self(all_values=True, unpack=False)
+            effective = d.unpack_value(value)
+            changed = (bool(d.is_repeated) and self.is_set() and effective is not None
+                       and not self.is_it_the_default_value(effective))
+            return (effective if unpack else value), changed
 
-        value = d.unpack_value(self._value)
-        if value is not None:
-            return value, self.is_dangerous() or not self.is_it_the_default_value(value)
+        value = self._value
+        if DangerousValue.unwrap(value) is not None:
+            changed = self.is_dangerous() or not self.is_it_the_default_value(value)
+            return (d.unpack_value(value) if unpack else value), changed
         return d.normalize_default(self.default_value), False
 
     def is_it_the_default_value(self, value):
