@@ -253,10 +253,9 @@ class ContainerDefinition(RealItemDefinition):
                     s += "\n"
             out.append(s)
 
+        members = [i for i in self if show_hidden or not i.is_hidden]
         expert = False
-        for i in self:
-            if i.is_hidden and not show_hidden:
-                continue
+        for i in members:
             if not i.is_expert:
                 write(i)
             else:
@@ -267,10 +266,8 @@ class ContainerDefinition(RealItemDefinition):
             out.append(cprefix + "--------------")
             cprefix += self._description_indentation
 
-            for i in self:
+            for i in members:
                 if i.is_expert:
-                    if i.is_hidden and not show_hidden:
-                        continue
                     write(i)
 
         return "\n".join(out)

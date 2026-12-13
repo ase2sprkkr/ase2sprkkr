@@ -721,8 +721,10 @@ def _assert_speculative_parses(schema, source):
 
 def test_switch():
     schema = _switch_schema([V("A", 1), *switch("A", {
-        1: [V("B", 2), V("C", 1, is_optional=False)], 2: ["C", V("E", 1), "B"],
-    })])
+        1: [V("B", 2), V("C", 1, is_optional=False)], 2: ["C", V("E", 1, is_expert=True), "B"],
+    }, name="TEST_SWITCH")])
+    assert "TEST_SWITCH" not in schema.description(verbose="all")
+    assert "TEST_SWITCH" in schema.description(verbose="all", show_hidden=True)
     grammar = schema.grammar()
     for source in ("A=2 C=4 E=2 B=6", "A=1 B=5 C=5"):
         section = schema.read_from_string("ENERGY " + source).ENERGY
