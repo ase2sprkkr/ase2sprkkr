@@ -236,12 +236,10 @@ def test_validators():
         info="root info",
         description="root description",
     )
-    copied_root = root.copy()
-    assert copied_root.validators == (_root_validator_warning,)
-    assert copied_root.is_optional is True
-    assert copied_root._info == "root info"
-    assert copied_root._description == "root description"
-    pickle.dumps(copied_root)
+    root = pickle.loads(pickle.dumps(root.copy()))
+    assert root.is_optional is True
+    assert root._info == "root info"
+    assert root._description == "root description"
 
     parameters = root.create_object()
     with pytest.warns(
@@ -264,12 +262,8 @@ def test_validators():
         1,
         warning_condition=_warning_condition_if_two,
     )
-    warning_copy = warning_definition.copy()
-    assert warning_copy.warning_condition is _warning_condition_if_two
-    pickle.dumps(warning_copy)
     warning_parameters = cd.InputParametersDefinition.definition_from_dict(
-        {"CONTROL": [warning_copy]}
-    ).create_object()
+        {"CONTROL": [pickle.loads(pickle.dumps(warning_definition.copy()))]}).create_object()
     with pytest.warns(DataValidityWarning, match="set: VALUE should not be two"):
         warning_parameters.CONTROL.VALUE = 2
     with pytest.warns(DataValidityWarning, match="save: VALUE should not be two"):
