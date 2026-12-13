@@ -327,7 +327,8 @@ def test_export_metadata_of_original_input_is_labelled_without_inference(tmp_pat
         ENERGY = Sect(EWORK_EV=4.5, IMV_FIN_EV=0.05)
         SPEC_PH = Sect(EPHOT=21.2, THETA=33., PHI=14., POL_P="P")
         SPEC_EL = Sect(KA=[.3,.4], K1=[1.5,0.], K2=[.5,2.], NK1=3, NK2=2,
-                       K3=[1.,0.], K4=[0.,1.], NK3=7, NK4=8, TYP=3, ISTR=[1,2], POL0=[0,0,1])
+                       BETA=5., BETA1=-30., BETA2=30., POL_TILT=True,
+                       TYP=3, ISTR=[1,2], POL0=[0,0,1])
         SPEC_STR = Sect(NLAT_G_VEC=57, TRANSP_BAR=False)
         def to_string(self, *, validate): return "TASK ARPES"
 
@@ -400,9 +401,10 @@ def test_export_metadata_of_original_input_is_labelled_without_inference(tmp_pat
         assert original["SPEC_EL"].attrs["NX_class"] == "NXcollection"
         spec = original["SPEC_EL"]
         for key, expected in {"KA":[.3,.4], "K1":[1.5,0.], "K2":[.5,2.],
-                              "K3":[1.,0.], "K4":[0.,1.], "NK1":3, "NK2":2,
-                              "NK3":7, "NK4":8, "TYP":3}.items():
+                              "NK1":3, "NK2":2, "BETA":5., "BETA1":-30.,
+                              "BETA2":30., "POL_TILT":True, "TYP":3}.items():
             np.testing.assert_array_equal(spec[key], expected)
+        assert all(spec[key].attrs["units"] == "degree" for key in ("BETA", "BETA1", "BETA2"))
         assert original["TASK/IQ_AT_SURF"][()] == 2
         assert original["TASK/CRYS_VECS"][()]
         assert "CRYS_VEC" not in original["TASK"]

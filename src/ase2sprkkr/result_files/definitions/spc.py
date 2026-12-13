@@ -73,8 +73,15 @@ class ARPESResultFile(CommonResultFile, Arithmetic):
         if live and separate_plots:
             raise ValueError("A shared live slider requires one figure")
 
-        if input_parameters is not None and phi_range is None:
-            phi_range = input_parameters.SPEC_EL.PHI()
+        if multi and input_parameters is not None and phi_range is None:
+            angle = input_parameters.SPEC_EL["PHI"]
+            if angle.is_allowed():
+                phi_range = angle(allow_dangerous=False)
+                # A sample-tilt scan can have NP > 1 at fixed PHI.
+                # In that case the SPC slices have no varying azimuth axis.
+                if phi_range is not None and (np.isscalar(phi_range)
+                                              or abs(phi_range[-1] - phi_range[0]) <= 1e-5):
+                    phi_range = None
         if phi_range is not None and len(phi_range) != 2:
             raise ValueError("phi_range must contain (start_angle, end_angle)")
         phi = None if phi_range is None else np.linspace(

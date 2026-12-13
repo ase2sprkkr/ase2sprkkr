@@ -22,9 +22,9 @@ _INPUT_OPTIONS = {
     "SPEC_PH": ("EPHOT", "THETA", "PHI", "POL_P", "NPOL", "ICIRC",
                 "IDREH", "ALQ", "DELQ", "IFSP", "THETA_FIX"),
     "SPEC_EL": ("THETA", "PHI", "NT", "NP", "KA",
-                "K1", "K2", "K3", "K4", "NK1", "NK2", "NK3", "NK4",
+                "K1", "K2", "NK1", "NK2",
                 "SPOL", "PSPIN", "POL_E", "TYP", "ISTR", "POL0", "POL0L",
-                "Q1", "Q2", "Q3", "Q4", "BETA1", "BETA2", "ROTAXIS"),
+                "Q1", "Q2", "Q3", "Q4", "BETA", "BETA1", "BETA2", "ROTAXIS", "POL_TILT"),
     "SPEC_STR": ("SURF_BAR", "TRANSP_BAR", "N_LAYDBL",
                  "NLAT_G_VEC", "N_LAYER"),
 }
@@ -49,6 +49,9 @@ _INPUT_UNITS = {
     ("SPEC_PH", "PHI"): "degree",
     ("SPEC_EL", "THETA"): "degree",
     ("SPEC_EL", "PHI"): "degree",
+    ("SPEC_EL", "BETA"): "degree",
+    ("SPEC_EL", "BETA1"): "degree",
+    ("SPEC_EL", "BETA2"): "degree",
 }
 # Native SPC header fields that the parser exposes directly. The original
 # values are preserved, without guessing the units of EFERMI or applying

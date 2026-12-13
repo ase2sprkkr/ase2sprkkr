@@ -82,6 +82,37 @@ def _multi_azimuth_file(tmp_path, np_points=3, nt_points=1):
     return output
 
 
+def test_plot_with_momentum_input_parameters():
+    from ase2sprkkr import InputParameters
+
+    spc = ResultFile.from_file(str(_EXAMPLE.with_name("Au_kx_ky_ARPES_data.spc")), unknown=False)
+    params = InputParameters.create("ARPES")
+    params.SPEC_EL.set(K1=[1., 0.], NK1=spc.NT(), K2=[0., 1.], NK2=spc.NP())
+    try:
+        spc.plot(show=False, input_parameters=params)
+        assert len(_artists(plt.gcf())) == 4
+    finally:
+        plt.close("all")
+
+
+def test_sample_tilt_uses_slice_indices(multi_azimuth_spc):
+    from ase2sprkkr import InputParameters
+
+    spc = multi_azimuth_spc
+    params = InputParameters.create("ARPES")
+    params.SPEC_EL.set(PHI=0., NP=spc.NP(), BETA1=-30., BETA2=30., ROTAXIS=[0., 1., 0.])
+    try:
+        spc.plot(show=False, live=True, input_parameters=params)
+        controls = plt.gcf()._ase2sprkkr_controls
+        widget = controls.widgets["slice"]
+        widget.set_val(1)
+        assert widget.valtext.get_text() == "1"
+        with pytest.raises(ValueError, match="Azimuth angles require"):
+            spc.plot(show=False, input_parameters=params, azimuths=[0.])
+    finally:
+        plt.close("all")
+
+
 def test_controls_switch_np_nt_on_real_parser_grid(tmp_path):
     """A parsed NP x NT spectrum changes slice direction and slider limits."""
     path = _multi_azimuth_file(tmp_path, np_points=4, nt_points=3)
