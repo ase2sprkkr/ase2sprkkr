@@ -207,46 +207,68 @@ def test_clearing_resizable_length_source(active):
 
     section = cd.InputParametersDefinition.definition_from_dict({"ENERGY": [
         V("MODE", 1),
-        V("N", Length("A", "B", resizable=True), condition=enabled),
-        V("A", int, is_repeated="NUMBERED", item_default=1, is_optional=True, condition=enabled),
-        V("B", int, is_repeated="NUMBERED", item_default=2, is_optional=True, condition=enabled),
+        V("N1", Length("A", "B", resizable=True), condition=enabled),
+        V("N2", Length("A", "C", resizable=True), condition=enabled),
+        *(V(name, int, is_repeated="NUMBERED", item_default=fill,
+            is_optional=True, condition=enabled)
+          for name, fill in (("A", 1), ("B", 2), ("C", 3))),
     ]}).create_object().ENERGY
-    section.N = 2
+    with ConfigurationTransaction(section):
+        section.N1 = 2
+        section.N2 = 2
     section.MODE = int(active)
+    sources = [section[name] for name in ("A", "B", "C")]
     with pytest.raises(RuntimeError, match="abort"):
         with ConfigurationTransaction(section):
-            section["A"].clear()
-            assert not section["B"].is_set()
+            sources[0].clear()
+            assert not any(source.is_set() for source in sources)
             raise RuntimeError("abort")
-    assert_equal(section["A"](), [1, 1])
-    assert_equal(section["B"](), [2, 2])
+    for fill, source in enumerate(sources, 1):
+        assert_equal(source(), [fill, fill])
 
-    section["A"].clear()
-    assert not section["A"].is_set() and not section["B"].is_set()
+    sources[0].clear()
+    assert not any(source.is_set() for source in sources)
     section.MODE = 1
     section.B[0] = 3
     assert_equal(section.A(), [1])
     section.B = None
-    assert not section.A.is_set() and not section.B.is_set()
+    assert not any(source.is_set() for source in sources)
 
 
-def test_clearing_source_clears_all_related_lengths():
+def test_length_coordinates_only_matching_activity():
     section = cd.InputParametersDefinition.definition_from_dict({"ENERGY": [
-        V("N1", Length("A", "B", resizable=True)),
-        V("N2", Length("A", "C", resizable=True)),
+        V("MODE", 1),
+        V("N", Length("A", "B", "C", resizable=True, type=gt.Integer(min=0, max=4)),
+          condition=lambda option: option._parent.MODE() >= 0),
         V("A", int, is_repeated="NUMBERED", item_default=1, is_optional=True),
-        V("B", int, is_repeated="NUMBERED", item_default=2, is_optional=True),
-        V("C", int, is_repeated="NUMBERED", item_default=3, is_optional=True),
+        V("B", int, is_repeated="NUMBERED",
+          item_default=lambda option: option._parent.A()[-1],
+          is_optional=True, condition=Equal("ENERGY.MODE", 1)),
+        V("C", gt.Array(int), item_default=3, is_optional=True,
+          condition=Equal("ENERGY.MODE", 1)),
     ]}).create_object().ENERGY
+    a, b, c = section.A, section.B, section.C
+    a[0] = 10
+    a[2] = 42
+    with pytest.raises(DataValidityError, match="Invalid resize length"):
+        a[1000000] = 99
+    assert_equal(a(), [10, 1, 42])
+    assert_equal(b(), [10, 42, 42])
+    assert_equal(c(), [3, 3, 3])
 
-    with ConfigurationTransaction(section):
-        section.N1 = 2
-        section.N2 = 2
-    section.A.clear()
+    section.MODE = 0
+    a[3] = 3
+    assert section.N() == 4
+    section.N = 1
+    assert_equal(a(), [10])
+    assert_equal(b(), [10, 42, 42])
+    assert_equal(c(), [3, 3, 3])
 
-    assert not section.A.is_set()
-    assert not section.B.is_set()
-    assert not section.C.is_set()
+    # The length now coordinates the inactive sources, not A.
+    section.MODE = -1
+    b.clear_inactive()
+    assert_equal(a(), [10])
+    assert not b.is_set() and not c.is_set()
 
 
 def test_numbered_if():
@@ -465,9 +487,14 @@ def test_switch_equivalence_transfers_only_on_branch_change():
     assert not task["MANY"].is_set()
     task.MODE = 1
     assert_equal(task.MANY(), [6])
-    task.MANY = [6, 8]
+    for clear in (task["MANY"].clear, task.clear_inactive):
+        task.MANY = [6, 8]
+        task.MODE = 0
+        assert_equal(task["MANY"](), [6, 8])
+        clear()
+        assert task.SINGLE() == 6 and not task["MANY"].is_set()
+        task.MODE = 1
     task.MODE = 0
-    assert_equal(task["MANY"](), [6, 8])
     with ConfigurationTransaction(task):
         task.SINGLE = -1
         task.MODE = 1
@@ -556,17 +583,30 @@ def test_switch_equivalence_copies_repeated_values():
 
 @pytest.mark.parametrize("resizable", [False, True])
 def test_switch_equivalence_respects_lengths(resizable):
+    reject_growth = resizable
+
+    def validate_peer(option, why):
+        if reject_growth and option.is_set():
+            return DataValidityError("Cannot create C automatically")
+
     task = cd.InputParametersDefinition.definition_from_dict({"TASK": [
         V("MODE", 0),
         *switch("MODE", {
             0: V("A", int, is_optional=True),
             1: [V("B", gt.Integer(min=1), is_optional=True, is_repeated="NUMBERED"),
-                V("C", int, is_optional=True, is_repeated="NUMBERED", item_default=7),
+                V("C", int, is_optional=True, is_repeated="NUMBERED", item_default=7,
+                  validators=validate_peer),
                 V("N", Length("B", "C", resizable=resizable))],
         }, equivalence=[("A", "B")]),
     ]}).create_object().TASK
     task.A = 2
-    if not resizable:
+    if resizable:
+        task.MODE = 1
+        assert task.MODE() == 1 and task["A"]() == 2
+        assert not task.B.is_set() and not task.C.is_set()
+        task.MODE = 0
+        reject_growth = False
+    else:
         task["C"].set([7])
     task.MODE = 1
     assert_equal(task.B(), [2])
@@ -579,27 +619,6 @@ def test_switch_equivalence_respects_lengths(resizable):
     assert_equal(task.C(), [3, 4])
     with pytest.warns(DataValidityWarning, match=r"TASK\.A is inactive"), pytest.raises(DataValidityError, match="Lengths"):
         task.validate("save")
-
-
-def test_switch_equivalence_rejects_invalid_automatic_resize():
-    def validate_peer(option, why):
-        if option.is_set():
-            return DataValidityError("Cannot create C automatically")
-
-    task = cd.InputParametersDefinition.definition_from_dict({"TASK": [
-        V("MODE", 0),
-        *switch("MODE", {
-            0: V("A", int, is_optional=True),
-            1: [V("B", int, is_optional=True, is_repeated="NUMBERED"),
-                V("C", int, is_optional=True, is_repeated="NUMBERED", item_default=7,
-                  validators=validate_peer),
-                V("N", Length("B", "C", resizable=True))],
-        }, equivalence=[("A", "B")]),
-    ]}).create_object().TASK
-    task.A = 2
-    task.MODE = 1
-    assert task.MODE() == 1 and task["A"]() == 2
-    assert not task.B.is_set() and not task.C.is_set()
 
 
 def test_switch_expression_selector():

@@ -9,6 +9,7 @@ and that are results of parsing of a configuration file.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from .configuration import Configuration as BaseConfiguration, UnknownMemberPolicy
 from .native_preset_io import reading_preset
 from .file_utils import filename_from_file
@@ -61,6 +62,13 @@ class BaseConfigurationContainer(BaseConfiguration, ABC):
     @abstractmethod
     def values(self):
         """Return the configuration objects contained by this container."""
+
+    def _inactive_items(self):
+        if not self.is_allowed():
+            yield from super()._inactive_items()
+        else:
+            for member in self.values():
+                yield from member._inactive_items()
 
     def _has_any_value(self, include_inactive):
         return any(item.has_any_value(include_inactive=include_inactive) for item in self.values())
@@ -675,13 +683,19 @@ class ConfigurationContainer(BaseConfigurationContainer):
         """Return the contained configuration values."""
         return self._members.values()
 
+    @contextmanager
     def _resize_related(self, source, transaction, size):
-        """Resize the resizable Length definitions indexed for this source."""
+        """Check shared length bounds before growing the source, then resize its peers."""
         lengths = getattr(self._definition, "_lengths_by_source", {})
+        related = []
         for definition in lengths.get(source.name, ()):
             option = self[definition.name]
-            if definition._length.resizable and (not size or option.is_allowed()):
-                definition._resize_sources(option, transaction, size, exclude=source)
+            if definition._length.resizable and bool(option.is_allowed()) == bool(source.is_allowed()):
+                definition._check_resize_size(option, size)
+                related.append((definition, option))
+        yield
+        for definition, option in related:
+            definition._resize_sources(option, transaction, size, exclude=source)
 
     def _as_dict(self, get, *, explicit=False):
         """

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 from enum import Enum
 import numpy as np
 from typing import Any, Optional, Union
@@ -299,9 +300,8 @@ class Option(BaseOption):
                 value = definition.prepare_value(self, value, transaction.validation, parsed=_source == "parsed")
             if (value is None and _source == "user" and transaction.validation.why == "set"
                     and self._parent is not None):
-                with transaction.savepoint():
+                with transaction.savepoint(), self._parent._resize_related(self, transaction, 0):
                     self._stage_value(transaction, None)
-                    self._parent._resize_related(self, transaction, 0)
                 return True
             return self._stage_value(transaction, value, explicit=_source == "user")
         except _DiscardInvalidValue:
@@ -369,12 +369,11 @@ class Option(BaseOption):
                     converted = definition.prepare_single_value(self, value, validation)
                     if len(keys) == 1 and isinstance(keys[0], (int, np.integer)) and keys[0] >= len(values):
                         size = int(keys[0]) + 1
-                        if issue := definition.repeated_count.validate(self, size, "grow"):
-                            raise issue
-                        with transaction.savepoint():
-                            if self._parent is not None:
-                                self._parent._resize_related(self, transaction, size)
-                            return self._resize(transaction, size, current, append=(converted,), explicit=explicit)
+                        related = (self._parent._resize_related(self, transaction, size)
+                                   if self._parent is not None else nullcontext())
+                        with transaction.savepoint(), related:
+                            self._resize(transaction, size, current, append=(converted,), explicit=explicit)
+                        return True
                 else:
                     if isinstance(current, DangerousValue) or isinstance(value, DangerousValue):
                         raise DataValidityError("Set the whole option to replace a dangerous value")

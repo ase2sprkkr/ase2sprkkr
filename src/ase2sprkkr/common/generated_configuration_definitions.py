@@ -122,7 +122,7 @@ class Length(InheritingValueModifier):
         else:
             return
         option._definition.validate(option, length, why)
-        if any(size != length for _, size in lengths):
+        if any(size != length and not (length == 0 and size is None) for _, size in lengths):
             issue = LengthMismatchWarning if why in ("set", "setup") and parsed is None else DataValidityError
             details = ", ".join(f"{name}={size}" for name, size in lengths)
             reference = f" from {option.name}={length}" if has_explicit_length else ""
@@ -136,8 +136,10 @@ class Length(InheritingValueModifier):
         Different source sizes warn during editing and setup; saving or parsing
         inconsistent lengths reports an error.
 
-        Assigning zero or None, or clearing a source, resets all sources to their
-        declared defaults. Clearing propagates through explicitly set peers.
+        Assigning zero or None, or clearing a source, resets sources in the
+        same activity group to their declared defaults. Clearing propagates
+        through explicitly set peers. Inactive sources do not participate in
+        an active length and vice versa.
         """
         self.type = Integer(min=0) if type is None else type
         self.of = of
@@ -154,7 +156,12 @@ class Length(InheritingValueModifier):
                 parent._register_length_source(source, self)
 
     def sources(self, container):
-        return (container[name] for name in self._length.of)
+        """Return sources in the same activity group as this length."""
+        active = bool(container[self.name].is_allowed())
+        for name in self._length.of:
+            source = container[name]
+            if bool(source.is_allowed()) == active:
+                yield source
 
     def _source_lengths(self, container):
         for source in self.sources(container):
@@ -176,19 +183,22 @@ class Length(InheritingValueModifier):
                 raise DataValidityError("A generated length cannot be dangerous")
             value = (0 if value is None or np.isscalar(value) and value == 0
                      else self.convert_value(option, value))
+            self._check_resize_size(option, value)
             with transaction.savepoint():
                 self._resize_sources(option, transaction, value)
         except DataValidityError as issue:
             transaction.validation.record_error(issue)
 
-    def _resize_sources(self, option, transaction, size, *, exclude=None):
-        """Apply a canonical size, checking allocation bounds before resizing."""
+    def _check_resize_size(self, option, size):
+        """Reject invalid allocation sizes before any source is resized."""
         maximum = getattr(self.type, "max", None)
         if (not isinstance(size, (int, np.integer)) or size < 0
                 or size and maximum is not None and size > maximum):
             raise DataValidityError(f"Invalid resize length {size!r} for {option._get_path()}",
                                     path=tuple(option._get_path().split(".")))
 
+    def _resize_sources(self, option, transaction, size, *, exclude=None):
+        """Apply a previously checked size to the sources."""
         size = int(size)
         for source in self.sources(option._parent):
             if source is exclude:

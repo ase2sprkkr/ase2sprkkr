@@ -1103,7 +1103,7 @@ class Switch(ControlDefinition):
                     source.stage(transaction, None, _source="equivalent")
             elif previous.get(source) is target:
                 transferred = source._stage_transfer_to(target, transaction)
-                if not transferred and edited is source and target.is_set():
+                if not transferred and edited is source and source.is_set() and target.is_set():
                     target.stage(transaction, None, _source="equivalent")
 
     def ordered_grammar(self, occurrence, allow_incomplete):

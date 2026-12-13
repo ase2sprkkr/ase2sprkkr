@@ -138,6 +138,29 @@ class Configuration:
         with ConfigurationTransaction.use(self) as transaction:
             self.stage_clear(transaction)
 
+    def clear_inactive(self) -> None:
+        """Discard stored values of currently inactive items in one transaction.
+
+        Active values and defaults are unchanged. Normal clearing rules apply
+        to related inactive values. Repeated section occurrences retain their
+        positions unless the entire collection is inactive.
+        """
+        with ConfigurationTransaction.use(self) as transaction:
+            items = self._inactive_items()
+            parent = self._parent
+            while parent is not None:
+                if not parent.is_allowed():
+                    items = (self,) if self.has_stored_value() else ()
+                    break
+                parent = parent._parent
+            # Snapshot activity before clearing any values used by conditions.
+            for item in tuple(items):
+                item.stage_clear(transaction)
+
+    def _inactive_items(self):
+        if not self.is_allowed() and self.has_stored_value():
+            yield self
+
     @property
     def name(self):
         """Return the name of the option/section. The name is defined by the definition
