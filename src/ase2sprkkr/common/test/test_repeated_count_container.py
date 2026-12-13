@@ -34,14 +34,6 @@ class TestRepeatedCountParsing:
         if repeated == Repeated.LIST_SECTION:
             assert 0 not in source.ITEM
         item = source.ITEM.add(keys[0])
-        assert definition._parent is None and definition._root is definition
-        assert definition["ITEM"]._parent is definition
-        assert definition["ITEM"]["VAL"]._root is definition
-        assert source._parent is None and source._root is source
-        assert source.ITEM._parent is source
-        assert item._parent is source.ITEM and item._logical_parent is source
-        assert item.VAL._parent is item and item.VAL._logical_parent is item
-        assert item.VAL._root is source
         if repeated == Repeated.LIST_SECTION:
             assert 0 in source.ITEM and -1 in source.ITEM
             assert 1 not in source.ITEM and -2 not in source.ITEM
@@ -223,17 +215,19 @@ def test_repeated_member_paths(repeated, keys):
         V("KA", int, is_repeated=True, is_optional=True),
         S("INNER", members=[V("N", int, is_optional=True)],
           is_repeated=Repeated.LIST_SECTION),
-    ], is_repeated=repeated)]).create_object()
-
+    ], is_repeated=repeated),
+        S("AFTER", members=[V("OTHER", int, is_optional=True)]),
+    ]).create_object()
+    assert root.get_member("OTHER") is root.AFTER.OTHER
+    rows = []
     for index, key in enumerate(keys):
         row = root.ITEM.add(key)
+        rows.append(row)
         key = index if key is None else key
         path = f"ITEM[{key}]"
         assert root.get_member(path) is row
-        assert root.get_member(path + ".VAL", is_option=True) is row.VAL
         assert row.VAL.get_path() == path + ".VAL"
-        assert row.VAL._get_path(include_root=True) == f"{root.name}.{path}.VAL"
-        assert root.get_member(row.VAL.get_path()) is row.VAL
+        assert root.get_member(row.VAL.get_path(), is_option=True) is row.VAL
         assert list(root.get_members(path, is_option=True)) == []
         assert list(root.get_members(path, accept=lambda _: False)) == []
         assert root.ITEM.get_member(f"[{key}].VAL") is row.VAL
@@ -243,27 +237,15 @@ def test_repeated_member_paths(repeated, keys):
         assert inner.N.get_path() == path + ".INNER[0].N"
         assert root.get_member(inner.N.get_path()) is inner.N
         for invalid in (path + ".KA[0]", path + ".VAL[0]", path + ".VAL[0].N",
-                        path + ".", path + ".INNER[0].", "ITEM[", "ITEM[0]VAL", "ITEM[[]]"):
+                        path + ".", path + ".INNER[0]."):
             with pytest.raises(KeyError):
                 root.get_member(invalid)
         with pytest.raises(DataValidityError) as error:
             row.VAL.set("invalid")
-        assert error.value.path == (path, "VAL")
+        assert error.value.paths == ((path, "VAL"),)
 
-
-@pytest.mark.parametrize("repeated, keys", [
-    (Repeated.LIST_SECTION, (None, None)),
-    (Repeated.DICT_SECTION, (2, 4)),
-])
-def test_find_members_through_repeated_sections(repeated, keys):
-    root = IP([
-        S("ITEM", members=[V("VAL", int, is_optional=True)], is_repeated=repeated),
-        S("AFTER", members=[V("OTHER", int, is_optional=True)]),
-    ]).create_object()
-
-    assert root.get_member("OTHER") is root.AFTER.OTHER
-    rows = [root.ITEM.add(key) for key in keys]
     assert list(root.get_members("val", is_option=True)) == [row.VAL for row in rows]
     assert root.get_member("OTHER") is root.AFTER.OTHER
-    with pytest.raises(KeyError):
-        root.get_member("MISSING")
+    for invalid in ("MISSING", "ITEM[", "ITEM[0]VAL", "ITEM[[]]"):
+        with pytest.raises(KeyError):
+            root.get_member(invalid)

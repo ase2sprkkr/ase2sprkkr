@@ -253,7 +253,7 @@ class TestDefinitions:
         missing = ("KA_EK", "KE") if ek else ("NK1", "NK2", "K1", "K2")
         issues = ip.validate("setup", report_invalid="ignore")
         assert {("TASK", item) for item in missing} <= {
-            issue.path for issue in issues if isinstance(issue, DataValidityError)
+            path for issue in issues if isinstance(issue, DataValidityError) for path in issue.paths
         }
         if ek:
             ip.TASK.KPATH = 1
@@ -281,7 +281,7 @@ class TestDefinitions:
             parsed.TASK.K2.set([4., 2., 0.])
             with pytest.raises(DataValidityError, match="nondegenerate plane") as error:
                 parsed.validate("setup")
-            assert error.value.path == ("TASK",)
+            assert error.value.paths == (("TASK",),)
             parsed.TASK.KA = None
             parsed.validate("setup")
             parsed.TASK.KA.set_dangerous("invalid")
@@ -318,13 +318,13 @@ class TestDefinitions:
             ip.TASK.set({"KA": [[0., 0., 0.]] * 10, "KE": [[1., 1., 1.]] * 10})
             with pytest.raises(DataValidityError) as error:
                 ip.TASK.KPATH = None
-            assert error.value.path == ("TASK", "NKDIR")
+            assert error.value.paths == (("TASK", "NKDIR"),)
             assert ip.TASK.KPATH() == "10"
             ip.TASK["NKDIR"].set(9)
             ip.TASK.KPATH = None
             with pytest.raises(DataValidityError) as error:
                 ip.TASK.NKDIR = 10
-            assert error.value.path == ("TASK", "NKDIR")
+            assert error.value.paths == (("TASK", "NKDIR"),)
             with pytest.raises(DataValidityError):
                 ip.TASK.set(KA=[], KE=[])
             ip.TASK.NKDIR = 2

@@ -253,7 +253,7 @@ def test_length():
         section.NK = 7
     with pytest.raises(DataValidityError) as error:
         section.set(K1=[1]*4, K2=[2]*4)
-    assert error.value.path == ("ENERGY", "NK") and section.NK() == 3
+    assert error.value.paths == (("ENERGY", "NK"),) and section.NK() == 3
     for name, length in (("K1", 3), ("K2", None)):
         section[name].set_dangerous("invalid")
         assert section.NK() == length
@@ -261,7 +261,7 @@ def test_length():
     parsed = definition.read_from_string(parameters.to_string(), report_invalid="raise")
     with pytest.warns(DataValidityError, match="less than or equal to 3") as issues:
         invalid_length = definition.read_from_string("ENERGY A=1 NK=4 K1=1 1 1 1 K2=2 2 2 2")
-    assert [issue.message.path for issue in issues] == [("ENERGY", "NK")]
+    assert [issue.message.paths for issue in issues] == [(("ENERGY", "NK"),)]
     assert invalid_length.ENERGY.NK() == 4
 
     for sources in ("K1=1 2 3", "K2=2 2 3"):

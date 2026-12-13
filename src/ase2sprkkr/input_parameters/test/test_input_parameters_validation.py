@@ -222,7 +222,7 @@ def test_validators():
 
     with pytest.raises(DataValidityError, match="parse: VALUE must not be three") as caught:
         invalid.validate("parse", report_invalid="raise")
-    assert caught.value.path == ("CONTROL", "VALUE")
+    assert caught.value.paths == (("CONTROL", "VALUE"),)
     with pytest.raises(ValueError, match="Unknown validation reason"):
         invalid.validate("warning")
 
@@ -328,7 +328,7 @@ def test_complete_validator():
         with pytest.warns(DataValidityWarning, match="complete warning"):
             with pytest.raises(DataValidityError, match="complete error") as caught:
                 parameters.validate(why)
-        assert caught.value.path == ("CONTROL", "OTHER")
+        assert caught.value.paths == (("CONTROL", "OTHER"),)
 
 
 def test_named_option_defers_domain_validation():
@@ -344,7 +344,7 @@ def test_named_option_defers_domain_validation():
         source = "CONTROL VALUE=" + text
         with pytest.warns(DataValidityError) as issues:
             p = definition.read_from_string(source).CONTROL
-        assert [issue.message.path for issue in issues] == [("CONTROL", "VALUE")]
+        assert [issue.message.paths for issue in issues] == [(("CONTROL", "VALUE"),)]
         assert_equal(p.VALUE(), expected)
         assert not p.VALUE.is_dangerous()
         with pytest.raises(DataValidityError):

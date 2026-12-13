@@ -64,6 +64,23 @@ class TestCommon:
             ValidationResult.report([first], "raise")
         assert raised.value is first
 
+    @pytest.mark.parametrize("as_strings", (False, True))
+    def test_diagnostic_paths(self, as_strings):
+        paths = (("ENERGY", "EMINEV"), ("ENERGY", "EMAXEV"))
+        supplied = tuple(".".join(path) for path in paths) if as_strings else paths
+        issue = DataValidityWarning("paired", paths=supplied)
+        default = DataValidityError("default")
+        single = DataValidityError("single", path=supplied[0])
+        assert ValidationResult.collect(
+            ValidationResult.emit, [issue, default, single], path=lambda: "TASK.NE"
+        ) == [issue, default, single]
+        assert issue.paths == paths
+        assert default.paths == (("TASK", "NE"),)
+        assert single.paths == (paths[0],)
+        assert DataValidityError("indexed", path=("ENERGY", "NE", 1)).paths == (("ENERGY", "NE", 1),)
+        with pytest.raises(TypeError):
+            DataValidityError("ambiguous", path=supplied[0], paths=supplied)
+
     def test_fallback_exception_group_can_split_nested_groups(self):
         first = ValueError("first")
         second = TypeError("second")

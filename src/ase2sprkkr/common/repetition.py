@@ -304,7 +304,7 @@ class ValidatedRepeatedItemGrammar(RepeatedItemGrammar):
                 requirement = f"between {lower} and {upper}"
             path = item._get_path()
             return DataValidityError(f"Item {path} has to occur {requirement} times",
-                                     path=tuple(path.split(".")))
+                                     path=path)
 
 
 class ConstRepeatedItemGrammar(ValidatedRepeatedItemGrammar):

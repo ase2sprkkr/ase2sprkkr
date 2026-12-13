@@ -90,7 +90,7 @@ def test_absolute_energy_bounds_are_optional_in_parsed_input(task):
         p.ENERGY.EMINEV = -3.0
         with pytest.raises(DataValidityError, match="must be supplied together") as error:
             p.validate("setup")
-        assert error.value.path == ("ENERGY", "EMIN")
+        assert error.value.paths == (("ENERGY", "EMIN"),)
         p.ENERGY.EMINEV.clear()
         p.ENERGY.SPLITSS = True
         p.validate("setup")
@@ -163,7 +163,7 @@ def test_energy_mesh_minimum_applies_to_second_contour(grid, ne, index):
     e.set(GRID=grid, NE=ne, SPLITSS=True)
     with pytest.raises(DataValidityError, match="GRID=3 requires NE>=2") as exc:
         e.validate("setup")
-    assert exc.value.path == ("ENERGY", "NE", index)
+    assert exc.value.paths == (("ENERGY", "NE", index),)
     assert f"ENERGY.GRID[{min(1, len(grid) - 1)}]" in str(exc.value)
     assert f"ENERGY.NE[{index}]" in str(exc.value)
     e.NE.set(20)

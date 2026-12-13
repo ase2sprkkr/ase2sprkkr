@@ -604,7 +604,7 @@ class ValueDefinition(RealItemDefinition):
             else:
                 self.type.validate(value, why=why, option=opt)
         except ValueError as e:
-            warnings.warn(DataValidityError(str(e), path=tuple(opt._get_path().split("."))),
+            warnings.warn(DataValidityError(str(e), path=opt._get_path()),
                           stacklevel=2)
 
     def numbering_issue(
@@ -706,7 +706,7 @@ class ValueDefinition(RealItemDefinition):
             self.check_occurrence(converted)
         except (ValueError, TypeError, OverflowError) as error:
             if not invalid:
-                validation.record_error(DataValidityError(str(error), path=tuple(option._get_path().split("."))),
+                validation.record_error(DataValidityError(str(error), path=option._get_path()),
                                         retain=validation.retain_all)
             return DangerousValue(converted, self.type if invalid else self.type_of_dangerous, False)
         return converted
