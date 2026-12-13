@@ -82,7 +82,7 @@ def _validate_energy(energy):
 @only_complete
 def _validate_tau(tau):
     task_name = tau._root.TASK["TUT-TASK"]()
-    cluster = cluster_flags(tau) or tau.BZINT() == "CLUSTER"
+    cluster = tau.BZINT() == "CLUSTER"
     if task_name in ("DOS-FEG", "DOS-SS") and (cluster or tau.KKRMODE() != "STANDARD"):
         yield DataValidityError("DOS-FEG/DOS-SS require STANDARD KKR without a cluster to use native tau=t.")
     elif task_name == "DOS-CLU":

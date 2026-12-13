@@ -38,9 +38,13 @@ def test_roundtrip(task):
         section, name = path.split(".")
         p[section][name].clear()
     if task == "DOS-BULK":
+        p.TAU.set(CLUSTER=True, BZINT="POINTS", CLURAD=2.2)
+        p.validate("save")
         p.TASK["TUT-TASK"].set("DOS-CLU")
         with pytest.raises(DataValidityError, match="DOS-CLU"):
             p.validate("save")
+        p.TAU.BZINT.clear()
+        p.validate("save")
     elif task == "JLX-ASYMPT":
         p.TASK["X-RANGE"].set("LARGE")
         p.TASK.XMIN = .1
