@@ -18,8 +18,9 @@ def test_complete_photon_scan_and_relative_initial_energy():
     with pytest.raises(DataValidityError, match="EPHOTMAX"):
         p.validate("save")
     for high in (10., 100.):
-        p.TASK.EPHOTMAX = high
-        with pytest.raises(DataValidityError, match="EPHOTMAX must be > TASK.EPHOTMIN"):
+        with pytest.warns(DataValidityWarning, match="Non-increasing photon energies"):
+            p.TASK.EPHOTMAX = high
+        with pytest.warns(DataValidityWarning, match="Non-increasing photon energies"):
             p.validate("save")
     p.TASK.EPHOTMIN = 10.
     assert p.ENERGY.NE()[0] == 1

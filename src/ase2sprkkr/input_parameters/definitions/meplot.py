@@ -6,7 +6,7 @@ fixes m_j=1/2 and polarization q=0; neither is an input parameter.
 """
 
 from ...common.configuration_definitions import switch
-from ...common.configuration_expressions import And, Equal, ErrorIf, Greater, If, Not, RequireGreater, Value, WarnIf
+from ...common.configuration_expressions import And, Equal, ErrorIf, Greater, GreaterEqual, If, Not, Value, WarnIf
 from ...common.grammar_types import Integer, Keyword
 from ...sprkkr.sprkkr_grammar_types import CoreShell
 from ...common.warnings import DataValidityError, only_complete
@@ -118,7 +118,8 @@ def definition():
                             True: [
                                 V("EPHOTMIN", float, info="Minimum photon energy in eV."),
                                 V("EPHOTMAX", float,
-                                  validators=RequireGreater("TASK.EPHOTMAX", "TASK.EPHOTMIN"),
+                                  warning_condition=WarnIf(GreaterEqual("TASK.EPHOTMIN", "TASK.EPHOTMAX"),
+                                      "Non-increasing photon energies may produce an invalid plot axis."),
                                   info="Maximum photon energy in eV."),
                             ],
                         }),
