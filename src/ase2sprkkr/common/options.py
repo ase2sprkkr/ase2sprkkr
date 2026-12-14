@@ -6,7 +6,7 @@ import copy
 from contextlib import nullcontext
 from enum import Enum
 import numpy as np
-from typing import Any, Optional, Union
+from typing import Any, List, Optional, Union
 
 from ..common.grammar_types import mixed
 from .configuration import Configuration, UnknownMemberPolicy
@@ -245,10 +245,16 @@ class Option(BaseOption):
         value: Any,
         *,
         unknown: UnknownMemberPolicy = None,
+        setup: Optional[bool] = None,
         retain_invalid: Optional[RetainInvalidPolicy] = None,
         report_invalid: Optional[ReportInvalidPolicy] = None,
-    ) -> None:
+    ) -> Optional[List[ValidationResult]]:
         """Set a value using independent retention and reporting policies.
+
+        With setup=True, return full setup diagnostics after assignment.
+        Completeness errors do not reject the edit; ordinary errors retain
+        the usual transaction policy. Return None without setup or when joining
+        an outer transaction; its diagnostics are available after it exits.
 
         ``retain_invalid`` accepts ``"none"``, ``"typed"``, ``"all"`` or ``"adapt"``.
         ``"all"`` stores unconvertible values as :class:`DangerousValue`;
@@ -258,7 +264,7 @@ class Option(BaseOption):
         interface; leaf options do not perform member lookup.
         """
         with ConfigurationTransaction.use(
-            self, retain_invalid=retain_invalid, report_invalid=report_invalid
+            self, setup=setup, retain_invalid=retain_invalid, report_invalid=report_invalid
         ) as transaction:
             if value is None and not self._definition.is_generated:
                 self.stage_clear(transaction)
@@ -266,6 +272,7 @@ class Option(BaseOption):
                 self.stage(
                     transaction, value, unknown=unknown
                 )
+        return transaction.diagnostics
 
     def stage(
         self,
@@ -604,7 +611,10 @@ class Option(BaseOption):
                     if not isinstance(item, DangerousValue):
                         d.validate(self, item, why)
             if repeated:
-                ValidationResult.emit(d.repeated_count.validate(self, len(value), why))
+                issue = d.repeated_count.validate(self, len(value), why)
+                if why == "setup" and d.repetition_is_block:
+                    issue = ValidationResult.complete(issue)
+                ValidationResult.emit(issue)
 
         d.run_validators(self, why)
 

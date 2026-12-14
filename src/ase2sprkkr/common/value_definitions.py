@@ -33,7 +33,7 @@ def _validate_required(
         message = f"The value is required for {option._get_path()}, it can't be None"
     else:
         message = required
-    return DataValidityError(message)
+    return DataValidityError(message, complete_only=True)
 
 
 def _validate_fixed_default(option: Option, why: str):
@@ -41,7 +41,7 @@ def _validate_fixed_default(option: Option, why: str):
     d = option._definition
     if not option.is_set() or option.is_dangerous() or not option.is_fixed():
         return
-    edited = why == "set" and option.is_being_edited()
+    edited = why in ("set", "setup") and option.is_being_edited()
     if why == "set" and not edited:
         return
     fixed = option.default_value
@@ -661,8 +661,8 @@ class ValueDefinition(RealItemDefinition):
             else:
                 self.type.validate(value, why=why, option=opt)
         except ValueError as e:
-            warnings.warn(DataValidityError(str(e), path=opt._get_path()),
-                          stacklevel=2)
+            warnings.warn(DataValidityError(str(e), path=opt._get_path(),
+                                            complete_only=why == "setup"), stacklevel=2)
 
     def numbering_issue(
         self, opt: Option, value: Any

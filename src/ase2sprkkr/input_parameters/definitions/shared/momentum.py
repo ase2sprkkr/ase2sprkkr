@@ -4,7 +4,7 @@ import numpy as np
 from ....common.configuration_expressions import IsSet, Not
 from ....common.grammar_types import Integer, Keyword, Real
 from ...input_parameters_definitions import InputValueDefinition as V
-from ....common.warnings import DataValidityError, DataValidityWarning
+from ....common.warnings import DataValidityError, DataValidityWarning, only_complete
 
 from .geometry import direction_vector
 
@@ -53,10 +53,9 @@ def _validate_geometry(task):
                                     paths=[f"TASK.{name}" for name in pair_names])
 
 
-def validate_momentum(TASK, why, *, sqq_2d=True):
+@only_complete
+def validate_momentum(TASK, *, sqq_2d=True):
     """Validate momentum geometry and native output-mode combinations."""
-    if why == "set":
-        return
     yield from _validate_geometry(TASK)
 
     shift = TASK.SHIFT(allow_dangerous=False)

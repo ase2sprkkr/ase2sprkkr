@@ -208,10 +208,9 @@ def _invalid_split_contour_geometry(option):
     )
 
 
+@only_complete(with_reason=True)
 def _validate_energy_mesh(section, why, *, allow_single_point=False, single_contour=False):
     """Validate the structure and minimum sizes of native energy contours."""
-    if why == "set":
-        return
     grids = section.GRID(allow_dangerous=False)
     if grids is None or not len(grids):
         return

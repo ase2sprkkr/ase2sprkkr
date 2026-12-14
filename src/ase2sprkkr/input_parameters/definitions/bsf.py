@@ -51,7 +51,7 @@ def _validate_kk_geometry(TASK):
 
 
 def _validate_bsf_mode(option, why):
-    if why != "set" or not option.is_being_edited():
+    if why not in ("set", "setup") or not option.is_being_edited():
         return
     parameters = option._root
     requested = parameters.requested_task_name

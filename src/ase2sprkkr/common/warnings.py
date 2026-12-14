@@ -7,7 +7,7 @@ in configuration/data files.
 import warnings
 from collections.abc import Iterable
 from contextlib import contextmanager
-from functools import wraps
+from functools import partial, wraps
 from typing import Any, Callable, Generator, List, Literal, Optional, Sequence, Type
 
 from .backward_compatibility import ExceptionGroup
@@ -18,16 +18,19 @@ RetainInvalidPolicy = Literal["none", "typed", "all", "adapt"]
 ReportInvalidPolicy = Literal["raise", "warn", "ignore"]
 
 
-def only_complete(validator):
-    """Adapt an item-only validator to the parse, setup and save phases.
+def only_complete(validator=None, *, with_reason=False):
+    """Run a completeness check on parse, setup and save, never reject an edit.
 
-    Assignment may leave an incomplete configuration. The returned validator
-    preserves the ordinary validation-result contract, including generators.
+    Use with_reason=True for checks that distinguish the complete phases.
     """
+    if validator is None:
+        return partial(only_complete, with_reason=with_reason)
+
     @wraps(validator)
-    def validate(item, why):
+    def validate(item, why, **kwargs):
         if why != "set":
-            return validator(item)
+            result = validator(item, why, **kwargs) if with_reason else validator(item, **kwargs)
+            return ValidationResult.complete(result)
     return validate
 
 
@@ -80,9 +83,11 @@ class ValidationResult(UserWarning):
     """
 
     paths = ()
+    complete_only = False
 
-    def __init__(self, *args, path=None, paths=None):
+    def __init__(self, *args, path=None, paths=None, complete_only=False):
         super().__init__(*args)
+        self.complete_only = complete_only
         if path is not None and paths is not None:
             raise TypeError("Specify either path or paths.")
         self.paths = tuple(map(_path_tuple, paths)) if paths is not None else (
@@ -90,16 +95,9 @@ class ValidationResult(UserWarning):
         )
 
     @staticmethod
-    def emit(result: Any, *, path=None) -> None:
-        """Emit one result, or a flat iterable of validation results.
-
-        ``result`` may be ``None``, one :class:`ValidationResult`, or an
-        iterable of them. If supplied, ``path`` lazily provides the default
-        option path for diagnostics without an explicit location. Validators must
-        return fresh diagnostic instances.
-        """
+    def _normalize(result):
         if result is None:
-            return
+            return ()
 
         invalid_result = TypeError(
             "A validator must return None, a ValidationResult, "
@@ -114,7 +112,20 @@ class ValidationResult(UserWarning):
 
         if not all(isinstance(issue, ValidationResult) for issue in results):
             raise invalid_result
+        return results
+
+    @staticmethod
+    def complete(result):
+        """Mark completeness diagnostics that do not reject a setting transaction."""
+        results = ValidationResult._normalize(result)
         for issue in results:
+            issue.complete_only = True
+        return results
+
+    @staticmethod
+    def emit(result: Any, *, path=None) -> None:
+        """Emit fresh diagnostics, assigning the option path when absent."""
+        for issue in ValidationResult._normalize(result):
             if path is not None and not issue.paths:
                 issue.paths = (_path_tuple(path()),)
             warnings.warn(issue, stacklevel=3)

@@ -42,6 +42,11 @@ class ConfigurationTransaction:
     traversal sees the complete proposal. A context exit commits the changes
     unless an exception or the validation policy requires rollback.
 
+    With setup=True, diagnostics are collected for the validated proposal
+    and become available after exiting the outer transaction. If a
+    non-raising reporting policy permits a rollback, they may describe the
+    rejected proposal rather than the restored configuration.
+
     Mutable values are the real objects. Their in-place mutations deliberately
     cannot be rolled back by this transaction.
     """
@@ -102,11 +107,16 @@ class ConfigurationTransaction:
         configuration: "BaseConfiguration",
         *,
         why: ValidationReason = "set",
+        setup: bool = False,
         retain_invalid: Optional[RetainInvalidPolicy] = None,
         report_invalid: Optional[ReportInvalidPolicy] = None,
         transfer_equivalences: Optional[bool] = None,
     ) -> None:
         """Create a root-scoped transaction; disable transfers for exact state restoration."""
+        if setup and why != "set":
+            raise ValueError("setup=True is only valid for setting transactions")
+        self.setup = setup
+        self.diagnostics = None
         self._root = configuration._root
         self._rules = (why, retain_invalid, report_invalid)
         self._validation = None
@@ -158,6 +168,7 @@ class ConfigurationTransaction:
         configuration: "BaseConfiguration",
         *,
         why: Optional[ValidationReason] = None,
+        setup: Optional[bool] = None,
         retain_invalid: Optional[RetainInvalidPolicy] = None,
         report_invalid: Optional[ReportInvalidPolicy] = None,
         transfer_equivalences: Optional[bool] = None,
@@ -167,7 +178,7 @@ class ConfigurationTransaction:
         if transaction is None:
             with cls(
                 configuration, why="set" if why is None else why,
-                retain_invalid=retain_invalid, report_invalid=report_invalid,
+                setup=bool(setup), retain_invalid=retain_invalid, report_invalid=report_invalid,
                 transfer_equivalences=transfer_equivalences,
             ) as transaction:
                 yield transaction
@@ -175,6 +186,7 @@ class ConfigurationTransaction:
             validation = transaction.validation
             if (
                 (why is not None and why != validation.why)
+                or (setup is not None and setup != transaction.setup)
                 or (retain_invalid is not None and retain_invalid != validation.retain_invalid)
                 or (report_invalid is not None and report_invalid != validation.report_invalid)
                 or (validation.why == "set" and transfer_equivalences is not None
@@ -194,6 +206,7 @@ class ConfigurationTransaction:
         self._equivalence_states = [(switch, section, switch.active_equivalences(section))
                                     for path, switch in switches
                                     for section in (root[path] if path else root,)]
+        self.diagnostics = None
         self._validation = ValidationContext(*self._rules)
         self._root._active_transaction = self
         return self
@@ -307,7 +320,9 @@ class ConfigurationTransaction:
             if not validation.rollback_required:
                 for switch, container, previous in self._equivalence_states:
                     switch.transfer_equivalences(container, previous, self)
-            results = ValidationResult.collect(self._root._validate, validation.why)
+            results = ValidationResult.collect(
+                self._root._validate, "setup" if self.setup else validation.why
+            )
             if validation.rollback_required or validation.retain_typed or validation.report_invalid == "raise":
                 break
             rejected = {issue.option: issue for issue in results
@@ -322,6 +337,14 @@ class ConfigurationTransaction:
                     change.rollback()
                     self._changes.remove(change)
                 validation.discard(issue)
+        if self.setup:
+            self.diagnostics = [*validation.results, *results]
+            # Complete checks describe the candidate, not the validity of this
+            # assignment. Return warnings rather than emitting them twice.
+            validation.results[:] = [issue for issue in validation.results
+                                     if isinstance(issue, DataValidityError)]
+            results = [issue for issue in results
+                       if isinstance(issue, DataValidityError) and not issue.complete_only]
         validation.add_semantic(results)
 
     def _independent_changes(self, option):

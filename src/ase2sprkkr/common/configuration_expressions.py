@@ -254,7 +254,7 @@ def WarnIf(condition, message):
 
 def _error_if(condition, message, item, why, *, path, paths):
     if why != "set" and condition(item):
-        return DataValidityError(message, path=path, paths=paths)
+        return DataValidityError(message, path=path, paths=paths, complete_only=True)
 
 
 def ErrorIf(condition, message, *, path=None, paths=None):

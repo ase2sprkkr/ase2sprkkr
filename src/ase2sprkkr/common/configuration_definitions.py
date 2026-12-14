@@ -503,6 +503,10 @@ class RealItemDefinition(BaseDefinition):
             :class:`DataValidityWarning`, :class:`DataValidityError`, an
             iterable of such issues, or None. Return fresh diagnostic instances;
             errors without a path receive the option path when emitted.
+            Use `only_complete` for completeness checks that must not reject
+            a setting transaction with setup=True. For checks that depend on
+            the phase, include assignment checks in both set and setup, and
+            mark additional setup-only errors with complete_only=True.
 
           indent
             Vytiskne daný string před názvem
@@ -1150,7 +1154,8 @@ class Switch(ControlDefinition):
         value, selector = self._selection(container)
         if (value is not None or why in ("setup", "save")) and self.select_branch(value) is None:
             return DataValidityError(
-                f"Unknown variant of {self.name}: {value!r}", path=selector._get_path()
+                f"Unknown variant of {self.name}: {value!r}", path=selector._get_path(),
+                complete_only=value is None
             )
 
     def added_to_parent(self, parent):

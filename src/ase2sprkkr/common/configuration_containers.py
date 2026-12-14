@@ -15,7 +15,7 @@ from .native_preset_io import reading_preset
 from .file_utils import filename_from_file
 import itertools
 import re
-from typing import Callable, Iterator, Mapping, Optional, Union, Any
+from typing import Callable, Iterator, List, Mapping, Optional, Union, Any
 from .configuration_transaction import ConfigurationTransaction
 from .parsing_results import Values
 from .warnings import (
@@ -466,11 +466,17 @@ class ConfigurationContainer(BaseConfigurationContainer):
         *,
         unknown: UnknownMemberPolicy = "find",
         validation_reason: Optional[ValidationReason] = None,
+        setup: Optional[bool] = None,
         retain_invalid: Optional[RetainInvalidPolicy] = None,
         report_invalid: Optional[ReportInvalidPolicy] = None,
         **kwargs: Any,
-    ) -> None:
+    ) -> Optional[List[ValidationResult]]:
         """Set values using independent retention and reporting policies.
+
+        With setup=True, return complete setup diagnostics without rejecting
+        incomplete input. Ordinary setting errors retain their usual policy.
+        Return None without setup or when joining an outer transaction;
+        its diagnostics are available after it exits.
 
         ``retain_invalid`` accepts ``"none"``, ``"typed"``, ``"all"`` or ``"adapt"``.
         ``"adapt"`` asks types to adjust transferred values before strict validation.
@@ -484,7 +490,7 @@ class ConfigurationContainer(BaseConfigurationContainer):
         arguments are treated as member assignments.
         """
         with ConfigurationTransaction.use(
-            self, why=validation_reason, retain_invalid=retain_invalid,
+            self, why=validation_reason, setup=setup, retain_invalid=retain_invalid,
             report_invalid=report_invalid,
         ) as transaction:
             self.stage(
@@ -494,6 +500,7 @@ class ConfigurationContainer(BaseConfigurationContainer):
                 unknown=unknown,
                 **kwargs,
             )
+        return transaction.diagnostics
 
     def stage(
         self,
@@ -792,7 +799,7 @@ class ConfigurationContainer(BaseConfigurationContainer):
                 and not self.has_any_value(include_inactive=False)):
             ValidationResult.emit(DataValidityError(
                 f"Non-optional section {self._definition.name} has no value to save",
-                path=self._get_path(),
+                path=self._get_path(), complete_only=True,
             ))
         parsed = ConfigurationTransaction.parsed_values(self)
         for item in self.values():

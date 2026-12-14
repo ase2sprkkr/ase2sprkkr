@@ -737,14 +737,15 @@ def test_repeated_section_condition_applies_to_occurrences():
 
     def validator(row, why):
         if why == "setup" and row.VALUE() == 2:
-            return DataValidityError("Invalid row")
+            return DataValidityError("Invalid row", complete_only=True)
 
     schema = cd.InputParametersDefinition([cd.InputSectionDefinition(
         "ROWS", [V("VALUE", 1)], is_repeated=True, repeated_count=2,
         condition=lambda row: row.VALUE() != excluded, validators=validator,
     )])
     root = schema.create_object()
-    root.ROWS.set([{"VALUE": 2}, {"VALUE": 3}])
+    diagnostics = root.ROWS.set([{"VALUE": 2}, {"VALUE": 3}], setup=True)
+    assert any(str(issue) == "Invalid row" for issue in diagnostics)
     assert "VALUE=2" in root.to_string(validate=True)
     excluded = 2
     diagnostics = root.validate("setup", report_invalid="ignore")

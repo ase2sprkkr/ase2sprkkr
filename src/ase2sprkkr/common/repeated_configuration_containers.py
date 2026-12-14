@@ -4,7 +4,7 @@ import re
 
 from .configuration_containers import BaseConfigurationContainer
 from .configuration import Configuration, UnknownMemberPolicy
-from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Union
+from typing import Any, Callable, Iterable, Iterator, List, Mapping, Optional, Union
 from .warnings import (
     DataValidityError,
     ReportInvalidPolicy,
@@ -219,12 +219,17 @@ class RepeatedConfigurationContainer(BaseConfigurationContainer):
         *,
         unknown: UnknownMemberPolicy = "find",
         validation_reason: Optional[ValidationReason] = None,
+        setup: Optional[bool] = None,
         retain_invalid: Optional[RetainInvalidPolicy] = None,
         report_invalid: Optional[ReportInvalidPolicy] = None,
         merge: bool = False,
         **kwargs: Any,
-    ) -> None:
+    ) -> Optional[List[ValidationResult]]:
         """Set repeated values and validate the complete proposal.
+
+        With setup=True, return setup diagnostics without rejecting incomplete
+        input. Ordinary setting errors retain their usual policy. Return None
+        without setup or when joining an outer transaction.
 
         By default, replace the complete collection. With ``merge=True``,
         append values to a list-like collection or update a dictionary-like
@@ -238,7 +243,7 @@ class RepeatedConfigurationContainer(BaseConfigurationContainer):
         ``validation_reason`` selects ``"set"`` or ``"parse"`` validation.
         """
         with ConfigurationTransaction.use(
-            self, why=validation_reason, retain_invalid=retain_invalid,
+            self, why=validation_reason, setup=setup, retain_invalid=retain_invalid,
             report_invalid=report_invalid,
         ) as transaction:
             self.stage(
@@ -249,6 +254,7 @@ class RepeatedConfigurationContainer(BaseConfigurationContainer):
                 merge=merge,
                 **kwargs,
             )
+        return transaction.diagnostics
 
     def stage(
         self,
@@ -361,14 +367,25 @@ class RepeatedConfigurationContainer(BaseConfigurationContainer):
         """Validate the configuration data."""
         definition = self._definition
         values = self._raw_values()
-        count = sum(definition._will_write(item) for item in values) if why in ("setup", "save") else len(self)
-        if count or not definition.is_optional_for(self):
-            if why in ("setup", "save") and not count:
-                ValidationResult.emit(DataValidityError(
-                    f"Non-optional section {definition.name} has no value to save",
-                    path=self._get_path(),
-                ))
-            ValidationResult.emit(definition.repeated_count.validate(self, count, why))
+        stored_count = len(self)
+        count = (sum(definition._will_write(item) for item in values)
+                 if why in ("setup", "save") else stored_count)
+        optional = definition.is_optional_for(self)
+        if not optional and not count and why in ("setup", "save"):
+            ValidationResult.emit(DataValidityError(
+                f"Non-optional section {definition.name} has no value to save",
+                path=self._get_path(), complete_only=True,
+            ))
+        issue = definition.repeated_count.validate(self, count, why) if count or not optional else None
+        if why == "setup" and count != stored_count:
+            if issue is not None:
+                issue.complete_only = True
+            # Only block counts can reject an assignment.
+            if definition.repetition_is_block:
+                transaction = ConfigurationTransaction.current(self)
+                if transaction is not None and transaction.setup:
+                    issue = definition.repeated_count.validate(self, stored_count, "set") or issue
+        ValidationResult.emit(issue)
         for item in values:
             item._validate(why)
 

@@ -9,7 +9,7 @@ import pytest
 
 from ...common.grammar import generate_grammar
 from ...common.warnings import DataValidityError, DataValidityErrors, DataValidityWarning, only_complete
-from ...common.configuration_transaction import PostChangeHookError
+from ...common.configuration_transaction import ConfigurationTransaction, PostChangeHookError
 from .. import input_parameters as input_parameters
 from .. import input_parameters_definitions as cd
 from ._pytest_helpers import assert_equal, assert_not_valid, assert_parse, parse
@@ -311,7 +311,10 @@ def test_complete_validator():
     parameters = root.create_object()
     parameters.CONTROL.VALUE = 3
     parameters.validate("set")
+    diagnostics = parameters.CONTROL.VALUE.set(3, setup=True)
     assert parameters.CONTROL.VALUE() == 3
+    assert [str(issue) for issue in diagnostics] == ["complete warning", "complete error"]
+    assert isinstance(diagnostics[1], DataValidityError)
     with pytest.warns(DataValidityWarning) as caught:
         parsed = root.read_from_string("CONTROL\n\tVALUE=3\n")
     assert [str(issue.message) for issue in caught] == ["complete warning", "complete error"]
@@ -331,7 +334,7 @@ def test_named_option_defers_domain_validation():
         (SetOf(Integer(min=1), max_length=1), "{4,5}", [4, 5]),
     ):
         definition = cd.InputParametersDefinition.definition_from_dict({
-            "CONTROL": [V("VALUE", grammar_type)],
+            "CONTROL": [V("VALUE", grammar_type), V("OTHER", 1)],
         })
         source = "CONTROL VALUE=" + text
         with pytest.warns(DataValidityError) as issues:
@@ -339,6 +342,11 @@ def test_named_option_defers_domain_validation():
         assert [issue.message.paths for issue in issues] == [(("CONTROL", "VALUE"),)]
         assert_equal(p.VALUE(), expected)
         assert not p.VALUE.is_dangerous()
+        diagnostics = p.OTHER.set(2, setup=True)
+        assert p.OTHER() == 2
+        assert_equal(p.VALUE(), expected)
+        assert any(isinstance(issue, DataValidityError)
+                   and issue.paths == (("CONTROL", "VALUE"),) for issue in diagnostics)
         with pytest.raises(DataValidityError):
             p.validate("save")
         with pytest.raises(DataValidityError):
@@ -347,7 +355,8 @@ def test_named_option_defers_domain_validation():
             V("VALUE", grammar_type, name_in_grammar=False).grammar().parse_string(text, True)
 
     with pytest.raises(DataValidityError):
-        p.VALUE.set([7, 8])
+        p.VALUE.set([7, 8], setup=True)
+    assert_equal(p.VALUE(), [4, 5])
     p.VALUE.set([7, "not an integer"], retain_invalid="adapt")
     p.VALUE.set([0, 7], retain_invalid="adapt", report_invalid="ignore")
     assert_equal(p.VALUE(), [7])
@@ -381,3 +390,50 @@ def test_setup_reports_inactive_values_and_empty_required_sections():
     parameters.EMPTY.VALUE = 1
     parameters.CONTROL.MODE = 1
     assert not parameters.validate("setup", report_invalid="ignore")
+
+
+def test_assignment_with_setup_diagnostics():
+    definition = cd.InputParametersDefinition.definition_from_dict({
+        "CONTROL": [
+            V("VALUE", 1, validators=(_validator_error_if_three, _complete_value_validator)),
+            V("REQUIRED", int, is_required=True),
+            V("FILE", str, is_required="save"),
+        ],
+    })
+    parameters = definition.create_object()
+    diagnostics = parameters.CONTROL.VALUE.set(2, setup=True)
+    assert parameters.CONTROL.VALUE() == 2
+    assert any("CONTROL.REQUIRED" in str(issue) for issue in diagnostics)
+    assert not any("CONTROL.FILE" in str(issue) for issue in diagnostics)
+    with pytest.raises(DataValidityError, match="must not be three"):
+        parameters.CONTROL.VALUE.set(3, setup=True)
+    assert parameters.CONTROL.VALUE() == 2
+    with ConfigurationTransaction(parameters, setup=True) as transaction:
+        assert parameters.set({"CONTROL": {"REQUIRED": 1}}) is None
+        assert transaction.diagnostics is None
+    assert transaction.diagnostics == []
+
+
+def test_assignment_setup_checks_fixed_value_and_visits_validator_once():
+    visits = []
+
+    def validator(option, why):
+        visits.append(why)
+
+    parameters = cd.InputParametersDefinition.definition_from_dict({
+        "CONTROL": [
+            V("MODE", 0, validators=validator),
+            V("VALUE", 1, is_fixed=lambda option: bool(option._parent.MODE())),
+        ],
+    }).create_object()
+    parameters.CONTROL.VALUE = 2
+    visits.clear()
+    diagnostics = parameters.CONTROL.MODE.set(1, setup=True)
+    assert visits == ["setup"]
+    assert any(type(issue) is DataValidityWarning and "is fixed to" in str(issue)
+               for issue in diagnostics)
+    with pytest.raises(DataValidityError, match="is fixed to"):
+        parameters.CONTROL.VALUE.set(3, setup=True)
+    assert parameters.CONTROL.VALUE() == 1
+    parameters.CONTROL.MODE = 0
+    assert parameters.CONTROL.VALUE() == 2
