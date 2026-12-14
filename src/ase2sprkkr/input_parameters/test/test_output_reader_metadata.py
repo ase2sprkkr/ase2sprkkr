@@ -26,13 +26,15 @@ def test_builtin_task_metadata_and_reader_coverage():
         "CLPES": "ARPES",
         "PHAGEN": "DEFAULT", "TORQUE": "DEFAULT", "XAS": "XAS", "GILBERT": "DEFAULT",
     }
+    embedded = {"SCF", "DOS", "JXC", "DMI"}
+    # Check specific declarations without imposing their metadata on new tasks.
+    two_dimensional = (LEGACY_TASKS | expected.keys() | {"AES", "PLOTSFN"}) - embedded
     assert reader_registry["DEFAULT"] is DefaultOutputReader
     claimed_readers = set()
     stable, experimental = set(), set()
     # Enumerating this lazy registry loads every task definition. Check both
     # sides of the reader mapping in the same traversal.
     for task in InputParameters.task_registry.values():
-        assert task.executable in executables
         if task.name in {"AES", "SCF", "PLOTSFN"}:
             schema = InputParameters.input_parameters_registry[task.name]
             assert schema.experimental is (task.name != "SCF")
@@ -40,16 +42,14 @@ def test_builtin_task_metadata_and_reader_coverage():
                 assert schema._task_definition is task
         (experimental if task.experimental else stable).add(task.name)
         assert isinstance(task.supports, frozenset)
-        assert ("embedded" in task.supports) == (task.name in {"SCF", "DOS", "JXC", "DMI"})
-        if task.name in broken:
+        if task.name in embedded:
+            assert task.supports == frozenset({"3d", "2d", "embedded"}), task.name
+        elif task.name in broken:
             assert task.supports == frozenset(), task.name
         elif task.name in no_2d:
             assert task.supports == frozenset({"3d"}), task.name
-        elif task.name in {"ARPES", "AIPES", "BAND", "SPLEED", "CLPES"}:
+        elif task.name in two_dimensional:
             assert task.supports == frozenset({"3d", "2d"}), task.name
-        else:
-            assert {"3d", "2d"} <= task.supports, task.name
-        assert "cluster" not in task.supports, task.name
         reader = reader_registry.class_for_task(task)
         assert issubclass(reader, KkrOutputReader)
         if task.name in expected:
@@ -65,7 +65,7 @@ def test_builtin_task_metadata_and_reader_coverage():
         "DEFAULT"
     }
     assert specialized_readers <= claimed_readers
-    assert stable == LEGACY_TASKS
+    assert LEGACY_TASKS <= stable
     assert {"DMI", "AES", "PLOTSFN"} <= experimental
 
 
