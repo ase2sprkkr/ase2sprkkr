@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from ...common.configuration_expressions import Value, Equal, Greater, GreaterEqual, First, If, In, Contains, IsSet, Not, NotIn
+from ...common.configuration_expressions import Value, Equal, Greater, GreaterEqual, First, If, In, Contains, IsSet, NotSet, Not, NotIn
 from ...common.configuration_definitions import switch
 from ...common.generated_configuration_definitions import Length
 from ...common.dangerous_values import DangerousValue
@@ -105,27 +105,40 @@ def test_contains_predicate():
     assert not Contains("TASK.MISSING", "3")(p)
 
 
-def test_is_set_predicate():
+def test_presence_predicates():
     p = InputParametersDefinition("example", [
         Section("TASK", [V("N", int, 0), V("OPTIONAL", int, is_optional=True)])
     ]).create_object()
+
+    def check(path, explicit, allow_dangerous, expected):
+        kwargs = dict(explicit=explicit, allow_dangerous=allow_dangerous)
+        assert (IsSet(path, **kwargs)(p), NotSet(path, **kwargs)(p)) == expected
+
     for explicit in (False, True):
-        for path in ("TASK.OPTIONAL", "TASK.MISSING", "MISSING.N"):
-            assert not IsSet(path, explicit=explicit)(p)
-    effective, explicit = IsSet("TASK.N"), IsSet("TASK.N", explicit=True)
-    for value, expected in ((None, (True, False)), (0, (True, True)),
-                            (DangerousValue(2, validate=False), (False, False)),
-                            (None, (True, False))):
-        p.TASK.N.set(value)
-        assert (effective(p), explicit(p)) == expected
-        if isinstance(value, DangerousValue):
-            assert IsSet("TASK.N", allow_dangerous=True)(p)
-            assert IsSet("TASK.N", explicit=True, allow_dangerous=True)(p)
+        for allow_dangerous in (False, True):
+            check("TASK.OPTIONAL", explicit, allow_dangerous, (False, True))
+            for path in ("TASK.MISSING", "MISSING.N"):
+                check(path, explicit, allow_dangerous, (False, False))
+            for value, expected in (
+                (None, (False, True) if explicit else (True, False)),
+                (0, (True, False)),
+                (DangerousValue(2, validate=False),
+                 (True, False) if allow_dangerous else (False, False)),
+            ):
+                p.TASK.N.set(value)
+                check("TASK.N", explicit, allow_dangerous, expected)
+            p.TASK.N.set(None)
+
+    p.TASK.OPTIONAL.result = DangerousValue(2, validate=False)
+    check("TASK.OPTIONAL", False, False, (False, False))
+    check("TASK.OPTIONAL", False, True, (True, False))
+    check("TASK.OPTIONAL", True, False, (False, True))
 
 
 def test_expression_descriptions():
     predicate = IsSet("ENERGY.EMIN", explicit=True)
     assert predicate.__doc__ == "ENERGY.EMIN is explicitly set"
+    assert NotSet("ENERGY.EMIN", explicit=True).__doc__ == "ENERGY.EMIN is explicitly unset"
     assert Value("ENERGY.EMIN").__doc__ == "ENERGY.EMIN"
     assert If(predicate, None, -0.2).__doc__ == "-0.2 (unless ENERGY.EMIN is explicitly set)"
     assert If(predicate, None, None).__doc__ is None

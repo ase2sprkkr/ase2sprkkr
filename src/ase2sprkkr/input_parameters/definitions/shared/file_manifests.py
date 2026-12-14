@@ -4,7 +4,7 @@ import os
 from functools import partial
 
 from ...task_file import TaskFile
-from ....common.configuration_expressions import And, Greater, IsSet, Not, Value
+from ....common.configuration_expressions import And, Greater, NotSet, Not, Value
 from .filenames import dataset_adsi
 
 
@@ -59,9 +59,6 @@ def nr_spectroscopy_files(extension):
     )
 
 
-_MOMENTUM_2D = IsSet("TASK.OUTPUT_MODE")
-
-
 def momentum_suffix(task, extension, md2d, emd2d=None):
     mode = task.OUTPUT_MODE()
     if mode == "EMD2D":
@@ -84,5 +81,5 @@ def momentum_density_files(extension, *, md2d_suffix, emd2d_suffix=None):
         TaskFile(partial(_momentum_spectra, extension, md2d_suffix, emd2d_suffix),
                  scientific=True),
         TaskFile("{DATASET_ADSI}_data." + extension,
-                 condition=And(Not(_MOMENTUM_2D), Greater("CONTROL.PRINT", 0))),
+                 condition=And(NotSet("TASK.OUTPUT_MODE"), Greater("CONTROL.PRINT", 0))),
     )

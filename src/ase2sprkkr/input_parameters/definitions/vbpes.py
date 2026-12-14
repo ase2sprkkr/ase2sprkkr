@@ -1,6 +1,6 @@
 """Angle-integrated valence photoemission in KKRGEN (SPR-KKR 9.7)."""
 from ...common.configuration_definitions import case
-from ...common.configuration_expressions import And, If, In, IsSet, Not, Value, WarnIf
+from ...common.configuration_expressions import And, If, In, IsSet, NotSet, Not, Value, WarnIf
 from ...common.grammar_types import Integer, Keyword
 from ..input_parameters_definitions import InputParametersDefinition, InputValueDefinition as V
 from ..task_definition import TaskDefinition
@@ -79,7 +79,7 @@ def definition():
                           is_required=If(photon_angles, "TETPH requires PHIPH.", False),
                           info="Photon azimuth in degrees."),
                         V("QVECPH", direction_vector(), is_optional=True,
-                          is_required=If(Not(photon_angles), "Custom geometry requires TETPH/PHIPH or QVECPH.", False),
+                          is_required=If(NotSet("TASK.TETPH"), "Custom geometry requires TETPH/PHIPH or QVECPH.", False),
                           warning_condition=WarnIf(And(photon_angles, IsSet("TASK.QVECPH")),
                             "TETPH/PHIPH override QVECPH."),
                           info="Photon direction; used when TETPH is omitted."),

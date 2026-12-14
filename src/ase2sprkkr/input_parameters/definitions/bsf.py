@@ -3,7 +3,7 @@
 import numpy as np
 
 from ...common.configuration_definitions import switch
-from ...common.configuration_expressions import Value, If, IsSet, Not
+from ...common.configuration_expressions import Value, If, NotSet
 from ...common.dangerous_values import DangerousValue
 from ...common.generated_configuration_definitions import Length
 from ...common.grammar_types import Keyword, SetOf, Integer
@@ -80,7 +80,7 @@ def _BSF_ENERGY():
 
 
 def _BSF_TASK():
-    no_kpath = Not(IsSet("TASK.KPATH", allow_dangerous=True))
+    no_kpath = NotSet("TASK.KPATH")
     vectors_required = "Please, specify either TASK.KPATH or TASK.KA and TASK.KE"
 
     out = TASK(

@@ -1,7 +1,7 @@
 """Input options and validation shared by the electron and positron momentum-density tasks."""
 
 import numpy as np
-from ....common.configuration_expressions import IsSet, Not
+from ....common.configuration_expressions import NotSet
 from ....common.grammar_types import Integer, Keyword, Real
 from ...input_parameters_definitions import InputValueDefinition as V
 from ....common.warnings import DataValidityError, DataValidityWarning, only_complete
@@ -17,7 +17,7 @@ def momentum_options():
         V("NPN", Integer(min=1), 50, info="Number of longitudinal momentum points."),
         V("PPVEC1", direction_vector(), is_optional=True, info="First transverse momentum direction."),
         V("PPVEC2", direction_vector(), is_optional=True,
-          condition=Not(IsSet("TASK.PNVEC", allow_dangerous=True)),
+          condition=NotSet("TASK.PNVEC"),
           info="Second transverse momentum direction; ignored when PNVEC is specified."),
         V("PPMAX", Real(min=0), 10.0, info="Transverse momentum maximum in atomic units."),
         V("NPP", Integer(min=1), 50, info="Number of transverse momentum points."),

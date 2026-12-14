@@ -10,6 +10,7 @@ Callables receive the current runtime item.
 from functools import partial
 from operator import eq, ge, gt
 
+from .dangerous_values import DangerousValue
 from .warnings import DataValidityError
 
 
@@ -61,14 +62,21 @@ def Value(path, *, allow_dangerous=False, default=None):
                        allow_dangerous=allow_dangerous, default=default)
 
 
-def _is_set(path, item, *, explicit, allow_dangerous):
+def _is_set(path, item, *, explicit, allow_dangerous, expected):
     try:
         option = item._root[path]
     except KeyError:
         return False
     if explicit:
-        return option.is_set() and (allow_dangerous or not option.is_dangerous())
-    return option(allow_dangerous=allow_dangerous) is not None
+        if not allow_dangerous and option.is_dangerous():
+            return False
+        present = option.is_set()
+    else:
+        value = option(unpack=False)
+        if not allow_dangerous and isinstance(value, DangerousValue):
+            return False
+        present = DangerousValue.unwrap(value) is not None
+    return present == expected
 
 
 def IsSet(path, *, explicit=False, allow_dangerous=False):
@@ -91,7 +99,18 @@ def IsSet(path, *, explicit=False, allow_dangerous=False):
     """
     description = f"{path} is {'explicitly ' if explicit else ''}set"
     return _expression(_is_set, description, tuple(path.split(".")),
-                       explicit=explicit, allow_dangerous=allow_dangerous)
+                       explicit=explicit, allow_dangerous=allow_dangerous, expected=True)
+
+
+def NotSet(path, *, explicit=False, allow_dangerous=False):
+    """Test whether an existing option has no value.
+
+    Accepts the same options as IsSet. Unlike Not(IsSet(...)), missing paths
+    and excluded dangerous values do not match.
+    """
+    description = f"{path} is {'explicitly ' if explicit else ''}unset"
+    return _expression(_is_set, description, tuple(path.split(".")),
+                       explicit=explicit, allow_dangerous=allow_dangerous, expected=False)
 
 
 def _source(value):
