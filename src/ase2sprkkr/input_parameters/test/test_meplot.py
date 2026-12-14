@@ -70,7 +70,7 @@ def test_core_uses_final_energy_grid_and_shell(task, tmp_path):
         with pytest.warns(DataValidityWarning, match="MECHECK BAND uses TASK.ERYDI"):
             text = p.to_string(validate=True)
             parsed = p._definition.read_from_string(text)
-        assert parsed.to_string() == text and "IPRINT" not in text
+            assert parsed.to_string() == text and "IPRINT" not in text
         assert parsed.TASK.PRINT() == 3 and parsed.CONTROL.PRINT() == 2
         assert parsed.TASK.NONMAG() and not parsed.CONTROL.NONMAG()
         p.TASK.ERYDI.clear()
