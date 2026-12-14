@@ -77,7 +77,7 @@ class FixedPointNumber(Number):
             from .warnings import SuspiciousValueWarning
 
             SuspiciousValueWarning(
-                value, "An attemtp to set <integer> value using an <float>. I will do a conversion for you."
+                value, "An attempt to set <integer> value using an <float>. I will do a conversion for you."
             ).warn(stacklevel=6)
             value = int(value)
 
@@ -246,7 +246,7 @@ class Real(Number):
             from .warnings import SuspiciousValueWarning
 
             SuspiciousValueWarning(
-                value, "An attemtp to set <float> value using an <integer>. I will do a conversion for you."
+                value, "An attempt to set <float> value using an <integer>. I will do a conversion for you."
             ).warn(stacklevel=6)
             value = float(value)
 

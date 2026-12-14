@@ -1,5 +1,8 @@
 """Native constraints shared across task definitions."""
 
+from contextlib import nullcontext
+import re
+
 import pytest
 from ._pytest_helpers import native_parameters, assert_invalid_configuration
 from ...common.warnings import DataValidityError, DataValidityWarning
@@ -26,7 +29,7 @@ _REJECTED_VALUES = {
     "BAND": [("SPEC_BAND.EIG_IME", 0.), ("SPEC_BAND.NEIGMAX", 0),
              ("ENERGY.IMV_INI_EV", -1.)],
     "CLPES": [("SPEC_PH.NPOL", 0), ("SPEC_PH.NPOL", 3)],
-    "SPLEED": [("ENERGY.EMINEV", -1.), ("ENERGY.NE", [1]), ("SPEC_EL.POL0", [0, 0, 0])],
+    "SPLEED": [("ENERGY.EMINEV", -1.), ("ENERGY.NE", [1]), ("SPEC_EL.POL0", [0., 0., 0.])],
     "AES": [("ENERGY.NE", 2), ("TASK.NEME", 2), ("TASK.CL", "4F")],
     "APS": [("ENERGY.NE", 1), ("TASK.CL", "6S")],
     "BONDING": [("TAU.BZINT", "POINTS"), ("TAU.MOL", False)],
@@ -80,9 +83,12 @@ def test_native_rejects_values(task):
     p = _parameters(task)
     for path, value in _REJECTED_VALUES[task]:
         section, option = path.split(".")
-        with pytest.raises((DataValidityError, ValueError),
-                           match=path if task == "APS" and path == "TASK.CL" else None):
-            p[section][option].set(value)
+        expected_warnings = (pytest.warns(DataValidityWarning, match=r"Lengths differ: KA=10, KE=None|Item TASK[.]KA has to occur between 1 and 9 times")
+                             if task == "EKREL" and path == "TASK.KA" else nullcontext())
+        with expected_warnings:
+            with pytest.raises((DataValidityError, ValueError),
+                               match=path if task == "APS" and path == "TASK.CL" else None):
+                p[section][option].set(value)
     if task == "AIPES":
         p.SPEC_EL.set(THETA=[30., 30.], PHI=[75., 75.])
         assert p.SPEC_EL.NT() == p.SPEC_EL.NP() == 1
@@ -110,15 +116,17 @@ def test_optabs_frequency_capacity():
 @pytest.mark.parametrize("task,values,message", [
     ("XRS", {"TASK.EMAX3": 4.}, "EMAX3 must be above ENERGY.EMAX"),
     ("JXC", {"TASK.JXC": False}, "At least one of TASK.JXC or TASK.DMI"),
-    pytest.param("JXC", {"MODE.MODE": "SREL"}, "magnetic|magnetic calculation",
-                 marks=pytest.mark.filterwarnings("ignore::ase2sprkkr.common.warnings.DataValidityWarning")),
+    ("JXC", {"MODE.MODE": "SREL"}, "magnetic|magnetic calculation"),
     ("POSANI", {"TASK.OUTPUT_MODE": "MD2D", "TASK.SQQ_RESOLVED": True}, "not implemented"),
 ])
 def test_native_completion_error(task, values, message):
     p = _parameters(task)
-    p.set(values)
-    with pytest.raises(DataValidityError, match=message):
-        p.validate("save")
+    expected_warnings = (pytest.warns(DataValidityWarning, match=r"JXC requires MODE[.]MODE=FREL or SP-SREL")
+                         if task == "JXC" and "MODE.MODE" in values else nullcontext())
+    with expected_warnings:
+        p.set(values)
+        with pytest.raises(DataValidityError, match=message):
+            p.validate("save")
 
 
 @pytest.mark.parametrize("task,values,message", [
@@ -132,20 +140,26 @@ def test_native_completion_error(task, values, message):
     ("PSHIFT", {"MODE.SOC": .5}, "without SOCTL"),
     ("SOCPAR", {"MODE.SOC": .5}, "SOCTL=1e-3"),
     ("PSHIFT", {"SITES.NL": 6}, "invalid legends"),
-    *(pytest.param("MECHECK", {"TASK." + key: value}, message,
-                   marks=pytest.mark.filterwarnings("ignore:^MECHECK BAND uses TASK.ERYDI:ase2sprkkr.common.warnings.DataValidityWarning"))
-      for key,value,message in [("ERYDI",[0.,0.],"magnitude"),
-                               ("NMEFORM",2,"overwrites")]),
-    pytest.param("MECHECK", {"ENERGY.NE": 10}, "ENERGY does not select",
-                 marks=pytest.mark.filterwarnings("ignore:^MECHECK BAND uses TASK.ERYDI:ase2sprkkr.common.warnings.DataValidityWarning")),
+    ("MECHECK", {"TASK.ERYDI": [0., 0.]}, "magnitude"),
+    ("MECHECK", {"TASK.NMEFORM": 2}, "overwrites"),
+    ("MECHECK", {"ENERGY.NE": 10}, "ENERGY does not select"),
     ("XAS", {"TASK.NONDIPE2": True, "TASK.NONDIPM1": True}, "takes precedence"),
     ("PSHIFT", {"SITES.NL": [2,3], "MODE.MODE": "SP-SREL"}, "uninitialized"),
 ])
 def test_native_save_warning(task, values, message):
     p = _parameters(task)
-    p.set(values)
-    with pytest.warns(DataValidityWarning, match=message):
+    # Some warnings are intentionally emitted both on edit and on save.
+    match = re.escape(message)
+    if task == "MECHECK":
+        match += r"|MECHECK BAND uses TASK[.]ERYDI"
+    if message in ("forces DIPOL", "ENERGY does not select"):
+        p.set(values)
+    else:
+        with pytest.warns(DataValidityWarning, match=match):
+            p.set(values)
+    with pytest.warns(DataValidityWarning, match=match) as caught:
         p.validate("save")
+    assert any(message in str(w.message) for w in caught)
 
 
 @pytest.mark.parametrize("task,option,value,message", [

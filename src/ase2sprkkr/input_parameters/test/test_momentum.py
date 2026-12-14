@@ -22,8 +22,9 @@ def test_compton_momentum_grid(tmp_path):
     with pytest.warns(DataValidityWarning, match="PPVEC2 is inactive"):
         assert "PPVEC2=" not in p.to_string(validate=True)
     task.SHIFT = "SHFT"
-    with pytest.warns(DataValidityWarning, match="49 points instead of 50"):
+    with pytest.warns(DataValidityWarning, match="49 points instead of 50|PPVEC2 is inactive") as caught:
         p.validate("save")
+    assert any("49 points instead of 50" in str(w.message) for w in caught)
     task.PNVEC.clear()
     assert_equal(task.PPVEC2(), [0., 1., 0.])
     task.set(NPN=51, NPP=51, MEMODE=2)

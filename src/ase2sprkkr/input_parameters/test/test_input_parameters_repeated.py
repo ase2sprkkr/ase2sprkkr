@@ -9,7 +9,7 @@ from ...common.grammar import generate_grammar
 from ...common.warnings import DataValidityError, DataValidityWarning
 from ...common.dangerous_values import DangerousValue
 from ...common.configuration_transaction import ConfigurationTransaction
-from ...common.generated_configuration_definitions import Length
+from ...common.generated_configuration_definitions import Length, LengthMismatchWarning
 from ...common.configuration_definitions import switch
 from ...common.configuration_expressions import And, Equal
 from .. import input_parameters_definitions as cd
@@ -178,12 +178,13 @@ def test_repeated_index_growth():
     section.A[3] = 8
     assert section.A() == [2, 6, 7, 9]
 
-    section.B[0,] = 1
-    with pytest.raises(DataValidityError, match="between 2 and 3") as caught:
-        section.B.validate("save")
-    assert caught.value.paths == (("ENERGY", "B"),)
-    with pytest.raises(DataValidityError, match="item_default"):
-        section.B[2] = 4
+    with pytest.warns(DataValidityWarning, match="between 2 and 3"):
+        section.B[0,] = 1
+        with pytest.raises(DataValidityError, match="between 2 and 3") as caught:
+            section.B.validate("save")
+        assert caught.value.paths == (("ENERGY", "B"),)
+        with pytest.raises(DataValidityError, match="item_default"):
+            section.B[2] = 4
     np.testing.assert_array_equal(section.B(), [1])
     section.B[1] = DangerousValue("invalid")
     section.B[2] = 3
@@ -224,7 +225,8 @@ def test_clearing_resizable_length_source(active):
     sources[0].clear()
     assert not any(source.is_set() for source in sources)
     section.MODE = 1
-    section.B[0] = 3
+    with pytest.warns(LengthMismatchWarning, match="Lengths differ: A=1, C=None"):
+        section.B[0] = 3
     assert_equal(section.A(), [1])
     section.B = None
     assert not any(source.is_set() for source in sources)

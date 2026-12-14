@@ -8,6 +8,7 @@ import pytest
 from ..input_parameters import InputParameters
 from ._pytest_helpers import native_parameters
 from ...common.warnings import DataValidityError, DataValidityWarning
+from ...common.generated_configuration_definitions import LengthMismatchWarning
 
 
 @pytest.mark.filterwarnings("ignore:^ASA PLOT2DRHO still writes potential:ase2sprkkr.common.warnings.DataValidityWarning")
@@ -61,7 +62,11 @@ def test_ekrel_path_and_fermi_surface(tmp_path):
         ({"KA": [[0., 0., 0.]], "KE": [[0., 0., 0.]]}, "nonzero segment"),
         ({"KA": [[0., 0., 0.], [1., 0., 0.]], "KE": [[1., 0., 0.]]}, "Lengths differ"),
     ):
-        task.set(changes)
+        if message == "Lengths differ":
+            with pytest.warns(LengthMismatchWarning, match=message):
+                task.set(changes)
+        else:
+            task.set(changes)
         with pytest.raises(DataValidityError, match=message):
             p.validate("save")
     task.KE = [[1., 0., 0.], [1., 1., 0.]]

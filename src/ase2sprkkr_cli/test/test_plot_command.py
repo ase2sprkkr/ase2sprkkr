@@ -56,6 +56,10 @@ def test_sfn_mode_cannot_be_set_through_generic_option():
     ],
 )
 def test_sfn_mode_flag_and_deferred_sites_are_passed_to_plot(monkeypatch, sites, expected):
+    import matplotlib.pyplot as plt
+
+    monkeypatch.setattr(plt, "show", lambda: None)
+
     class FakeSFN(SFNResultFile):
         def __init__(self):
             object.__setattr__(self, "plot_kwargs", None)

@@ -35,9 +35,12 @@ def test_wfplot_state_switch():
     p.TASK.L = 3
     p.validate("save")
     p.TASK.STATE = "CORE"
-    p.TASK.set(CL="1S", MJ="3/2", ITSEL=2)
     with pytest.warns(DataValidityWarning, match="reduces TASK.MJ"):
+        p.TASK.set(CL="1S", MJ="3/2", ITSEL=2)
+    with pytest.warns(DataValidityWarning, match="reduces TASK.MJ|TASK.L is inactive") as caught:
         text = p.to_string(validate=True)
+    assert any("reduces TASK.MJ" in str(w.message) for w in caught)
+    assert any("TASK.L is inactive" in str(w.message) for w in caught)
     assert "STATE=CORE" in text and "CL=1S" in text and "ITSEL=2" in text
     p.TASK.MJ = "-1/2"
     with pytest.warns(DataValidityWarning, match="TASK.L is inactive"):
