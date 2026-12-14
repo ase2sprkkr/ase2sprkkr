@@ -80,14 +80,17 @@ class ValidationResult(UserWarning):
     """A diagnostic with zero or more affected configuration paths.
 
     Paths may be dotted strings or sequences of explicit components.
+    An optional code identifies the diagnostic independently of its message.
     """
 
     paths = ()
     complete_only = False
+    code = None
 
-    def __init__(self, *args, path=None, paths=None, complete_only=False):
+    def __init__(self, *args, path=None, paths=None, complete_only=False, code=None):
         super().__init__(*args)
         self.complete_only = complete_only
+        self.code = code
         if path is not None and paths is not None:
             raise TypeError("Specify either path or paths.")
         self.paths = tuple(map(_path_tuple, paths)) if paths is not None else (

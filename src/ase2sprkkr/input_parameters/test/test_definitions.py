@@ -369,6 +369,7 @@ class TestDefinitions:
                 bsfkk.ENERGY.NE = 2
                 bsfkk.ENERGY.NE = 3
         assert len(found) == 1 and bsfkk.task_name == "BSFEK"
+        assert found[0].message.code == "bsf_mode_mismatch"
         assert bsfkk.requested_task_name == "BSFKK"
         with catch_warnings_of(DataValidityWarning) as found:
             bsfkk.CONTROL.DATASET = "Fe"

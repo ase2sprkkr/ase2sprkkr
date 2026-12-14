@@ -57,7 +57,8 @@ def _validate_bsf_mode(option, why):
     requested = parameters.requested_task_name
     if requested and (current := parameters.task_name) != requested:
         return DataValidityWarning(
-            f"ENERGY.NE selects {current}, although {requested} was requested"
+            f"ENERGY.NE selects {current}, although {requested} was requested",
+            code="bsf_mode_mismatch",
         )
 
 
