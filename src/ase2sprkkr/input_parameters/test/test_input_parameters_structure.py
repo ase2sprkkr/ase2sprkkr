@@ -172,7 +172,15 @@ def test_copy_rederives_type_and_expert_defaults():
     assert value.copy(type=table, name_in_grammar=True).name_in_grammar
     assert not value.copy(is_expert=True).is_always_added
     assert V("A", int, is_always_added=True).copy(is_expert=True).is_always_added
-    assert value.copy(name="B").written_name == "B"
+    renamed = value.copy(name="B")
+    assert renamed.written_name == renamed.structural_name == "B"
+    named = V(("PUBLIC", "OLD"), int, structural_name="A")
+    copied = named.copy(structural_name="B")
+    assert copied.name == copied.written_name == "PUBLIC"
+    assert copied.all_names == ("B", "PUBLIC", "OLD")
+    renamed = named.copy(name="NEW")
+    assert (renamed.structural_name, renamed.written_name) == ("A", "NEW")
+    assert V("A", int, structural_name="A").copy(name="B").structural_name == "B"
     assert V("A", int, written_name="NATIVE").copy(name="B").written_name == "NATIVE"
 
     class SpecializedValue(V):
@@ -260,8 +268,9 @@ def test_spec_momentum_scan():
 
 def test_length_reports_all_mismatches_once():
     definition = cd.InputParametersDefinition.definition_from_dict({"ENERGY": [
-        V("N", Length("A", "B", "C")),
-        *(V(name, gt.Array(int), is_optional=True) for name in ("A", "B", "C")),
+        V("N", Length("A_internal", "B", "C")),
+        V("A", gt.Array(int), structural_name="A_internal", is_optional=True),
+        *(V(name, gt.Array(int), is_optional=True) for name in ("B", "C")),
     ]})
     section = definition.create_object().ENERGY
     message = "Lengths differ: A=1, B=2, C=3"
@@ -730,6 +739,26 @@ def test_clear_inactive_below_inactive_ancestor():
     assert not inner.B.is_set() and outer["KEEP"]() == 9
     section.MODE = 1
     assert inner.A() == 1 and inner.B() == 2
+
+
+@pytest.mark.parametrize("repeated", (False, True))
+def test_find_section_by_public_and_structural_name(repeated):
+    section = cd.InputSectionDefinition
+    root = cd.InputParametersDefinition([section("OUTER", [V("MODE", 1), *switch("MODE", {
+        1: section(("INNER", "ALIAS", "first"), [V("VALUE", 1)], structural_name="FIRST", is_repeated=repeated),
+        2: section(("INNER", "ALIAS"), [V("VALUE", 2)], structural_name="SECOND", is_repeated=repeated),
+    })])]).create_object()
+    first, second = root.OUTER["FIRST"], root.OUTER["SECOND"]
+    if repeated:
+        first, second = first.add(), second.add()
+    for mode, active, inactive in ((1, first, second), (2, second, first)):
+        root.OUTER.MODE = mode
+        for name in ("inner", "alias", active.structural_name, inactive.structural_name):
+            expected = inactive if name == inactive.structural_name else active
+            assert list(root.get_members(name, is_option=False)) == [expected]
+        assert list(root.get_members("first", is_option=False, lower_case=False)) == (
+            [first] if mode == 1 else []
+        )
 
 
 def test_repeated_section_condition_applies_to_occurrences():

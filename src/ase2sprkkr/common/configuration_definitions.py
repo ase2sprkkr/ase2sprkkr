@@ -115,8 +115,9 @@ class BaseDefinition:
         """Resolve an unspecified grammar-optional flag for this definition."""
         return False if is_optional is None else is_optional
 
-    def __init__(self, name, is_optional=None, condition=None):
+    def __init__(self, name, is_optional=None, condition=None, structural_name=None):
         self.name = name
+        self.structural_name = name if structural_name is None else structural_name
         self.is_optional = self._resolve_is_optional(is_optional)
         self.condition = condition
         self.grammar_hooks = []
@@ -148,14 +149,14 @@ class BaseDefinition:
         yield self
 
     def write_member(self, file, container, delimiter):
-        return container[self.name]._save_to_file(file, delimiter=delimiter)
+        return container[self.structural_name]._save_to_file(file, delimiter=delimiter)
 
     def excluding_control(self, container):
         """Return the structural control that excludes this member, if any."""
         owner = self.structural_owner
         if owner is not None:
             return owner.excluding_control(container) or (
-                owner if self.name not in owner.member_names(container) else None)
+                owner if self.structural_name not in owner.member_names(container) else None)
 
     @property
     def has_conditional_owner(self):
@@ -310,7 +311,7 @@ class BaseDefinition:
         self._parent = parent
 
     def get_path(self):
-        out = self.name
+        out = self.structural_name
         if self._parent and self._parent._parent:
             return self._parent.get_path() + "." + out
         return out
@@ -347,6 +348,8 @@ class BaseDefinition:
     def _get_init_args_for_copy(self, **kwargs) -> Dict[str, Any]:
         """Compute the dictionary-kwargs to create copy"""
         out = {k: getattr(self, v) for k, v in self._get_init_args_mapping_for_copy().items()}
+        if "name" in kwargs and "structural_name" in out and self.structural_name == self.name:
+            out["structural_name"] = None
         out.update(kwargs)
         return out
 
@@ -426,17 +429,22 @@ class RealItemDefinition(BaseDefinition):
         warning_condition: Optional[Validator] = None,
         validators: Optional[Union[Validator, Iterable[Validator]]] = (),
         plot=None,
-        indent=None
+        indent=None,
+        structural_name=None,
     ):
         """
         Parameters
         ----------
-         name: str | Tuple(str)
-           Name of the value/section
+         name: str or tuple of str
+           Public name of the value/section, followed by any alternative names.
+
+         structural_name: str or None
+           Unique identity within the parent, used in structural references and paths.
+           Defaults to name.
 
          written_name: str or None
            Native file name, accepted by the parser and used when writing.
-           It does not create a runtime alias. Default None means use the name.
+           It does not create a runtime alias. Defaults to name.
 
          is_optional: bool or callable
            If True, the section/value may be omitted from input. A callable
@@ -516,7 +524,7 @@ class RealItemDefinition(BaseDefinition):
             name = name[0]
         else:
             self._aliases = ()
-        super().__init__(name, is_optional, condition)
+        super().__init__(name, is_optional, condition, structural_name=structural_name)
         self.written_name = written_name
 
 
@@ -583,8 +591,8 @@ class RealItemDefinition(BaseDefinition):
 
     @property
     def all_names(self):
-        """Internal identity and explicitly declared aliases."""
-        return (self.name, *self._aliases)
+        """Structural name, public name and additional aliases."""
+        return tuple(dict.fromkeys((self.structural_name, self.name, *self._aliases)))
 
     def enrich(self, option):
         if self.plot:
@@ -749,11 +757,11 @@ class RealItemDefinition(BaseDefinition):
                 else:
                     name += idx
                 name += pp.WordEnd(pp.alphanums + "_")
-        name.set_parse_action(lambda _s, _loc, x: self.is_repeated.key_type(self.name, *x.asList()[1:]))
+        name.set_parse_action(lambda _s, _loc, x: self.is_repeated.key_type(self.structural_name, *x.asList()[1:]))
         return name
 
     def _tuple_with_my_name(self, expr, delimiter=None, has_value: bool = True, name_in_grammar=None):
-        """Create the grammar returning tuple (self.name, <result of the expr>)
+        """Create the grammar returning tuple (self.structural_name, <result of the expr>)
 
         Parameters
         ----------
@@ -784,7 +792,7 @@ class RealItemDefinition(BaseDefinition):
                     v = x[0]
                     if isinstance(v, pp.ParseResults):
                         v = v.asList()
-                    return (self.is_repeated.key_type(self.name), v)
+                    return (self.is_repeated.key_type(self.structural_name), v)
 
                 out.add_parse_action(tupled)
             else:
@@ -919,7 +927,7 @@ class Gather(ControlDefinition):
 def gather(first, *members, **kwargs):
     """Declare one structural group followed by its member definitions."""
     items = (first, *members)
-    return (Gather(tuple(item.name for item in items), **kwargs), *items)
+    return (Gather(tuple(item.structural_name for item in items), **kwargs), *items)
 
 
 def _identity(value):
@@ -946,10 +954,10 @@ def switch(item, values, condition=_identity, name=None, strict=True, allow_inac
             if isinstance(member, str):
                 names.append(member)
                 continue
-            if member.name in definitions:
-                raise ValueError(f"Duplicate switch definition {member.name}")
-            definitions[member.name] = member
-            names.append(member.name)
+            if member.structural_name in definitions:
+                raise ValueError(f"Duplicate switch definition {member.structural_name}")
+            definitions[member.structural_name] = member
+            names.append(member.structural_name)
         branches[key] = tuple(names)
 
     for key, branch in branches.items():
@@ -1079,7 +1087,7 @@ class Switch(ControlDefinition):
         for member in self.native_members(container):
             if not member.is_hidden and (member.has_name(name, True)
                                         or name in map(str.lower, member.interactive_names())):
-                return container[member.name]
+                return container[member.structural_name]
 
     def select_branch(self, value):
         """Transform the selector (including None); distinguish no branch from ()."""
@@ -1171,7 +1179,7 @@ class Switch(ControlDefinition):
                 raise ValueError("Switch equivalences require scalar or dense repeated options")
             path = []
             while not parent.is_repeated and parent._parent is not None:
-                path.append(parent.name)
+                path.append(parent.structural_name)
                 parent = parent._parent
             if parent.is_repeated:
                 raise ValueError("Switch equivalences require non-repeated containers")

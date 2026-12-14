@@ -190,13 +190,13 @@ class ConfigurationContainer(BaseConfigurationContainer):
             pass
 
         def rollback(self) -> None:
-            self.container.remove_member(self.member.name)
+            self.container.remove_member(self.member.structural_name)
 
     def __init__(self, definition, container=None):
         """Create the container and its members, according to the definition"""
         super().__init__(definition, container)
         """
-      The members of the container, in a form of ``{obj.name : obj}``
+      The members of the container, in a form of ``{obj.structural_name : obj}``
       """
         self._init_members_from_the_definition()
 
@@ -228,7 +228,7 @@ class ConfigurationContainer(BaseConfigurationContainer):
 
     def _resolve_alias(self, name, member):
         """Resolve a shared alias using the selected branch of its owner."""
-        if name.lower() != member.name.lower() and (owner := member.excluding_control()) is not None:
+        if name.lower() != member.structural_name.lower() and (owner := member.excluding_control()) is not None:
             return owner.resolve_alias(self, name)
         return member
 
@@ -695,8 +695,8 @@ class ConfigurationContainer(BaseConfigurationContainer):
         """Check shared length bounds before growing the source, then resize its peers."""
         lengths = getattr(self._definition, "_lengths_by_source", {})
         related = []
-        for definition in lengths.get(source.name, ()):
-            option = self[definition.name]
+        for definition in lengths.get(source.structural_name, ()):
+            option = self[definition.structural_name]
             if definition._length.resizable and bool(option.is_allowed()) == bool(source.is_allowed()):
                 definition._check_resize_size(option, size)
                 related.append((definition, option))
@@ -721,7 +721,7 @@ class ConfigurationContainer(BaseConfigurationContainer):
         for i in self.values():
             value = i._as_dict(get, explicit=explicit)
             if value is not None:
-                out[i.name] = value
+                out[i.structural_name] = value
         if explicit and self._is_repeated_occurrence:
             return out
         return out or None
@@ -747,7 +747,7 @@ class ConfigurationContainer(BaseConfigurationContainer):
         value:typing.Optional[ase2sprkkr.common.options.Option]
         The first option of the given name, if such exists. ``None`` otherwise.
         """
-        if is_option is not True and name == (self.name.lower() if lower else self.name):
+        if is_option is not True and self._matches_name(name, lower):
             yield self
         for i in self.values():
             if i._definition.is_hidden:
@@ -755,7 +755,7 @@ class ConfigurationContainer(BaseConfigurationContainer):
             yield from i._find_members(name, is_option, lower)
 
     def _add(self, member):
-        name = member.name
+        name = member.structural_name
         self._members[name] = member
 
         lname = name.lower()
@@ -831,7 +831,7 @@ class CustomSection(BaseSection):
 
     def remove(self):
         """Remove the custom section from the parent container"""
-        self._parent.remove_member(self.name)
+        self._parent.remove_member(self.structural_name)
 
     @classmethod
     def factory(cls, definition_type):

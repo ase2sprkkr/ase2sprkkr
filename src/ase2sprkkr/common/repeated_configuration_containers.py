@@ -55,7 +55,7 @@ class RepeatedConfigurationContainer(BaseConfigurationContainer):
         """Create the container and its members, according to the definition"""
         super().__init__(definition, container)
         """
-        The members of the container, in a form of ``{obj.name : obj}``
+        The members of the container, in a form of ``{obj.structural_name : obj}``
         """
         self._values = [] if self._definition.is_repeated == BaseDefinition.Repeated.LIST_SECTION else {}
 

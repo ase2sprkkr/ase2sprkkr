@@ -48,7 +48,7 @@ class ContainerDefinition(RealItemDefinition):
         """auxiliary method that creates dictionary from the arguments"""
         items = items or {}
         for value in args:
-            items[value.name] = value
+            items[value.structural_name] = value
         return items
 
     dir_common_attributes = True
@@ -79,6 +79,7 @@ class ContainerDefinition(RealItemDefinition):
         validators: Optional[Union[Validator, Iterable[Validator]]] = (),
         condition=None,
         assignment_priority=(),
+        structural_name=None,
     ):
         """
         Definition of container (e.g. section of an input file).
@@ -103,6 +104,7 @@ class ContainerDefinition(RealItemDefinition):
         super().__init__(
             name=name,
             written_name=written_name,
+            structural_name=structural_name,
             is_optional=is_optional,
             is_hidden=is_hidden,
             is_expert=is_expert,
@@ -285,7 +287,7 @@ class ContainerDefinition(RealItemDefinition):
         for member in self.structural_members():
             yield from member.native_members(container)
         if container is not None:
-            yield from (member._definition for member in container if member.name not in self._members)
+            yield from (member._definition for member in container if member.structural_name not in self._members)
 
     def names(self):
         return self._members.keys()
@@ -348,7 +350,7 @@ class ContainerDefinition(RealItemDefinition):
             )
             for name, member in (members | added).items()
         }
-        if any(out["members"][name].name != name for name in modify):
+        if any(out["members"][name].structural_name != name for name in modify):
             raise ValueError("Cannot rename members via modify; use remove and add")
         return out
 
@@ -471,7 +473,7 @@ class ContainerDefinition(RealItemDefinition):
                         member.is_stored
                         and not member.is_optional
                         and not member.deferred_presence
-                        and not parsed.has_member(member.name)
+                        and not parsed.has_member(member.structural_name)
                     ):
                         parsed.missing_required(member.get_path())
             return parsed

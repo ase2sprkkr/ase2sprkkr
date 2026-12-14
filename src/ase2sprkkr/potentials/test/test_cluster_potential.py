@@ -121,13 +121,17 @@ def _sample(*, shifted=False, mesh=False, broken_occupation=False):
 
 @pytest.mark.parametrize("shifted,mesh", [(False, False), (False, True), (True, False), (True, True)])
 def test_cluster_potential_round_trip(shifted, mesh):
-    cluster = ClusterPotential.from_string(_sample(shifted=shifted, mesh=mesh))
+    source = _sample(shifted=shifted, mesh=mesh).replace("NONMAG    F", "NOMAG     T")
+    cluster = ClusterPotential.from_string(source)
+    assert cluster.SCF_INFO.NOMAG is cluster.SCF_INFO.NONMAG
     output = StringIO()
     cluster.save_to_file(output, False, validate=False)
     native = output.getvalue()
+    assert "NONMAG" in native and "NOMAG" not in native
     if not mesh:
         assert "\nMESH INFORMATION\n" not in native
     cluster = ClusterPotential.from_string(native)
+    assert cluster.SCF_INFO.NONMAG() is True
     assert cluster.GLOBAL_SYSTEM_PARAMETER.NQCLU() == 1
     assert cluster.GLOBAL_SYSTEM_PARAMETER.NTCLU() == 1
     assert cluster.SITES.DATA()[0]["IQ"] == 1

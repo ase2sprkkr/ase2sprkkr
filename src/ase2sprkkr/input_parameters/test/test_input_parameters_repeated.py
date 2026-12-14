@@ -429,8 +429,8 @@ def test_switch_shared_alias_and_assignment_priority():
 
     definition = cd.InputParametersDefinition("variant", [
         cd.InputSectionDefinition("TASK", [*switch("ENERGY.NE", {
-            1: V(("SINGLE", "X"), int, written_name="X", is_optional=True),
-            5: V(("ARRAY", "X"), int, written_name="X", is_repeated="NUMBERED",
+            1: V("X", int, structural_name="SINGLE", is_optional=True),
+            5: V("X", int, structural_name="ARRAY", is_repeated="NUMBERED",
                  default_value=default),
             3: [],
         })]),
@@ -443,6 +443,15 @@ def test_switch_shared_alias_and_assignment_priority():
     p.ENERGY.NE = 5
     p.TASK.X1 = 2
     assert_equal(p.TASK.X(), [1, 2])
+    assert p.TASK.X is p.TASK["ARRAY"]
+    assert list(p.get_members("X")) == [p.TASK.X]
+    inactive = p.get_member("SINGLE")
+    assert inactive is p.TASK["SINGLE"]
+    assert (inactive.name, inactive.structural_name) == ("X", "SINGLE")
+    assert inactive._get_path() == inactive._definition.get_path() == "TASK.SINGLE"
+    stored = p.TASK.as_dict("explicit")
+    assert stored["SINGLE"] == 1
+    assert_equal(stored["ARRAY"], [1, 2])
 
     for expected, values in (
         (3, {"X": [3], "NE": 5}),

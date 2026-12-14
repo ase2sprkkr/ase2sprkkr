@@ -70,6 +70,12 @@ class Configuration:
     def is_structurally_allowed(self):
         return self.excluding_control() is None
 
+    def _matches_name(self, name, lower_case):
+        """Match a structural name directly, or an alias of an active branch."""
+        return (self._definition.has_name(name, lower_case)
+                and (name == (self.structural_name.lower() if lower_case else self.structural_name)
+                     or self.is_structurally_allowed()))
+
     def has_any_value(self, *, include_inactive=True):
         """Whether the runtime item contains a value, including inactive state by default."""
         return (include_inactive or bool(self.is_allowed())) and self._has_any_value(include_inactive)
@@ -101,11 +107,11 @@ class Configuration:
         allowed = self.is_allowed()
         owner = None if allowed else self.excluding_control()
         if owner is not None:
-            if owner.validate_inactive_member(self, parsed is not None and parsed.has_member(self.name)):
+            if owner.validate_inactive_member(self, parsed is not None and parsed.has_member(self.structural_name)):
                 return
         elif parsed is not None:
             missing = (definition.is_stored and definition.deferred_presence
-                       and not parsed.has_member(self.name)
+                       and not parsed.has_member(self.structural_name)
                        and not definition.is_optional_for(self))
             if missing:
                 parsed.missing_required(self._get_path())
@@ -123,7 +129,7 @@ class Configuration:
 
     def _get_path(self, include_root=False):
         """Return the configuration path, including repeated-section indices."""
-        name = self.name
+        name = self.structural_name
         parent = self._logical_parent
         if parent is not self._parent:
             name += f"[{self._parent._key_of(self)}]"
@@ -175,6 +181,11 @@ class Configuration:
         The name of the object.
         """
         return self._definition.name
+
+    @property
+    def structural_name(self):
+        """Unique identity of the option or section within its parent."""
+        return self._definition.structural_name
 
     def _as_dict(self, get, *, explicit=False):
         raise NotImplementedError()

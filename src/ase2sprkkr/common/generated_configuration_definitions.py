@@ -114,9 +114,9 @@ class Length(InheritingValueModifier):
         """Check length bounds and report all inconsistent source lengths together."""
         lengths = list(option._definition._source_lengths(option._parent))
         parsed = ConfigurationTransaction.parsed_values(option._parent)
-        has_explicit_length = parsed is not None and option.name in parsed.checks
+        has_explicit_length = parsed is not None and option.structural_name in parsed.checks
         if has_explicit_length:
-            length = parsed.checks[option.name]
+            length = parsed.checks[option.structural_name]
         elif lengths:
             length = lengths[0][1]
         else:
@@ -157,7 +157,7 @@ class Length(InheritingValueModifier):
 
     def sources(self, container):
         """Return sources in the same activity group as this length."""
-        active = bool(container[self.name].is_allowed())
+        active = bool(container[self.structural_name].is_allowed())
         for name in self._length.of:
             source = container[name]
             if bool(source.is_allowed()) == active:
@@ -214,7 +214,7 @@ class Length(InheritingValueModifier):
 
     def validate_parsed(self, option: Option, parsed) -> None:
         """Check whether ``option`` was present as required by parse conditions."""
-        if parsed.has_member(self.name) and not option.is_allowed():
+        if parsed.has_member(self.structural_name) and not option.is_allowed():
             raise pp.ParseException(f"Option {self.get_path()} is not allowed for the current configuration")
 
     def _create_grammar(self, allow_dangerous, *, allow_incomplete=False):

@@ -45,7 +45,7 @@ def scf_info_members(*, cluster=False):
         fields.append(V("FINNUC", False, is_optional=True))
     fields.extend([
         V("BREITINT", False),
-        V("NONMAG" if cluster else ("NONMAG", "NOMAG"), False),
+        V(("NONMAG", "NOMAG"), False),
         V("ORBPOL", str, "NONE"),
         V("EXTFIELD", False),
         V("BLCOUPL", False),

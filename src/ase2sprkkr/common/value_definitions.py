@@ -212,14 +212,15 @@ class ValueDefinition(RealItemDefinition):
         value_mapping=None,
         item_default=None,
         is_fixed=False,
+        structural_name=None,
     ):
         """
         Definition of a configuration value.
 
         Parameters
         ----------
-        name: str | Tuple(str)
-          Name of the configuration value
+        name: str or tuple of str
+          Public name of the configuration value, followed by any alternative names.
 
         type: Optional[GrammarType|mixed]
           Configuration value data type.
@@ -232,8 +233,12 @@ class ValueDefinition(RealItemDefinition):
           Can accept callable (with option instance as an argument) - then the value will be determined
           at 'runtime' (possibly according to the other values of the section)
 
-        written_name: str
-          Name of the configuration value in the input file
+        structural_name: str or None
+          Unique identity within the parent, used in structural references and paths.
+          Defaults to name.
+
+        written_name: str or None
+          Native input file name. Defaults to name.
 
         fixed_value: mixed
           If it is given, this option have a fixed_value value (provided by this parameter),
@@ -410,6 +415,7 @@ class ValueDefinition(RealItemDefinition):
         super().__init__(
             name=name,
             written_name=written_name,
+            structural_name=structural_name,
             is_optional=is_optional,
             is_hidden=is_hidden,
             is_expert=is_expert,

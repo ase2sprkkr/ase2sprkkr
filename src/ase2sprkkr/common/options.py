@@ -31,8 +31,7 @@ class BaseOption(Configuration):
     """
 
     def _find_members(self, name, is_option=None, lower_case=True):
-        if (self._definition.has_name(name, lower_case) and is_option is not False
-                and (self._parent is None or self._parent._resolve_alias(name, self) is self)):
+        if is_option is not False and self._matches_name(name, lower_case):
             yield self
 
     def get_path(self):
@@ -344,8 +343,8 @@ class Option(BaseOption):
             if (not first_only or len(self._value) == 1) and not self.stage(transaction, None, _source="equivalent"):
                 raise _DiscardInvalidValue
             changed = savepoint.changed_options()
-            related = (option._parent[d.name] for option in changed
-                       for d in option._parent._definition._lengths_by_source.get(option.name, ()))
+            related = (option._parent[d.structural_name] for option in changed
+                       for d in option._parent._definition._lengths_by_source.get(option.structural_name, ()))
             if any(isinstance(issue, (DataValidityError, LengthMismatchWarning))
                    for option in dict.fromkeys((*changed, *related))
                    for issue in ValidationResult.collect(option._validate, "set")):
@@ -720,7 +719,7 @@ class CustomOption(Option):
 
     def remove(self):
         """Remove me from my "parent" section"""
-        self._parent.remove_member(self._definition.name)
+        self._parent.remove_member(self.structural_name)
 
     @classmethod
     def factory(cls, value_definition, type=mixed):

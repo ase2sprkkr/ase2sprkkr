@@ -351,7 +351,7 @@ class ConfigurationTransaction:
         """Return explicit edits that can be undone without coordinated resizing."""
         parent = option._parent
         if parent is not None and any(
-            d._length.resizable for d in getattr(parent._definition, "_lengths_by_source", {}).get(option.name, ())
+            d._length.resizable for d in getattr(parent._definition, "_lengths_by_source", {}).get(option.structural_name, ())
         ):
             return ()
         changes = [c for c in self._changes if getattr(c, "option", None) is option]
