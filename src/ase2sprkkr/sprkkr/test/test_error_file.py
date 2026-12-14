@@ -6,11 +6,13 @@ from ase.build import bulk
 import pytest
 
 from ..calculator import SPRKKR
+from ..profile import SPRKKRProfile
 
 
 @pytest.mark.parametrize("selection", [None, True, "logs/stderr.txt", False])
 def test_error_file_routing(tmp_path, selection):
-    calculator = SPRKKR(atoms=bulk("Fe"), directory=tmp_path, mpi=False, empty_spheres=False)
+    calculator = SPRKKR(atoms=bulk("Fe"), directory=tmp_path, empty_spheres=False,
+                        profile=SPRKKRProfile(mpi=False))
     runner = calculator.create_run(output_file="case.out", error_file=selection, create_subdirs=True)
     outputs = runner.spec.files.outputs
     error = Path(outputs.stderr.local_path)

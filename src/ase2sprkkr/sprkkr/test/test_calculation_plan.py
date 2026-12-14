@@ -7,10 +7,12 @@ from ase.build import bulk
 import pytest
 
 from ..calculator import SPRKKR
+from ..profile import SPRKKRProfile
 
 
 def _calculator(tmp_path):
-    return SPRKKR(atoms=bulk("Li"), directory=tmp_path, empty_spheres=False, mpi=False)
+    return SPRKKR(atoms=bulk("Li"), directory=tmp_path, empty_spheres=False,
+                  profile=SPRKKRProfile(mpi=False))
 
 
 @pytest.mark.parametrize("temporary", (False, True))

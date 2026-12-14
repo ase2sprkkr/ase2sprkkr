@@ -160,7 +160,7 @@ def test_parsed_result_keeps_temporary_workspace_after_run_close(monkeypatch, fe
 
     monkeypatch.setattr(SPRKKRProfile, "create_execution", execution)
     monkeypatch.setattr(TaskDefinition, "output_reader", reader)
-    calculator = SPRKKR(atoms=fe_bulk.copy(), mpi=False, empty_spheres=False)
+    calculator = _calculator(fe_bulk)
     runner = calculator.create_run(directory=False)
     directory = Path(runner.spec.directory)
     try:
