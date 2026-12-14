@@ -55,7 +55,7 @@ def main():
         "SPEC_EL.SPOL": 4,
     })
     arpes_result = calculator.calculate(input_parameters=parameters)
-    arpes_result.spectra[0].plot()
+    arpes_result.spectrum.plot()
 
     # Reuse the same experimental geometry on a two-dimensional k grid at EF.
     parameters.set({
@@ -71,7 +71,7 @@ def main():
     })
     parameters.clear_inactive()
     fermi_result = calculator.calculate(input_parameters=parameters)
-    fermi_result.spectra[0].plot()
+    fermi_result.spectrum.plot()
 
 
 if __name__ == "__main__":

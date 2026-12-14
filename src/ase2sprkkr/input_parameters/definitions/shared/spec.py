@@ -13,7 +13,9 @@ from ...input_parameters_definitions import (
 )
 from ...task_definition import TaskDefinition
 from ...task_file import TaskFile
-from ...tasks.shared.spec_files import spec_result_files, infer_spec_outputs, annotate_spec_outputs
+from ...tasks.shared.spec_files import (
+    spec_result_files, infer_spec_outputs, annotate_spec_outputs, unused_polarization_file,
+)
 from ..sections import CONTROL, TAU, ENERGY, SITES
 
 
@@ -28,6 +30,9 @@ def spec_task_definition(name, *, experimental=True, output_reader="SPEC", extra
         output_files=("{DATASET_ADSI}_SPEC.out",
                       TaskFile("{DATASET_ADSI}.dos", collect=False,
                                info="Auxiliary DOS header"),
+                      TaskFile("{DATASET_ADSI}_data_pol2.spc", collect=False, optional=True,
+                               condition=unused_polarization_file,
+                               info="Unused second photon polarization header"),
                       *extra_output_files),
         infer_output_files=infer_spec_outputs,
         annotate_result_files=annotate_spec_outputs,
@@ -147,19 +152,18 @@ def SPEC_PH(*, ephot=25.0, allow_nonpositive_energy=False):
               info="Photon energy in eV"),
             V("THETA", 45.0, info="Direction of the photon (polar angle)"),
             V("PHI", 0.0, info="Direction of the photon (azimuthal angle)"),
-            V("POL_P", DefKeyword("P", "S", "C+", "C-"), info="Polarization of the light"),
+            V("POL_P", Keyword("P", "S", "C+", "C-"), is_required=False,
+              info="Photon polarization; overrides NPOL, ICIRC and IDREH when specified."),
             V(
                 "NPOL",
                 Keyword(
                     {
-                        0: "unpolarized and p-s dichroism for the calculation",
                         1: "p-pol or rcp or elliptical (depends on icirc, etc.)",
                         2: "s-pol or lcp or elliptical (depends on icirc, etc.)",
-                        3: "dichroism (ddad, ldad)",
                     }
                 ),
                 expert=1,
-                info="Controls the polarization and dichroism",
+                info="Single photon polarization; SPR-KKR 9.7 writes only one spectrum.",
             ),
             V(
                 "ICIRC",

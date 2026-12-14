@@ -19,15 +19,16 @@ def test_native_spc_definitions_are_distinct(monkeypatch):
     assert ResultFile.definitions == names
     assert names["band_spc"].extension == "spc"
     assert names["spleed_spc"].extension == "spc"
+    assert names["clpes_spc"].extension == "spc"
     assert names["spc"].extension == "spc"
     assert "spleed_intensity" not in names
     assert "out" not in by_extension
     grouped = by_extension["spc"]
     assert by_extension["dos"] == (names["dos"],)
-    assert len(grouped) == 3
-    assert all(any(item is names[key] for item in grouped) for key in ("spc", "band_spc", "spleed_spc"))
+    assert len(grouped) == 4
+    assert all(any(item is names[key] for item in grouped) for key in ("spc", "band_spc", "spleed_spc", "clpes_spc"))
     assert names["dat"] is names["jxc"]
-    for key in ("spc", "band_spc", "spleed_spc"):
+    for key in ("spc", "band_spc", "spleed_spc", "clpes_spc"):
         assert ("export_nexus" in names[key].result_class.additional_actions) == (key == "spc")
 
 def test_band_and_spleed_results_register_typed_spectra(tmp_path):
@@ -38,7 +39,7 @@ def test_band_and_spleed_results_register_typed_spectra(tmp_path):
     for task, kind in (("BAND", "band_spc"), ("SPLEED", "spleed_spc")):
         result = ResultLoader().associate_result(
             SpecResult(None, None, tmp_path, output_file="Fe_SPEC.out", task_name=task))
-        assert result.spc_filenames == (str(tmp_path / "Fe_data.spc"),)
+        assert result.spc_filename == str(tmp_path / "Fe_data.spc")
         assert result.output_values["SPC"].file_type == kind
 
 
@@ -73,3 +74,25 @@ def test_band_plot_uses_one_scatter_plot_and_correct_k_axis(tmp_path):
             np.testing.assert_array_equal(axes.collections[0].get_sizes(), [3])
         finally:
             plt.close(axes.figure)
+
+
+def test_aipes_uses_arpes_record_format_without_nexus(tmp_path):
+    import numpy as np
+    import pytest
+    from .native_header import native_header
+    from ase2sprkkr.outputs import ResultLoader
+    from ase2sprkkr.outputs.readers.spec import SpecResult
+
+    path = tmp_path / "Fe_data.spc"
+    path.write_text(native_header("AIPES").replace("NE               200", "NE                 2")
+                    + "NT 1\nNP 1\n# columns\n"
+                    + "0 -1 3 2 1 0.333333 0 1\n0 0 6 4 2 0.333333 0 1\n")
+    (tmp_path / "Fe_SPEC.out").touch()
+    result = ResultLoader().associate_result(
+        SpecResult(None, None, tmp_path, output_file="Fe_SPEC.out", task_name="AIPES"))
+    spectrum = result.spectrum
+    assert spectrum.KEYWORD() == "AIPES"
+    np.testing.assert_equal(spectrum.TOTAL(), [[3.], [6.]])
+    assert "export_nexus" not in result.output_values["SPC"].actions()
+    with pytest.raises(ValueError, match="requires an ARPES"):
+        spectrum.to_nexus(tmp_path / "aipes.nxs")

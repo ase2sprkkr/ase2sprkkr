@@ -38,12 +38,13 @@ def test_spec_outputs_follow_polarization_and_task(tmp_path, task):
             assert collected == expected
         assert tuple(map(str, p.result_files(directory))) == spectra
         assert {file.pathname for file in outputs if file.scientific} == set(spectra)
-        assert {file.pathname for file in outputs if not file.collect} == {
-            str(tmp_path / (prefix + ".dos")),
-        }
+        uncollected = {str(tmp_path / (prefix + ".dos"))}
+        if suffixes == ("_data_pol1.spc",):
+            uncollected.add(str(tmp_path / (prefix + "_data_pol2.spc")))
+        assert {file.pathname for file in outputs if not file.collect} == uncollected
         if task == "SPLEED":
             assert all(not file.optional for file in outputs)
-        if task == "ARPES" and str(p.SPEC_PH.NPOL()) == "1" and p.SPEC_PH.POL_P() == "P":
+        if task == "ARPES" and p.SPEC_PH.POL_P() is None:
             from kkrunner.files import FileEntry
             from ase2sprkkr.input_parameters.task_definition import TaskFile
             from ase2sprkkr.sprkkr.profile import SPRKKRProfile
@@ -58,16 +59,19 @@ def test_spec_outputs_follow_polarization_and_task(tmp_path, task):
             assert manifest.outputs.caches == (FileEntry(tmp_path / "cache", kind="tree", optional=True),)
             assert manifest.input.local_path == str(tmp_path / "run.inp")
             assert any(item.local_path == str(tmp_path / "generated.dat") and item.write for item in manifest.inputs)
-            assert tuple(entry.local_path for entry in manifest.outputs.uncollected) == (str(tmp_path / (prefix + ".dos")),)
+            assert {entry.local_path for entry in manifest.outputs.uncollected} == uncollected
             assert not {entry.local_path for entry in manifest.outputs.uncollected} & {entry.local_path for entry in manifest.outputs.entries}
 
     check(("_data.spc",))
-    if task == "ARPES":
-        p.SPEC_PH.POL_P = "S"
-        assert tuple(map(str, p.result_files(directory))) == (str(tmp_path / (prefix + "_data.spc")),)
-        for npol in (0, 3):
-            p.SPEC_PH.NPOL = npol
-            check(("_data_pol1.spc", "_data_pol2.spc"))
+    if task in ("ARPES", "AIPES", "CLPES"):
+        p.SPEC_PH.NPOL = 2
+        check(("_data_pol1.spc",))
+        for pol, suffix in (("P", "_data.spc"), ("C+", "_data.spc"),
+                            ("S", "_data_pol1.spc"), ("C-", "_data_pol1.spc")):
+            p.SPEC_PH.POL_P = pol
+            check((suffix,))
+        p.SPEC_PH.POL_P = None
+        check(("_data_pol1.spc",))
     elif task == "SPLEED":
         p.SPEC_EL.TYP = 0
         check(("_data.spc",))
@@ -78,9 +82,12 @@ def test_spec_outputs_follow_polarization_and_task(tmp_path, task):
     p.TASK.INPVER = 0
     assert tuple(map(str, p.input_files(directory))) == (str(tmp_path / "input.inp"),)
     spectra = tuple(TaskFile(tmp_path / (prefix + suffix), optional=True, scientific=True)
-                    for suffix in ("_data.spc", "_data_pol1.spc", "_data_pol2.spc"))
+                    for suffix in ("_data.spc", "_data_pol1.spc"))
     assert p.result_files(directory) == spectra
     assert tuple(file for file in p.output_files(directory) if file.scientific) == spectra
+    assert {file.pathname for file in p.output_files(directory) if not file.collect} == {
+        str(tmp_path / (prefix + ".dos")), str(tmp_path / (prefix + "_data_pol2.spc")),
+    }
     if task == "ARPES":
         p.TASK.STRVER = 0
         assert tuple(map(str, p.input_files(directory))) == (

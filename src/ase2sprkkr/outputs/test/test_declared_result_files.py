@@ -145,7 +145,7 @@ def test_reader_uses_captured_membership_before_enriching_results(tmp_path, monk
     monkeypatch.setattr(availability, "materialize_local_manifest", unexpected)
     result = reader.read_from_file(str(output), file_manifest=manifest)
     if native:
-        assert result.spc_filenames == (str(selected),)
+        assert result.spc_filename == str(selected)
         assert result.files["native-spectrum"].file_type == "spc"
         assert tuple(result.result_values) == ("native-spectrum",)
         assert "SPC" not in result.files
@@ -266,10 +266,12 @@ def test_jxc_registers_existing_dat_and_agr_without_overwriting_parser_files(tmp
 
 
 @pytest.mark.parametrize("task,npol,mode,file_type", [
-    ("ARPES", 1, "modern", "spc"), ("CLPES", 1, "modern", "spc"),
-    ("ARPES", 3, "legacy", "spc"), ("BAND", None, "modern", "band_spc"),
+    ("ARPES", 1, "modern", "spc"), ("CLPES", 1, "modern", "clpes_spc"),
+    ("ARPES", 2, "modern", "spc"), ("AIPES", 2, "modern", "spc"),
+    ("CLPES", 2, "modern", "clpes_spc"),
+    ("ARPES", 2, "legacy", "spc"), ("BAND", None, "modern", "band_spc"),
     pytest.param("ARPES", 1, "inferred", "spc", id="inferred-single"),
-    pytest.param("ARPES", 3, "inferred", "spc", id="inferred-polarized"),
+    pytest.param("ARPES", 2, "inferred", "spc", id="inferred-polarized"),
 ])
 def test_spectra_are_registered_during_import(tmp_path, monkeypatch, task, npol, mode, file_type):
     inferred = mode == "inferred"
@@ -279,34 +281,35 @@ def test_spectra_are_registered_during_import(tmp_path, monkeypatch, task, npol,
     elif mode == "modern" and npol is not None:
         parameters.SPEC_PH.NPOL = npol
     prefix = "Fe" if inferred else f"Fe_{task}"
-    suffixes = ("_data_pol1.spc", "_data_pol2.spc") if npol == 3 else ("_data.spc",)
+    suffixes = ("_data_pol1.spc",) if npol == 2 else ("_data.spc",)
     paths = tuple(tmp_path / (prefix + suffix) for suffix in suffixes)
     for path in paths:
         path.write_bytes(b"SPC result")
+    if npol == 2:
+        (tmp_path / (prefix + "_data_pol2.spc")).write_text("header only")
     if inferred:
         output = tmp_path / "Fe_SPEC.out"
         output.write_text("SPEC output")
-        cls = ArpesResult if npol == 3 else SpecResult
+        cls = ArpesResult if npol == 2 else SpecResult
         result = ResultLoader().associate_result(
             cls(None, None, tmp_path, output_file=output, task_name=task))
         assert {entry.local_path for entry in result.file_manifest.outputs.entries if entry.version} == {
             str(output), *map(str, paths),
         }
-        late = "Fe_data.spc" if npol == 3 else "Fe_data_pol2.spc"
+        late = "Fe_data.spc" if npol == 2 else "Fe_data_pol2.spc"
         (tmp_path / late).write_text("unrelated late spectrum")
         monkeypatch.setattr("ase2sprkkr.outputs.result_options.read_plottable_file", lambda path, **kw: path)
-        assert result.spectra == tuple(map(str, paths))
-        assert result.spectra is result.spectra
+        assert result.spectrum == str(paths[0])
+        assert result.spectrum is result.spectrum
         monkeypatch.setattr("os.path.isfile", lambda *_: pytest.fail("Presentation must not discover spectra"))
     else:
         result = parameters.output_reader(directory=str(tmp_path)).create_result(None, None)
         with pytest.warns(RuntimeWarning, match="Required output file is missing"):
             result.complete(None, 0)
             ResultLoader().associate_result(result)
-    assert result.spc_filenames == tuple(map(str, paths))
     assert result.spc_filename == result.path_to("SPC") == str(paths[0])
     assert result.output_values["SPC"].file_type == file_type
-    keys = ("SPC", "SPC_2") if npol == 3 else ("SPC",)
+    keys = ("SPC",)
     assert tuple(k for k in result.output_values if k.startswith("SPC")) == keys
     for key, path in zip(keys, paths):
         assert result.path_to(key) == result.output_values[key].path() == str(path)
@@ -327,7 +330,8 @@ def test_spec_header_only_spc_is_not_promoted_to_spectrum(tmp_path):
         ResultLoader().associate_result(result)
     assert spc.name not in result.files
     assert "SPC" not in result.files
-    assert result.spc_filenames == ()
+    assert result.spc_filename is None
+    assert result.spectrum is None
     assert "SPC" not in result.output_values
 
 

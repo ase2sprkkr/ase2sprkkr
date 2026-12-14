@@ -1,5 +1,5 @@
 """Serial core-level photoemission (KKRSPEC)."""
-from ...common.grammar_types import Integer, Keyword
+from ...common.grammar_types import Integer
 from ...sprkkr.sprkkr_grammar_types import CoreShell
 from ...common.warnings import DataValidityError, only_complete
 from ..input_parameters_definitions import InputParametersDefinition
@@ -32,10 +32,6 @@ def definition():
     for name in ("EMIN", "EMAX", "EMINEV", "EMAXEV"):
         energy[name].set_info(info)
     photon = SPEC_PH(ephot=1000.0)
-    photon.copy_member(
-        "NPOL",
-        type=Keyword({key: photon["NPOL"].type.choices[key] for key in (1, 2)}),
-    )
     sections = spec_sections(
         "CLPES",
         energy=energy,

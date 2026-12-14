@@ -50,6 +50,6 @@ def test_arpes_run(calc_args):
     assert arpes_output.input_parameters.ENERGY.NE().tolist() == [5]
     assert arpes_output.input_parameters.SPEC_STR.N_LAYER() == 6
     assert arpes_output.input_parameters.SPEC_STR.NLAT_G_VEC() == 9
-    energies = arpes_output.spectra[0].ENERGY()
+    energies = arpes_output.spectrum.ENERGY()
     assert isinstance(energies, np.ndarray)
     assert energies.size > 0

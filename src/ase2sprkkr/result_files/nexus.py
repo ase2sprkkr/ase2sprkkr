@@ -499,6 +499,8 @@ def write_arpes_nexus(spc, filename, *, input_parameters=None,
     Companion discovery can be disabled when an owning TaskResult has no verified input.
     Write to a temporary path and replace the target only on success.
     """
+    if spc.KEYWORD() != "ARPES":
+        raise ValueError("NeXus export requires an ARPES spectrum")
     try:
         import h5py  # noqa: F401
     except ImportError as exc:

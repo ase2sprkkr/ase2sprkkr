@@ -24,11 +24,10 @@ def _parameters(task):
 # Test task-specific restrictions; shared MODE/TAU constructors need only representative cases.
 _REJECTED_VALUES = {
     "ARPES": [("SPEC_EL.NT", 0), ("SPEC_STR.N_LAYER", 0), ("SPEC_STR.N_LAYDBL", [1]),
-              ("TASK.INPVER", 2)],
+              ("TASK.INPVER", 2), ("SPEC_PH.NPOL", 0), ("SPEC_PH.NPOL", 3)],
     "AIPES": [("SPEC_EL.NT", 2), ("SPEC_EL.NP", 2), ("SPEC_EL.THETA", [0., 45.])],
     "BAND": [("SPEC_BAND.EIG_IME", 0.), ("SPEC_BAND.NEIGMAX", 0),
              ("ENERGY.IMV_INI_EV", -1.)],
-    "CLPES": [("SPEC_PH.NPOL", 0), ("SPEC_PH.NPOL", 3)],
     "SPLEED": [("ENERGY.EMINEV", -1.), ("ENERGY.NE", [1]), ("SPEC_EL.POL0", [0., 0., 0.])],
     "AES": [("ENERGY.NE", 2), ("TASK.NEME", 2), ("TASK.CL", "4F")],
     "APS": [("ENERGY.NE", 1), ("TASK.CL", "6S")],

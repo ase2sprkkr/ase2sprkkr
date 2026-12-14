@@ -8,7 +8,7 @@ import numbers
 import numpy as np
 
 from ..result_files import Arithmetic, CommonResultFile
-from ...common.grammar_types import NumpyArray, Prefixed
+from ...common.grammar_types import Keyword, NumpyArray, Prefixed
 from ...common.generated_configuration_definitions import NumpyViewDefinition as NV, GeneratedValueDefinition as GV
 from ...common.configuration_definitions import switch
 from .._plot_support import change_default_kwargs, colormesh, lineplot, Multiplot
@@ -177,6 +177,8 @@ class ARPESResultFile(CommonResultFile, Arithmetic):
         super()._check_arithmetic(other)
         if isinstance(other, numbers.Number):
             return
+        if self.KEYWORD() != other.KEYWORD():
+            raise ValueError("Photoemission tasks are different")
         if self.MODE() != other.MODE():
             raise ValueError("ARPES modes are different")
         if self.RAW_DATA().shape != other.RAW_DATA().shape:
@@ -321,7 +323,7 @@ def create_definition():
         raise ValueError(f"Unrecognized ARPES SPC record width: {columns}")
 
     definition = create_result_file_definition(
-        "ARPES",
+        Keyword("ARPES", "AIPES"),
         [
             V("NT", int),
             V("NP", int),
@@ -375,8 +377,9 @@ def create_definition():
             ),
             NV("DETERMINANT", "RAW_DATA", determinant),
         ],
+        name="ARPES",
         cls=ARPESDefinition,
-        info="ARPES (Angle-resolved photoemission spectroscopy) output (.spc file).",
+        info="ARPES and AIPES photoemission spectra (.spc file).",
     )
     return definition
 

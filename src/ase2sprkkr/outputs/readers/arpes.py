@@ -9,30 +9,26 @@ from dataclasses import dataclass
 
 
 class ArpesResult(TaskResult):
-    """Angle-resolved photoemission results, accessed through :attr:`spectra`."""
+    """Photoemission result, accessed through :attr:`spectrum`."""
 
-    def _spectral_files(self):
-        return sorted((file for file in self.result_values.values()
-                       if file.file_type in {"spc", "band_spc", "spleed_spc"}),
-                      key=lambda file: file.path())
-
-    @property
-    def spc_filenames(self):
-        """Native spectra selected when the scientific result was assembled."""
-        return tuple(file.path() for file in self._spectral_files())
+    def _spectral_file(self):
+        files = [file for file in self.result_values.values()
+                 if file.file_type in {"spc", "band_spc", "spleed_spc", "clpes_spc"}]
+        if len(files) > 1:
+            raise ValueError("Multiple SPC files associated with a single-spectrum result")
+        return files[0] if files else None
 
     @property
     def spc_filename(self):
-        """First SPC output, retained as a convenience for older callers."""
-        return next(iter(self.spc_filenames), None)
+        """Native spectrum filename, or None if absent."""
+        file = self._spectral_file()
+        return file.path() if file is not None else None
 
     @cached_property
-    def spectra(self):
-        """Tuple of parsed spectral files, including all photon polarizations.
-
-        A single-polarization calculation still returns a one-element tuple.
-        """
-        return tuple(file.parsed_file() for file in self._spectral_files())
+    def spectrum(self):
+        """Parsed native spectrum, or None if absent."""
+        file = self._spectral_file()
+        return file.parsed_file() if file is not None else None
 
 
 @dataclass(frozen=True)

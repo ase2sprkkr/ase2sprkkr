@@ -9,7 +9,23 @@ from pathlib import Path
 from ...task_file import TaskFile
 
 
-_SPECTRUM_SUFFIXES = ("_data.spc", "_data_pol1.spc", "_data_pol2.spc")
+_SPECTRUM_SUFFIXES = ("_data.spc", "_data_pol1.spc")
+
+
+def effective_npol(parameters):
+    """Native SPEC_INPUT polarization, with POL_P taking precedence if written."""
+    photon = parameters.SPEC_PH
+    polarization = photon.POL_P()
+    if polarization is not None:
+        return 2 if polarization in ("S", "C-") else 1
+    return int(photon.NPOL() or 1)
+
+
+def unused_polarization_file(parameters):
+    """Reserve the unused second header, including when legacy NPOL is unknown."""
+    if parameters.TASK.INPVER() == 0:
+        return True
+    return parameters.TASK.TASK() not in ("BAND", "SPLEED") and effective_npol(parameters) != 1
 
 
 def spec_result_files(parameters):
@@ -26,12 +42,9 @@ def spec_result_files(parameters):
         return tuple(TaskFile(dataset + suffix, optional=True)
                      for suffix in _SPECTRUM_SUFFIXES)
 
-    # BAND/SPLEED do not use photon polarization. For the other tasks NPOL,
-    # not POL_P, determines whether one or two spectra are produced.
-    single = (parameters.TASK.TASK() in ("BAND", "SPLEED")
-              or str(parameters.SPEC_PH.NPOL()) not in ("0", "3"))
-    return tuple(dataset + suffix
-                 for suffix in (_SPECTRUM_SUFFIXES[:1] if single else _SPECTRUM_SUFFIXES[1:]))
+    # BAND/SPLEED do not use photon polarization.
+    npol = 1 if parameters.TASK.TASK() in ("BAND", "SPLEED") else effective_npol(parameters)
+    return dataset + _SPECTRUM_SUFFIXES[npol != 1]
 
 
 def infer_spec_outputs(result):
@@ -46,8 +59,9 @@ def infer_spec_outputs(result):
 
 def annotate_spec_outputs(result, paths, declarations):
     """Describe selected spectra, not merely files having an SPC header."""
-    spectra = sorted({path for path in paths if path.suffix.lower() == ".spc"})
-    file_type = {"band": "band_spc", "spleed": "spleed_spc"}.get(result.task_name, "spc")
+    spectra = sorted({path for path in paths if path.suffix.lower() == ".spc"
+                      and not path.name.lower().endswith("_data_pol2.spc")})
+    file_type = {"band": "band_spc", "spleed": "spleed_spc", "clpes": "clpes_spc"}.get(result.task_name, "spc")
     if spectra and result.task_name == "spleed":
         parameters = result.input_parameters
         if ((parameters is not None and str(parameters.SPEC_EL.TYP()) == "0")

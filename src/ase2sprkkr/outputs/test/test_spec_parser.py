@@ -20,7 +20,7 @@ def test_spec_reader_requires_a_native_structured_band_file(tmp_path):
     result = ResultLoader().associate_result(
         SpecResult(None, None, tmp_path, output_file="Fe_SPEC.out", task_name="BAND"))
     with pytest.raises((pp.ParseBaseException, ValueError)):
-        _ = result.spectra
+        _ = result.spectrum
 
 
 @pytest.mark.parametrize("existing_output", (False, True))
@@ -83,5 +83,5 @@ stookes-vector    of the photonfield  0.10000E+01  100.000%    0.000%    0.000%
         result.basis_vectors["reciprocal"],
         [[1.35711, 0.78353], [0.0, 1.56706]],
     )
-    assert result.spectra == () and result.spleed_intensity is None
+    assert result.spectrum is None and result.spleed_intensity is None
 

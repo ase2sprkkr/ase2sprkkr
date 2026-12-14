@@ -38,7 +38,7 @@ def test_atomic_output_on_failure(tmp_path):
     from types import SimpleNamespace
     from ..definitions.spc import SPC_COLUMNS
 
-    invalid = SimpleNamespace(MODE=lambda: "energy",
+    invalid = SimpleNamespace(KEYWORD=lambda: "ARPES", MODE=lambda: "energy",
                               spc_columns=lambda: SPC_COLUMNS["energy"],
                               RAW_DATA=lambda: np.ones((4, 7)))
     with pytest.warns(UserWarning, match="No SPR-KKR input"):
