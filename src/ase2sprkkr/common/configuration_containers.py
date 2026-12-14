@@ -788,8 +788,12 @@ class ConfigurationContainer(BaseConfigurationContainer):
           ``set`` - Validation on user input. Allow required values not to be set.
           ``parse`` - Validation during parsing - some check, that are enforced by the parser, can be skipped.
         """
-        if why == "save" and not self._definition.is_optional_for(self) and not self.has_any_value(include_inactive=False):
-            DataValidityError.warn(f"Non-optional section {self._definition.name} has no value to save")
+        if (why in ("setup", "save") and not self._definition.is_optional_for(self)
+                and not self.has_any_value(include_inactive=False)):
+            ValidationResult.emit(DataValidityError(
+                f"Non-optional section {self._definition.name} has no value to save",
+                path=self._get_path(),
+            ))
         parsed = ConfigurationTransaction.parsed_values(self)
         for item in self.values():
             item._validate(why, parsed)

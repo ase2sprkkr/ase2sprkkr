@@ -216,7 +216,8 @@ def test_combined_energy_grid_roundtrip():
         if split:
             p.set({split: False})
     e.GRID = 11
-    e.validate("setup")
+    with pytest.warns(DataValidityWarning, match=r"ENERGY\.NE is inactive"):
+        e.validate("setup")
 
 
 def test_combined_energy_grid_bounds():

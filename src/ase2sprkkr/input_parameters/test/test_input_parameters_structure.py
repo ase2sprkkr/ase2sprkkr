@@ -696,11 +696,11 @@ def test_explicit_state_preserves_inactive_members(repeated, kind):
     for why in ("set", "setup", "save"):
         issues = root.validate(why, report_invalid="ignore")
         inactive = [issue for issue in issues if "is inactive and will not be saved" in str(issue)]
-        assert len(inactive) == (len(values) if why == "save" else 0)
+        assert len(inactive) == (len(values) if why in ("setup", "save") else 0)
         assert all(isinstance(issue, DataValidityWarning) and not isinstance(issue, DataValidityError)
                    for issue in inactive)
         direct = value.validate(why, report_invalid="ignore")
-        assert len(direct) == (1 if why == "save" else 0)
+        assert len(direct) == (1 if why in ("setup", "save") else 0)
     before = root.to_string(validate=False)
     assert ("CONTROL" if not repeated else "VALUE=") not in before
     copied = root.copy(copy_values=True)
@@ -747,7 +747,9 @@ def test_repeated_section_condition_applies_to_occurrences():
     root.ROWS.set([{"VALUE": 2}, {"VALUE": 3}])
     assert "VALUE=2" in root.to_string(validate=True)
     excluded = 2
-    root.validate("setup")
+    diagnostics = root.validate("setup", report_invalid="ignore")
+    assert any("is inactive and will not be saved" in str(issue) for issue in diagnostics)
+    assert any("exactly 2" in str(issue) for issue in diagnostics)
     assert root.as_dict(only_changed=False) == {"ROWS": [{}, {"VALUE": 3}]}
     native = root.to_string(validate=False)
     assert "VALUE=2" not in native and "VALUE=3" in native
@@ -762,9 +764,10 @@ def test_repeated_section_condition_applies_to_occurrences():
     assert root.ROWS[0].as_dict("stored") == root.ROWS[0].as_dict("explicit") == {}
     assert root.ROWS.as_dict("stored") == [{}, {"VALUE": 3}]
     excluded = 1
-    assert not root.validate("setup", report_invalid="ignore")
-    issues = root.validate("save", report_invalid="ignore")
-    assert sum(type(issue) is DataValidityWarning for issue in issues) == 1
+    for why in ("setup", "save"):
+        issues = root.validate(why, report_invalid="ignore")
+        assert sum("is inactive and will not be saved" in str(issue) for issue in issues) == 1
+        assert any("exactly 2" in str(issue) for issue in issues)
 
 
 def _switch_schema(members, *, ordered=True, name="ENERGY", **kwargs):

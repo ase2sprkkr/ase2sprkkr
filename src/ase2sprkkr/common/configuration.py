@@ -115,8 +115,11 @@ class Configuration:
                 return
         if allowed:
             self._validate_value(why)
-        elif why == "save" and self.has_stored_value():
-            DataValidityWarning.warn(f"Input item {self._get_path()} is inactive and will not be saved")
+        elif why in ("setup", "save") and self.has_stored_value():
+            ValidationResult.emit(DataValidityWarning(
+                f"Input item {self._get_path()} is inactive and will not be saved",
+                path=self._get_path(),
+            ))
 
     def _get_path(self, include_root=False):
         """Return the configuration path, including repeated-section indices."""

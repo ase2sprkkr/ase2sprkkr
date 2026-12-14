@@ -503,9 +503,9 @@ def test_switch_equivalence_transfers_only_on_branch_change():
     assert not task.MANY.is_set()
     assert task["SINGLE"]() == -1
     task.validate("set")
-    task.validate("setup")
-    with pytest.warns(DataValidityWarning, match="is inactive and will not be saved"):
-        task.validate("save")
+    for why in ("setup", "save"):
+        with pytest.warns(DataValidityWarning, match="is inactive and will not be saved"):
+            task.validate(why)
     task.MANY = [7, 8]
     assert not task["SINGLE"].is_set()
     task.validate("save")

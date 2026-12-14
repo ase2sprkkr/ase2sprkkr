@@ -361,10 +361,13 @@ class RepeatedConfigurationContainer(BaseConfigurationContainer):
         """Validate the configuration data."""
         definition = self._definition
         values = self._raw_values()
-        count = sum(definition._will_write(item) for item in values) if why == "save" else len(self)
+        count = sum(definition._will_write(item) for item in values) if why in ("setup", "save") else len(self)
         if count or not definition.is_optional_for(self):
-            if why == "save" and not count:
-                DataValidityError.warn(f"Non-optional section {definition.name} has no value to save")
+            if why in ("setup", "save") and not count:
+                ValidationResult.emit(DataValidityError(
+                    f"Non-optional section {definition.name} has no value to save",
+                    path=self._get_path(),
+                ))
             ValidationResult.emit(definition.repeated_count.validate(self, count, why))
         for item in values:
             item._validate(why)

@@ -352,3 +352,32 @@ def test_named_option_defers_domain_validation():
     p.VALUE.set([0, 7], retain_invalid="adapt", report_invalid="ignore")
     assert_equal(p.VALUE(), [7])
     p.validate("save")
+
+
+def test_setup_reports_inactive_values_and_empty_required_sections():
+    definition = cd.InputParametersDefinition([
+        cd.InputSectionDefinition("CONTROL", [
+            V("MODE", 1),
+            V("VALUE", int, condition=lambda option: option._parent.MODE() == 1),
+            V("FILE", str, is_required="save"),
+        ]),
+        cd.InputSectionDefinition("EMPTY", [V("VALUE", int, is_optional=True)], is_optional=False),
+    ])
+    parameters = definition.create_object()
+    parameters.CONTROL.VALUE = 2
+    parameters.CONTROL.MODE = 0
+
+    assert not parameters.validate("set", report_invalid="ignore")
+    setup = parameters.validate("setup", report_invalid="ignore")
+    assert any(isinstance(issue, DataValidityWarning)
+               and not isinstance(issue, DataValidityError)
+               and issue.paths == (("CONTROL", "VALUE"),) for issue in setup)
+    assert any(isinstance(issue, DataValidityError)
+               and "Non-optional section EMPTY" in str(issue) for issue in setup)
+    assert not any("CONTROL.FILE" in str(issue) for issue in setup)
+
+    save = parameters.validate("save", report_invalid="ignore")
+    assert any("CONTROL.FILE" in str(issue) for issue in save)
+    parameters.EMPTY.VALUE = 1
+    parameters.CONTROL.MODE = 1
+    assert not parameters.validate("setup", report_invalid="ignore")
