@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ...common.configuration_definitions import switch
+from ...common.configuration_definitions import case
 from ...common.configuration_expressions import Value, If, NotSet
 from ...common.dangerous_values import DangerousValue
 from ...common.generated_configuration_definitions import Length
@@ -85,11 +85,9 @@ def _BSF_TASK():
 
     out = TASK(
         "BSF",
-        add=switch(
-            EK_MODE,
-            equivalence=[("KA_EK", "KA_KK")],
-            values={
-                True: [
+        add=case(
+            {
+                EK_MODE: [
                     KPathValueDefinition(
                         "KPATH",
                         Keyword(kpaths),
@@ -126,7 +124,7 @@ def _BSF_TASK():
                         is_required=vectors_required,
                     ),
                 ],
-                False: [
+                None: [
                     V(
                         "KA",
                         SetOf(float, length=3),
@@ -148,6 +146,7 @@ def _BSF_TASK():
                     V("NK2", Integer(min=2), info="number of k-points along k2"),
                 ],
             },
+            equivalence=[("KA_EK", "KA_KK")],
         ),
     )
     out.result_class = BSFTaskSection
