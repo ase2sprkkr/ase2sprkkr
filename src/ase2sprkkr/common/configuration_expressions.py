@@ -14,7 +14,8 @@ from .dangerous_values import DangerousValue
 from .warnings import DataValidityError
 
 
-def _evaluate(value, item):
+def evaluate(value, item):
+    """Evaluate a callable on the runtime item, or return a literal unchanged."""
     return value(item) if callable(value) else value
 
 
@@ -118,7 +119,7 @@ def _source(value):
 
 
 def _compare(op, left, right, item):
-    return bool(op(_evaluate(left, item), _evaluate(right, item)))
+    return bool(op(evaluate(left, item), evaluate(right, item)))
 
 
 def Equal(left, right):
@@ -131,8 +132,8 @@ def Equal(left, right):
 
 
 def _ordered_compare(op, left, right, item):
-    left = _evaluate(left, item)
-    right = _evaluate(right, item)
+    left = evaluate(left, item)
+    right = evaluate(right, item)
     return left is not None and right is not None and bool(op(left, right))
 
 
@@ -187,9 +188,9 @@ def Contains(values, value):
 
 
 def _first(source, fallback, item):
-    values = _evaluate(source, item)
+    values = evaluate(source, item)
     if values is None or len(values) == 0:
-        return _evaluate(fallback, item)
+        return evaluate(fallback, item)
     return values[0]
 
 
@@ -213,7 +214,7 @@ def First(source, fallback=None):
 
 
 def _if(condition, yes, no, item):
-    return _evaluate(yes if _evaluate(condition, item) else no, item)
+    return evaluate(yes if evaluate(condition, item) else no, item)
 
 
 def If(condition, yes, no):
@@ -247,7 +248,7 @@ def NotIn(value, values):
 
 
 def _logical(op, terms, item):
-    return op(_evaluate(term, item) for term in terms)
+    return op(evaluate(term, item) for term in terms)
 
 
 def And(*terms):

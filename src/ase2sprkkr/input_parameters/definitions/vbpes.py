@@ -84,7 +84,7 @@ def definition():
                             "TETPH/PHIPH override QVECPH."),
                           info="Photon direction; used when TETPH is omitted."),
                     ],
-                    None: [],
+                    True: [],
                 }, strict=False),
                 V("NSPIN", direction_vector(), is_optional=True, info="Spin direction; omitted means minus the resulting QHAT."),
                 V("ImEFIN", float, is_optional=True, info="Final-state broadening in Ry; if omitted, the imaginary part of the last energy on the first contour is used."),

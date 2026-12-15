@@ -28,6 +28,7 @@ from .grammar_types.basic import Separator, KeywordSeparator
 from .repetition import Repeated, RepeatedItemGrammar
 from .warnings import DataValidityError, DataValidityWarning, ValidationResult
 from .dangerous_values import DangerousValue, DangerousOccurrences
+from .configuration_expressions import evaluate
 
 
 Validator = Callable[[Any, str], Any]
@@ -978,22 +979,22 @@ def switch(item, values, condition=_identity, name=None, strict=True, allow_inac
 
 def _case_selector(predicates, container):
     for index, predicate in enumerate(predicates):
-        if predicate is None or predicate(container):
+        if evaluate(predicate, container):
             return index
 
 
 def case(values, *, name=None, strict=True, allow_inactive_values=True, equivalence=()):
     """Declare variants selected by the first matching predicate, in insertion order.
 
-    Use None as the final, unconditional branch. Like callable switch selectors,
+    Use True as the final, unconditional branch. Like callable switch selectors,
     case is supported in unordered containers. The predicates receive the
     runtime container and must be pickleable.
     """
     predicates = tuple(values)
-    if not predicates or predicates[-1] is not None or any(
+    if not predicates or predicates[-1] is not True or any(
         not callable(predicate) for predicate in predicates[:-1]
     ):
-        raise ValueError("case requires callable predicates followed by a None fallback")
+        raise ValueError("case requires callable predicates followed by a True fallback")
     return switch(partial(_case_selector, predicates), dict(enumerate(values.values())),
                   name=name, strict=strict, allow_inactive_values=allow_inactive_values,
                   equivalence=equivalence)

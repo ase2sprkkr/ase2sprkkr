@@ -9,7 +9,7 @@ import pyparsing as pp
 import pytest
 
 from ...common import grammar_types as gt
-from ...common.configuration_definitions import NotAllowed, gather, if_defined, switch
+from ...common.configuration_definitions import NotAllowed, case, gather, if_defined, switch
 from ...common.configuration_transaction import ConfigurationTransaction, PostChangeHookError
 from ...common.generated_configuration_definitions import GeneratedValueDefinition, Length
 from ...common.native_preset_io import preset_read_context
@@ -739,6 +739,12 @@ def test_clear_inactive_below_inactive_ancestor():
     assert not inner.B.is_set() and outer["KEEP"]() == 9
     section.MODE = 1
     assert inner.A() == 1 and inner.B() == 2
+
+
+@pytest.mark.parametrize("fallback", (None, False))
+def test_case_requires_true_fallback(fallback):
+    with pytest.raises(ValueError, match="True fallback"):
+        case({fallback: []})
 
 
 @pytest.mark.parametrize("repeated", (False, True))

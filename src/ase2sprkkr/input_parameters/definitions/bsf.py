@@ -124,7 +124,7 @@ def _BSF_TASK():
                         is_required=vectors_required,
                     ),
                 ],
-                None: [
+                True: [
                     V(
                         "KA",
                         SetOf(float, length=3),

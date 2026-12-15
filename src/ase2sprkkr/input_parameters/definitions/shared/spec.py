@@ -233,7 +233,7 @@ def SPEC_EL(*, theta=0., phi=0., spol=2, angular_scan=True, momentum=True):
             V("NK2", Integer(min=1), condition=_SECOND_MOMENTUM_VECTOR, is_required=True,
               info="Number of momentum points along K2."),
         ]
-    cases[None] = [
+    cases[True] = [
         V("THETA", angle, [theta, theta], info="Electron polar-angle range", is_required=False),
         V("NT", Integer(min=1), 1, fixed_value=fixed_count,
           info="Number of polar-angle points.", is_required=False),
